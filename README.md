@@ -2,10 +2,10 @@ This project is for educational use only.
 
 It is intended for use on Windows 11, with a RTL-SDR v4 dongle and dipole antenna kit in the United States. v3 and v4L dongles are likely compatible as well.
 
-The reason I'm making this app is because of the steep learning curve typically associated with SDR operation.
+The reason I'm making this app is because of the steep learning curve typically associated with Software Defined Radio operation.
 BetterSDR is designed to be an entry-level Software Defined Radio controller.
 Although the quickstart guide on rtl-sdr.com is very well written, it's rather intimidating for beginners who just want to plug in their dongle and start listening to the myriad of signals around them.
-Many programs, including the one listed on the quickstart guide assume that the user is already familiar with common SDR (and radio in-general) terms and what they do.
+Many SDR programs, including the one listed on the quickstart guide assume that the user is already familiar with common SDR (and radio in-general) terms and what they do.
 BetterSDR does not assume this, the goal is to make the process of basic listening and scanning as easy as possible.
 Hopefully to inspire users to move on to more advanced hardware and software once they realize the limits of basic equipment and software.
 
@@ -16,12 +16,8 @@ There is a step-by-step version of all of this in
 has not done it before. It is plain text so it can be read in the folder,
 before anything is installed. The short version is four steps:
 
-**1. Plug the dongle in.** A USB port on the computer itself rather than a
-hub. Windows may install its own TV-tuner driver; let it, step 3 replaces
-it.
-
-**2. Get a copy.** You need
-[Python 3.12 or newer](https://www.python.org/downloads/) — tick **Add
+**1. Download the project.** 
+You need [Python 3.12 or newer](https://www.python.org/downloads/) — tick **Add
 python.exe to PATH** in the installer — and this repository:
 
 ```
@@ -29,17 +25,26 @@ git clone https://github.com/pete9857/BetterSDR
 cd BetterSDR
 ```
 
-**3. Assign the WinUSB driver with [Zadig](https://zadig.akeo.ie).** This is
-the step that makes the dongle work as a radio, and it is a one-off. Run
-Zadig as administrator, tick *Options → List All Devices*, choose
+**2. Plug your RTL-SDR v4 dongle in.** 
+Ideally to A USB port on the computer itself, or a straight USB extender, rather than a hub.
+Windows may install its own driver; Which is fine, step 3 replaces it.
+
+
+**3. Assign the WinUSB driver with [Zadig](https://zadig.akeo.ie).** 
+This is the step that makes the dongle work as it is intended, and it is a one-off. 
+Download (https://zadig.akeo.ie) to anywhere on your computer and Run as administrator,
+tick *Options → List All Devices*, choose
 **Bulk-In, Interface (Interface 0)** — interface 0, not interface 1 — check
 the target driver says **WinUSB**, and click *Replace Driver*.
+
+<img width="579" height="250" alt="zadig_install_none" src="https://github.com/user-attachments/assets/9d8ab7e6-8f66-49b3-adb6-949e5805a443" />
+
 
 Interface 1 correctly stays without a driver afterwards. Picking it by
 mistake is the most common way to end up with a dongle that looks installed
 and does nothing.
 
-**4. Double-click `BetterSDR.cmd`.**
+**4. Back in the BetterSDR directory, Double-click `BetterSDR.cmd`.**
 
 The first run builds a private Python environment in `.venv`, installs what
 the radio needs, checks the dongle and opens the app; it takes a minute or
