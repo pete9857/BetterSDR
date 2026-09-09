@@ -12,10 +12,13 @@ import numpy as np
 import pytest
 
 from bettersdr.decode.adsb import Aircraft
+from bettersdr.decode.hdradio import HdState
 from bettersdr.decode.pocsag import Page, PocsagState
+from bettersdr.decode.rds import RdsState
+from bettersdr.dsp.stereo import BLEND_MONO_FLOOR
 from bettersdr.scan import bandplan, monitor, voice
 from bettersdr.scan.classifier import Signal, Strength
-from bettersdr.ui import results
+from bettersdr.ui import learn, results
 from bettersdr.ui.levels import Level
 from bettersdr.ui.listen_view import (
     band_headline,
@@ -28,7 +31,9 @@ from bettersdr.ui.widgets import (
     aircraftcard,
     colormaps,
     pagerlog,
+    panel,
     rangepicker,
+    stationpanel,
 )
 from bettersdr.ui.widgets.frequency import (
     DIGITS,
@@ -251,6 +256,91 @@ def test_every_level_describes_itself():
     for level in Level:
         assert level.label
         assert level.description
+
+
+# -- Folding a panel section -----------------------------------------------
+#
+# Which rows a section shows is now three answers combined - the level, the
+# fold, and whatever the view itself wants - and the combining is the part
+# worth testing without a window. The failure it guards against is a section
+# the user shut reopening on its own, which nobody would think to report as a
+# bug in the *level* logic.
+
+
+def filled(*levels: Level) -> list[tuple[Level, bool]]:
+    """Rows at these levels, all of which the view has something to put in."""
+    return [(level, True) for level in levels]
+
+
+def test_a_level_reveals_rows_the_way_it_always_did():
+    rows, heading = panel.row_states(
+        filled(Level.SIMPLE, Level.STANDARD, Level.EXPERT),
+        Level.STANDARD,
+        collapsed=False,
+    )
+
+    assert rows == (True, True, False)
+    assert heading
+
+
+def test_folding_hides_every_row_and_keeps_the_heading():
+    """The heading is the only way back, so it can never go with them."""
+    rows, heading = panel.row_states(
+        filled(Level.SIMPLE, Level.STANDARD), Level.EXPERT, collapsed=True
+    )
+
+    assert rows == (False, False)
+    assert heading
+
+
+def test_a_section_with_nothing_at_this_level_has_no_heading_either():
+    """Open or shut: Simple mode must not be a column of empty titles."""
+    for collapsed in (False, True):
+        rows, heading = panel.row_states(
+            filled(Level.EXPERT, Level.EXPERT), Level.SIMPLE, collapsed
+        )
+        assert rows == (False, False)
+        assert not heading
+
+
+def test_a_section_the_view_has_emptied_loses_its_heading_too():
+    """At Simple the broadcast section is the HD rows and nothing else.
+
+    Every one of them goes away on a band that cannot carry HD, and a title
+    left over the gap is the same failure as a title over rows the level has
+    taken - it just arrives from the other direction, five times a second.
+    """
+    rows, heading = panel.row_states(
+        [(Level.SIMPLE, False), (Level.SIMPLE, False)], Level.EXPERT, collapsed=False
+    )
+
+    assert rows == (True, True)
+    assert not heading
+
+
+def test_one_filled_row_is_enough_to_keep_the_heading():
+    rows, heading = panel.row_states(
+        [(Level.SIMPLE, False), (Level.STANDARD, True), (Level.EXPERT, True)],
+        Level.STANDARD,
+        collapsed=False,
+    )
+
+    assert rows == (True, True, False)
+    # The Expert row is filled and the Standard one is too, but only the
+    # second is at this level - and it is the one that keeps the title.
+    assert heading
+
+
+def test_a_section_key_survives_the_punctuation_in_a_heading():
+    assert panel.section_key("Additional broadcast options") == (
+        "additional-broadcast-options"
+    )
+    assert panel.section_key("Repro-Radio") == "repro-radio"
+    # Two headings that differ only in case or spacing are the same section,
+    # which is what stops a reworded caption folding a different one.
+    assert panel.section_key("Sound and tuning") == panel.section_key(
+        "  Sound  And  Tuning  "
+    )
 
 
 # -- Aircraft cards --------------------------------------------------------
@@ -1229,3 +1319,235 @@ def test_ranges_for_merges_what_touches_and_shares_a_window():
         (530_000, 1_700_000, 240_000),
         (1_700_000, 1_800_000, 2_400_000),
     )
+
+
+# -- the station panel ------------------------------------------------------
+
+
+def _rds(**fields) -> RdsState:
+    return RdsState(**fields)
+
+
+def _hd(**fields) -> HdState:
+    return HdState(**fields)
+
+
+def test_a_mode_that_carries_no_station_data_gets_no_panel():
+    """`None` is nothing listening, which is not a quiet station.
+
+    An empty box at the top of every single-sideband and airband channel
+    would teach the reader to stop looking at that part of the screen - the
+    same argument the pager log is hidden on.
+    """
+    assert not stationpanel.station_info(None, None, Level.STANDARD).present
+
+
+def test_a_station_that_has_said_nothing_yet_says_what_is_being_waited_for():
+    """A weak station and a silent one look identical, so neither is claimed."""
+    listening = stationpanel.station_info(_rds(), None, Level.STANDARD)
+    assert listening.present
+    assert not listening.name
+    assert "Listening" in listening.waiting
+    reading = stationpanel.station_info(_rds(groups=8), None, Level.STANDARD)
+    assert "Reading" in reading.waiting
+
+
+def test_the_digital_signal_wins_over_what_rds_said_minutes_ago():
+    """During an HD session the analog receiver is not running at all."""
+    info = stationpanel.station_info(
+        _rds(station="OLD", station_steady=True),
+        _hd(running=True, synced=True, station="KUOW", artist="Wire", title="Ex Lion"),
+        Level.STANDARD,
+    )
+    assert info.name == "KUOW"
+    assert info.text == "Wire - Ex Lion"
+    assert info.topic == stationpanel.TOPIC_HD
+
+
+def test_only_a_tagged_track_is_called_a_song():
+    """RadioText is shaped exactly like a song title when it is a slogan.
+
+    Telling those apart takes elapsed time, which is `decode/songtag.py`'s
+    job and not something a panel painting one frame can fake - so the note
+    goes only on fields the digital signal has actually labelled.
+    """
+    tagged = stationpanel.station_info(
+        None, _hd(running=True, artist="Wire", title="Ex Lion"), Level.SIMPLE
+    )
+    assert tagged.song
+    prose = stationpanel.station_info(
+        None, None, Level.SIMPLE
+    )
+    assert not prose.song
+    radiotext = stationpanel.station_info(
+        _rds(station="KEXP", station_steady=True, text="Wire - Ex Lion Tamer"),
+        None,
+        Level.SIMPLE,
+    )
+    assert radiotext.text == "Wire - Ex Lion Tamer"
+    assert not radiotext.song
+
+
+def test_the_callsign_and_the_source_wait_for_standard():
+    """Simple is told the name, not where it came from or what else it is."""
+    simple = stationpanel.station_info(
+        _rds(station="KUOW", station_steady=True, callsign="KUOW-FM", pty_name="News"),
+        None,
+        Level.SIMPLE,
+    )
+    assert simple.caption == stationpanel.PLAIN_CAPTION
+    assert "KUOW-FM" not in simple.detail
+    standard = stationpanel.station_info(
+        _rds(station="KUOW", station_steady=True, callsign="KUOW-FM", pty_name="News"),
+        None,
+        Level.STANDARD,
+    )
+    assert standard.caption == "RDS"
+    assert "KUOW-FM" in standard.detail
+
+
+def test_how_well_the_subcarrier_is_being_read_is_an_expert_line():
+    fields = dict(station="KUOW", station_steady=True, pi=0x53A1, groups=40)
+    assert not stationpanel.station_info(
+        _rds(**fields, blocks_ok=90, blocks_bad=10), None, Level.STANDARD
+    ).quality
+    expert = stationpanel.station_info(
+        _rds(**fields, blocks_ok=90, blocks_bad=10), None, Level.EXPERT
+    )
+    assert "53A1" in expert.quality
+    assert "90%" in expert.quality
+
+
+def test_a_traffic_announcement_is_a_badge_because_it_is_about_this_minute():
+    off = stationpanel.station_info(_rds(traffic_program=True), None, Level.STANDARD)
+    assert not any(badge.kind == stationpanel.BADGE_TRAFFIC for badge in off.badges)
+    assert "Carries traffic news" in off.detail
+    on = stationpanel.station_info(
+        _rds(traffic_program=True, traffic_announcement=True), None, Level.STANDARD
+    )
+    assert any(badge.kind == stationpanel.BADGE_TRAFFIC for badge in on.badges)
+
+
+def test_a_station_carrying_hd_is_flagged_differently_from_one_playing_it():
+    """A hollow badge is an invitation; a filled one names what is decoding."""
+    offered = stationpanel.hd_badge(None, sidebands=True, summary="sidebands 22 dB")
+    assert offered is not None
+    assert offered.kind == stationpanel.BADGE_HD_IDLE
+    assert "sidebands 22 dB" in offered.tip
+    playing = stationpanel.hd_badge(_hd(running=True, playing=True, program=1))
+    assert playing is not None
+    assert (playing.text, playing.kind) == ("HD2", stationpanel.BADGE_HD)
+    looking = stationpanel.hd_badge(_hd(running=True))
+    assert looking is not None
+    assert (looking.text, looking.kind) == ("HD", stationpanel.BADGE_HD)
+    assert stationpanel.hd_badge(None) is None
+
+
+def test_a_station_faded_all_the_way_is_reported_as_mono_not_as_no_badge():
+    """Stereo with nothing in it is mono, and the floor is the one the
+    blend itself uses rather than a threshold invented for the badge."""
+    assert stationpanel.stereo_badge(False, 1.0) is None
+    full = stationpanel.stereo_badge(True, 1.0)
+    assert full is not None and full.kind == stationpanel.BADGE_STEREO
+    partial = stationpanel.stereo_badge(True, 0.6)
+    assert partial is not None and "60%" in partial.tip
+    gone = stationpanel.stereo_badge(False, BLEND_MONO_FLOOR / 2)
+    assert gone is not None and gone.kind == stationpanel.BADGE_MONO
+
+
+def test_the_stereo_badge_follows_the_audio_and_not_the_pilot():
+    """Audio noise reduction mixes the channels, and the badge has to go out."""
+    info = stationpanel.station_info(
+        _rds(stereo=True), None, Level.STANDARD, stereo=False, stereo_blend=1.0
+    )
+    assert not any(badge.kind == stationpanel.BADGE_STEREO for badge in info.badges)
+
+
+def test_every_article_the_panel_offers_exists():
+    """A renamed slug would leave the caption looking normal and offering
+    nothing, which is the failure nobody reports."""
+    for topic in (stationpanel.TOPIC_RDS, stationpanel.TOPIC_HD):
+        assert learn.has(topic), topic
+
+
+def test_the_station_is_one_line_and_what_it_is_playing_is_the_other():
+    """Everything about the transmitter belongs to one sentence.
+
+    The panel joins the source, the name, the programme type and - at Expert
+    - the engineering figures onto one line, which only works because
+    `station_info` keeps them as separate strings for it to join.
+    """
+    info = stationpanel.station_info(
+        _rds(
+            station="KUOW",
+            station_steady=True,
+            callsign="KUOW-FM",
+            pty_name="News",
+            pi=0x53A1,
+            groups=40,
+            blocks_ok=90,
+            blocks_bad=10,
+            text="Morning Edition",
+        ),
+        None,
+        Level.EXPERT,
+    )
+    assert "\n" not in info.detail and "\n" not in info.quality
+    assert info.text == "Morning Edition"
+
+
+def test_a_badge_stays_up_long_enough_to_be_read():
+    """A flag reported for one frame in thirty is still a flag."""
+    hold = stationpanel.BadgeHold(hold=2.0)
+    badge = stationpanel.stereo_badge(True)
+    assert hold.update([badge], now=0.0) == (badge,)
+    # Gone from the measurement, still on screen.
+    assert hold.update([], now=1.0) == (badge,)
+    assert hold.update([], now=2.5) == ()
+
+
+def test_a_flag_on_the_threshold_does_not_strobe():
+    """The pilot on a fringe station crosses the line several times a second.
+
+    Followed frame by frame that is a badge blinking faster than anybody can
+    read, which looks like a fault in the app rather than a marginal signal.
+    """
+    hold = stationpanel.BadgeHold(hold=2.0)
+    badge = stationpanel.stereo_badge(True)
+    for step in range(60):
+        now = step / 30.0
+        shown = hold.update([] if step % 2 else [badge], now=now)
+        assert shown == (badge,), now
+
+
+def test_two_answers_to_one_question_never_share_the_row():
+    """STEREO and MONO are one slot, so the second replaces the first."""
+    hold = stationpanel.BadgeHold(hold=2.0)
+    stereo = stationpanel.stereo_badge(True)
+    mono = stationpanel.stereo_badge(False, BLEND_MONO_FLOOR / 2)
+    assert hold.update([stereo], now=0.0) == (stereo,)
+    # Too soon: the first badge has not had its time yet.
+    assert hold.update([mono], now=0.5) == (stereo,)
+    assert hold.update([mono], now=2.0) == (mono,)
+
+
+def test_a_badge_that_only_changed_its_tooltip_is_the_same_badge():
+    """The blend percentage moves on nearly every frame, and the badge does
+    not: it says STEREO throughout, and only the explanation behind it
+    changes."""
+    hold = stationpanel.BadgeHold(hold=2.0)
+    first = stationpanel.stereo_badge(True, 0.6)
+    second = stationpanel.stereo_badge(True, 0.61)
+    assert first is not None and second is not None
+    assert first.tip != second.tip
+    hold.update([first], now=0.0)
+    shown = hold.update([second], now=0.1)
+    assert shown == (second,)
+
+
+def test_the_badges_are_forgotten_when_the_station_is():
+    """A retune is a different transmitter, so nothing carries over."""
+    hold = stationpanel.BadgeHold(hold=2.0)
+    hold.update([stationpanel.stereo_badge(True)], now=0.0)
+    hold.clear()
+    assert hold.update([], now=0.0) == ()

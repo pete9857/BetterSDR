@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import contextlib
 import queue
+import sys
 import threading
 from collections.abc import Callable
 
@@ -76,6 +77,58 @@ def read_bytes_for(sample_rate_hz: float) -> int:
     raw = int(sample_rate_hz * 2 * READ_SECONDS)
     return max(16_384, (raw // 512) * 512)
 
+
+# How long CPython lets a thread hold the GIL before another that wants it can
+# force a drop. The default is 5 ms, and on this loop that is catastrophic.
+#
+# `rtlsdr_read_sync` releases the GIL inside the C call, so the read itself
+# costs nothing - but the moment it returns, this thread needs the GIL back to
+# put the block in the ring and start the next read. Until it gets it, no USB
+# transfer is in flight and the samples are gone. There is no back-pressure on
+# a radio.
+#
+# Measured on air at 94.9 MHz, against two spinning Python threads standing in
+# for a busier GUI thread on a slower machine:
+#
+#     switch interval   capture   audio underruns
+#         5.00 ms        36.3%          495
+#         2.00 ms        27.3%          308
+#         1.00 ms        30.1%          331
+#         0.50 ms        99.97%           0
+#         0.30 ms       100.06%           0
+#         0.20 ms       100.02%           0
+#
+# The knee is a cliff, not a slope, and it sits between 1 ms and 0.5 ms -
+# which is the Windows timer granularity rounding the GIL's own timed wait up
+# to the next tick, so the reader waits whole milliseconds for a handoff that
+# should take microseconds. A value on the knee would be a value that moves
+# with the timer resolution of whatever machine the app is on, so this is set
+# well below it. At 0.2 ms the reader holds 100% of the stream through four
+# competing threads, and idles at 99.94% - the same as the default - so it
+# costs nothing when nothing is competing.
+#
+# This is why HD Radio was fine while analog was choppy on the same machine
+# and the same station. Gapless mode keeps sixteen transfers queued in the
+# kernel, so it rides out a reader that is late by most of a second; a
+# `read_sync` loop loses every sample it is late by.
+GIL_SWITCH_INTERVAL_S = 0.0002
+
+
+def ensure_gil_responsiveness(interval_s: float = GIL_SWITCH_INTERVAL_S) -> float:
+    """Make sure a thread waiting on the GIL is handed it promptly.
+
+    Process-wide, because the GIL is, and idempotent. Only ever *lowers* the
+    interval: a caller who has already asked for something more responsive
+    knows something we do not, and this must not undo it.
+
+    Returns the interval in effect afterwards.
+    """
+    current = sys.getswitchinterval()
+    if current > interval_s:
+        sys.setswitchinterval(interval_s)
+    return sys.getswitchinterval()
+
+
 Command = Callable[[Device], None]
 
 
@@ -104,6 +157,18 @@ class Reader(threading.Thread):
         self._gapless = False
 
     # -- control -----------------------------------------------------------
+
+    def start(self) -> None:
+        """Start pumping samples.
+
+        The switch interval is set here rather than in an entry point because
+        it is this loop that needs it, and because there are four ways into
+        the radio - the app, `listen.py`, `diagnose.py` and the tools - and a
+        setting that has to be repeated in each of them is one that will be
+        missing from the fifth.
+        """
+        ensure_gil_responsiveness()
+        super().start()
 
     def submit(self, command: Command) -> None:
         """Queue a device call to run between reads.
@@ -295,8 +360,10 @@ class Reader(threading.Thread):
 __all__ = [
     "DEFAULT_CAPACITY_BYTES",
     "DEFAULT_READ_BYTES",
+    "GIL_SWITCH_INTERVAL_S",
     "GAPLESS_BUFFERS",
     "GAPLESS_BYTES",
     "Command",
     "Reader",
+    "ensure_gil_responsiveness",
 ]

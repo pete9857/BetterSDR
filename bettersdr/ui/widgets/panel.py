@@ -43,11 +43,28 @@ rather than forty times. It is one more word at the call site, exactly like
 `level`, and for the same reason: explaining a control belongs where the
 control is declared, not in a second list that will drift out of step with
 this one.
+
+**And a section can be folded away.** Levels answer "how much of the radio do
+I want to be shown"; collapsing answers "which of it am I using this
+afternoon", and they are not the same question - somebody at Expert who is
+listening to one FM station still wants the whole dial available and none of
+it on screen. Clicking a heading folds the rows under it; the heading itself
+never goes, because it is the only way to get them back.
+
+**Three things can hide a row, and all three have to agree.** Its level, its
+section being folded, and the view's own reason - HD Radio on a build with no
+decoder, a status line with nothing to say. They arrive at different moments
+from different code, so whoever ran last would otherwise win: a 30 Hz refresh
+calling `setVisible(True)` on a row inside a folded section puts it back on
+screen on its own. Each is recorded on the row and the visibility is derived
+from all of them, which is what `set_row_visible` and `Section.apply_level`
+are both doing.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Iterable, Sequence
 
 from PySide6.QtCore import Qt
 from PySide6.QtCore import Signal as QtSignal
@@ -68,6 +85,9 @@ from ..learn import has
 from ..levels import Level
 from .help import HelpButton, HelpLabel, label_for
 
+# Everything a heading may contain that a settings key may not.
+_NOT_A_NAME = re.compile(r"[^a-z0-9]+")
+
 # The width the column opens at, before `fit_to_contents` measures what the
 # rows actually need. It is a floor rather than a ceiling now: a panel
 # narrower than this looks like a strip whatever fits in it.
@@ -85,6 +105,17 @@ BACKGROUND = "#10151c"
 # rather than an attribute, because the widget is a C++ object whose Python
 # wrapper is not guaranteed to be the same one twice.
 ROW_PROPERTY = "panelRow"
+# The two other reasons a row can be off screen, kept beside the row for the
+# same reason: whichever of the three ran last must not be the one that wins.
+# `panelAllowed` is what the level and the fold between them permit;
+# `panelWanted` is whether the view has anything to put there.
+ALLOWED_PROPERTY = "panelAllowed"
+WANTED_PROPERTY = "panelWanted"
+# Which way a heading will go when it is clicked. A pair of triangles rather
+# than a plus and a minus: the triangle points at where the rows are, or at
+# where they would be.
+OPEN_GLYPH = "▾"
+CLOSED_GLYPH = "▸"
 
 PANEL_STYLE = """
 QWidget#panelContent { background: #10151c; }
@@ -97,6 +128,7 @@ QLabel#sectionTitle {
 QLabel#sectionTitle[firstSection="true"] {
     border-top: none; padding-top: 2px; margin-top: 0px;
 }
+QLabel#sectionTitle:hover { color: #a8e9ff; }
 QWidget#panelContent QCheckBox {
     color: #8b98a5; background: transparent; padding: 2px 0;
 }
@@ -130,16 +162,91 @@ QWidget#panelContent QSlider::handle:horizontal {
 """
 
 
+def section_key(title: str) -> str:
+    """A stable name for a section, for remembering that it was folded away.
+
+    Derived from the heading rather than declared beside it, so a section
+    cannot be added without one. A reworded heading forgets that it was
+    collapsed, which is a shrug the next click fixes; a key typed by hand and
+    mistyped matches nothing for ever, and nobody reports a section for
+    failing to stay shut.
+    """
+    return _NOT_A_NAME.sub("-", title.lower()).strip("-")
+
+
+def row_states(
+    rows: Sequence[tuple[Level, bool]], level: Level, collapsed: bool
+) -> tuple[tuple[bool, ...], bool]:
+    """Which rows this level and this fold allow, and whether the heading is
+    drawn.
+
+    Each row is the level it appears at and whether the view has anything to
+    put in it. Two questions come back, and they do not have the same answer.
+
+    A folded section still has its heading, because the heading is the only
+    way to unfold it - so the fold decides the rows and has no say over the
+    title.
+
+    A section with nothing to show has no heading either, and *nothing to
+    show* means both things: no row at this level, and no row the view has
+    filled. Simple mode would otherwise be a column of titles with nothing
+    under them, which reads as an app that has broken rather than one being
+    quiet - and the second half is not hypothetical, because at Simple the
+    broadcast section is the HD Radio rows and nothing else, and those go
+    away on every band that cannot carry HD.
+    """
+    reached = tuple(level >= minimum for minimum, _wanted in rows)
+    allowed = tuple(row and not collapsed for row in reached)
+    drawn = any(
+        row and wanted
+        for row, (_minimum, wanted) in zip(reached, rows, strict=True)
+    )
+    return allowed, drawn
+
+
+def _row_of(widget: QWidget) -> QWidget:
+    """The thing the layout actually holds, which may be a wrapper."""
+    row = widget.property(ROW_PROPERTY)
+    return row if isinstance(row, QWidget) else widget
+
+
+def _flag(row: QWidget, name: str) -> bool:
+    """One of the row's own reasons, defaulting to yes when never set."""
+    value = row.property(name)
+    return True if value is None else bool(value)
+
+
 def set_row_visible(widget: QWidget, shown: bool) -> None:
-    """Show or hide the whole row a control sits in.
+    """Say whether the view has anything to put in this row.
 
     `add_wide` may wrap a control in a row of its own to carry the question
     mark that explains it, and `setVisible` on the control alone then hides
     half a row. Every caller that hides a control for a reason of its own
     goes through here, and a control that was never wrapped is simply itself.
+
+    The wish is recorded rather than acted on directly, because it is only
+    one of three: a row inside a folded section stays folded however often a
+    30 Hz refresh says it has something to show.
     """
-    row = widget.property(ROW_PROPERTY)
-    (row if isinstance(row, QWidget) else widget).setVisible(shown)
+    row = _row_of(widget)
+    row.setProperty(WANTED_PROPERTY, bool(shown))
+    row.setVisible(bool(shown) and _flag(row, ALLOWED_PROPERTY))
+    # And the heading follows, because emptying the last row of a section is
+    # how a heading is left over a gap. Found by walking up rather than
+    # declared at the call site: a view that forgot would leave a title with
+    # nothing under it, which is precisely the state nobody reports.
+    owner = _panel_of(row)
+    if owner is not None:
+        owner.refresh_headings()
+
+
+def _panel_of(row: QWidget) -> ControlPanel | None:
+    node = row.parentWidget()
+    while node is not None:
+        if isinstance(node, ControlPanel):
+            return node
+        node = node.parentWidget()
+    return None
 
 
 def fit_to_column(widget: QWidget) -> QWidget:
@@ -167,6 +274,47 @@ def fit_to_column(widget: QWidget) -> QWidget:
     return widget
 
 
+class SectionHeader(QLabel):
+    """A section's heading, which is also the control that folds it away.
+
+    A label rather than a button, because it has to keep looking like a
+    heading: a column of forty controls under nine buttons would read as
+    fifty controls. The triangle and the pointing cursor are the whole of the
+    affordance, and they are enough - somebody who never notices them has
+    lost nothing, which is the right trade for a control whose entire job is
+    to get out of the way.
+    """
+
+    clicked = QtSignal()
+
+    def __init__(
+        self, title: str, first: bool = False, parent: QWidget | None = None
+    ) -> None:
+        super().__init__(parent)
+        self._title = title.upper()
+        self.setObjectName("sectionTitle")
+        # A rule above each heading, except the first, where a line under the
+        # top of the panel would read as a stray border rather than a divider.
+        self.setProperty("firstSection", "true" if first else "false")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip("Show or hide these controls")
+        self.set_collapsed(False)
+
+    def set_collapsed(self, collapsed: bool) -> None:
+        glyph = CLOSED_GLYPH if collapsed else OPEN_GLYPH
+        self.setText(f"{glyph}  {self._title}")
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt's name
+        # On release rather than on press, so a click that started on the
+        # heading and ended somewhere else does nothing - the same forgiveness
+        # every button gives.
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(
+            event.position().toPoint()
+        ):
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
+
+
 class Section:
     """One heading and the rows under it."""
 
@@ -177,20 +325,23 @@ class Section:
         layout: QFormLayout,
         first: bool = False,
         on_help: Callable[[str], None] | None = None,
+        key: str = "",
     ) -> None:
         self.level = level
+        self.key = key or section_key(title)
+        self.collapsed = False
         self._layout = layout
         self._on_help = on_help
         self._rows: list[tuple[QWidget, Level]] = []
+        # What level this section was last shown at, so folding it can redraw
+        # itself without the panel having to hand the level back in.
+        self._shown_at = Level.EXPERT
         # Every help affordance in this section, so a caller can check what a
         # built panel actually offers without walking the widget tree.
         self.topics: list[str] = []
 
-        self.header = QLabel(title.upper())
-        self.header.setObjectName("sectionTitle")
-        # A rule above each heading, except the first, where a line under the
-        # top of the panel would read as a stray border rather than a divider.
-        self.header.setProperty("firstSection", "true" if first else "false")
+        self.header = SectionHeader(title, first)
+        self.header.clicked.connect(self.toggle)
         layout.addRow(self.header)
 
     def _armed(self, widget: HelpLabel | HelpButton, topic: str) -> None:
@@ -254,14 +405,44 @@ class Section:
         return widget
 
     def apply_level(self, level: Level) -> bool:
-        """Show what belongs at this level. Returns whether anything is left."""
-        visible = False
-        for widget, minimum in self._rows:
-            shown = level >= minimum
-            widget.setVisible(shown)
-            visible = visible or shown
-        self.header.setVisible(visible)
-        return visible
+        """Show what belongs at this level. Returns whether anything is left.
+
+        What the level and the fold allow is recorded on each row as well as
+        applied, because the view hides rows for reasons of its own on a
+        timer - and a refresh that ran afterwards would otherwise reopen a
+        section the user had just shut.
+        """
+        self._shown_at = level
+        allowed, drawn = row_states(self._states(), level, self.collapsed)
+        for (widget, _minimum), permitted in zip(self._rows, allowed, strict=True):
+            widget.setProperty(ALLOWED_PROPERTY, permitted)
+            widget.setVisible(permitted and _flag(widget, WANTED_PROPERTY))
+        self.header.setVisible(drawn)
+        return drawn
+
+    def _states(self) -> list[tuple[Level, bool]]:
+        """Each row's level, and whether the view has filled it."""
+        return [
+            (minimum, _flag(widget, WANTED_PROPERTY))
+            for widget, minimum in self._rows
+        ]
+
+    def refresh_header(self) -> None:
+        """Re-ask whether this heading has anything under it. Rows untouched."""
+        _allowed, drawn = row_states(self._states(), self._shown_at, self.collapsed)
+        self.header.setVisible(drawn)
+
+    def set_collapsed(self, collapsed: bool) -> None:
+        """Fold the rows away, or put them back. The heading stays either way."""
+        collapsed = bool(collapsed)
+        if collapsed == self.collapsed:
+            return
+        self.collapsed = collapsed
+        self.header.set_collapsed(collapsed)
+        self.apply_level(self._shown_at)
+
+    def toggle(self) -> None:
+        self.set_collapsed(not self.collapsed)
 
 
 class ControlPanel(QScrollArea):
@@ -324,6 +505,9 @@ class ControlPanel(QScrollArea):
         self.setWidget(content)
 
         self._sections: list[Section] = []
+        # The level the sections were last told about, so folding one can be
+        # answered without asking the view what level it is on.
+        self._level = Level.EXPERT
 
     # -- width -------------------------------------------------------------
 
@@ -356,12 +540,19 @@ class ControlPanel(QScrollArea):
         content = self.widget()
         if content is None:
             return self._preferred
+        # And with nothing folded, for exactly the same reason: a row inside
+        # a collapsed section is not in the layout's minimum either, so a
+        # column measured while one was shut would be cut off at the edge the
+        # moment it was opened again.
+        folded = self.collapsed_keys
+        self.set_collapsed(())
         self.set_level(Level.EXPERT)
         needed = content.minimumSizeHint().width() + self._scrollbar_width()
         needed += 2 * self.frameWidth()
         self._preferred = max(self._preferred, needed)
         self.setMinimumWidth(self._preferred)
         self.setMaximumWidth(max(MAX_PANEL_WIDTH, self._preferred))
+        self.set_collapsed(folded)
         self.updateGeometry()
         return self._preferred
 
@@ -390,20 +581,49 @@ class ControlPanel(QScrollArea):
         """
         return self.verticalScrollBar().sizeHint().width()
 
-    def section(self, title: str, level: Level = Level.STANDARD) -> Section:
+    def section(
+        self, title: str, level: Level = Level.STANDARD, key: str = ""
+    ) -> Section:
         section = Section(
             title,
             level,
             self._form,
             first=not self._sections,
             on_help=self.helpRequested.emit,
+            key=key,
         )
         self._sections.append(section)
         return section
 
     def set_level(self, level: Level) -> None:
+        self._level = level
         for section in self._sections:
             section.apply_level(level)
+
+    # -- folding -----------------------------------------------------------
+
+    @property
+    def collapsed_keys(self) -> tuple[str, ...]:
+        """Which sections are folded away, in the order they were built."""
+        return tuple(
+            section.key for section in self._sections if section.collapsed
+        )
+
+    def refresh_headings(self) -> None:
+        """Drop the heading of any section the view has just emptied."""
+        for section in self._sections:
+            section.refresh_header()
+
+    def set_collapsed(self, keys: Iterable[str]) -> None:
+        """Fold exactly the sections named, and open every other one.
+
+        Named rather than indexed, and every section is addressed rather than
+        only the ones in the list, so a remembered set from a build with one
+        section fewer restores the sections it does know and opens the rest.
+        """
+        wanted = set(keys)
+        for section in self._sections:
+            section.set_collapsed(section.key in wanted)
 
     @property
     def topics(self) -> tuple[str, ...]:
@@ -431,14 +651,21 @@ def on_change(widget: QWidget, slot: Callable[..., None]) -> None:
 
 
 __all__ = [
+    "ALLOWED_PROPERTY",
+    "CLOSED_GLYPH",
     "MAX_PANEL_WIDTH",
     "MIN_FIELD_CHARS",
-    "ROW_PROPERTY",
+    "OPEN_GLYPH",
     "PANEL_STYLE",
     "PANEL_WIDTH",
+    "ROW_PROPERTY",
+    "WANTED_PROPERTY",
     "ControlPanel",
     "Section",
+    "SectionHeader",
     "fit_to_column",
     "on_change",
+    "row_states",
+    "section_key",
     "set_row_visible",
 ]

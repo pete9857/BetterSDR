@@ -117,9 +117,9 @@ def unavailable_reason() -> str | None:
 def bytes_per_second(channels: int = 1) -> float:
     """What a recording costs on disk, for a warning the user can act on.
 
-    20 kB/s in stereo and 12 in mono, against 96 kB/s for the mono WAV the
-    Record audio button writes and 4.8 MB/s for raw IQ. An overnight session
-    is a few hundred megabytes, which is the whole reason this file exists.
+    20 kB/s in stereo and 12 in mono, against 96 kB/s for the mono WAV
+    `record.py` writes and 4.8 MB/s for raw IQ. An overnight session is a
+    few hundred megabytes, which is the whole reason this file exists.
     """
     return bitrate_for(channels) * 1000.0 / 8.0
 

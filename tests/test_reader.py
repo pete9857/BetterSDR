@@ -9,14 +9,23 @@ that an unplugged dongle surfaces as an error instead of a hang.
 from __future__ import annotations
 
 import ctypes
+import sys
 import threading
 import time
 
 import numpy as np
+import pytest
 
 from bettersdr.audio.output import DEFAULT_TARGET_LATENCY_S
 from bettersdr.core.native import RtlSdrError
-from bettersdr.core.reader import DEFAULT_READ_BYTES, READ_SECONDS, Reader, read_bytes_for
+from bettersdr.core.reader import (
+    DEFAULT_READ_BYTES,
+    GIL_SWITCH_INTERVAL_S,
+    READ_SECONDS,
+    Reader,
+    ensure_gil_responsiveness,
+    read_bytes_for,
+)
 from bettersdr.core.ringbuffer import RingBuffer
 
 
@@ -289,11 +298,17 @@ def test_gapless_mode_is_entered_through_the_command_queue():
     reader.start()
     try:
         assert reader.wait_until_running(timeout=2.0)
-        reads_before = device.reads
         reader.set_gapless(True)
         assert wait_for(lambda: device.transfers > 20)
-        # Nothing is reading a block at a time any more.
-        assert device.reads == reads_before
+        # Nothing is reading a block at a time any more. Sampled once the
+        # stream is running rather than before the command was queued: the
+        # reader is entitled to whatever reads it manages in between, and
+        # asserting it got none of them is really asserting it was slow to
+        # be scheduled - which is the very thing `ensure_gil_responsiveness`
+        # exists to stop being true.
+        reads_once_streaming = device.reads
+        time.sleep(0.05)
+        assert device.reads == reads_once_streaming
         assert device.streams == 1
     finally:
         reader.stop()
@@ -361,3 +376,43 @@ def test_stopping_cancels_a_running_stream():
     assert wait_for(lambda: device.transfers > 5)
     reader.stop(timeout=2.0)
     assert not reader.is_alive()
+
+
+def test_starting_the_reader_makes_the_gil_responsive():
+    """The whole analog path depends on this and nothing else asserts it.
+
+    A `read_sync` loop loses every sample it is late by, so a reader that
+    waits 5 ms for the GIL after each read is a radio that drops most of the
+    stream on a busy machine. Measured at 36% capture before, 100% after.
+    """
+    before = sys.getswitchinterval()
+    try:
+        sys.setswitchinterval(0.005)
+        reader = Reader(FakeDevice(), ring=RingBuffer(4096))
+        reader.start()
+        try:
+            assert sys.getswitchinterval() <= GIL_SWITCH_INTERVAL_S
+        finally:
+            reader.stop()
+    finally:
+        sys.setswitchinterval(before)
+
+
+def test_a_more_responsive_setting_is_left_alone():
+    """Only ever lowers it. A caller who asked for finer knows something we do not."""
+    before = sys.getswitchinterval()
+    try:
+        sys.setswitchinterval(GIL_SWITCH_INTERVAL_S / 10)
+        finer = GIL_SWITCH_INTERVAL_S / 10
+        assert ensure_gil_responsiveness() == pytest.approx(finer)
+    finally:
+        sys.setswitchinterval(before)
+
+
+def test_the_switch_interval_stays_below_the_measured_knee():
+    """The cliff sits between 1 ms and 0.5 ms, and moves with the OS timer.
+
+    A value on the knee is one that works here and fails on the next machine,
+    which is exactly the fault this was chasing.
+    """
+    assert GIL_SWITCH_INTERVAL_S <= 0.0005 / 2

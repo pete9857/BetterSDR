@@ -297,6 +297,13 @@ class MainWindow(QMainWindow):
             if page is not None and position != index:
                 page.stop()
         arriving = pages[index] if 0 <= index < len(pages) else None
+        if index == self.LISTEN and self.engine is not None:
+            # Where the speakers start. Everything before this - the landing
+            # screen, an article, the aircraft map - is somebody looking
+            # around, and the frequency the app opened on was chosen by the
+            # settings file rather than by them. Audio carries on afterwards
+            # wherever they go; this is about the launch, not about the page.
+            self.engine.start_audio()
         if arriving is not None:
             arriving.start()
         self._stack.setCurrentIndex(index)

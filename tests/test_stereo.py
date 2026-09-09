@@ -214,6 +214,69 @@ def weak(noise: float, seconds: float = 2.0):
     return multiplex(left, np.zeros(left.size, np.float32), noise=noise)
 
 
+def programme(seconds: float, treble: float, noise: float = 0.02):
+    """A station carrying real programme audio rather than a single tone.
+
+    The point is the *skirt*. A broadcast processor lowpasses at 15 kHz, and
+    the filter that does it has a transition, so a station playing something
+    bright puts real energy into the 15-17 kHz nobody allocates - which is
+    where the pilot's noise reference has to be measured. `treble` is how
+    loud the top of the band is, and it is the only thing that changes
+    between the two stations below.
+    """
+    rng = np.random.default_rng(4)
+    n = int(MPX_RATE * seconds)
+    content = rng.normal(0.0, 1.0, n)
+    # 15 kHz with a real transition, not a brick wall. 151 taps rolls off at
+    # 10.1 dB/kHz, measured against the 10.4 dB/kHz of a strong local station
+    # off air - the skirt is the whole point of this signal, so it is matched
+    # rather than assumed.
+    content = lfilter(firwin(151, 15_000.0, fs=MPX_RATE), 1.0, content)
+    content *= treble / max(float(np.sqrt(np.mean(content**2))), 1e-12)
+    left = content.astype(np.float32)
+    right = (0.3 * content).astype(np.float32)
+    return multiplex(left, right, noise=noise)
+
+
+def test_the_blend_does_not_follow_the_programme():
+    """The noise reference must measure noise, not the station's own treble.
+
+    This is the fault that shipped: the guard band started at 15.6 kHz, inside
+    the skirt of a broadcast processor's 15 kHz lowpass, so loud bright music
+    raised the "noise" estimate and faded the difference channel out. Speech
+    has little energy up there and left it alone, so the stereo image came and
+    went with the programme material - inaudible on a voice, and on music the
+    separation wobbling several times a second.
+
+    Both stations below have the same pilot and the same noise. Only the
+    treble differs, and the margin must not care.
+    """
+    quiet, loud = StereoDecoder(MPX_RATE), StereoDecoder(MPX_RATE)
+    run(quiet, programme(2.0, treble=0.02))
+    run(loud, programme(2.0, treble=0.35))
+
+    assert quiet.blend == 1.0
+    assert loud.blend == 1.0
+    # The old guard band moved by more than 8 dB between these two.
+    assert abs(quiet.margin_db - loud.margin_db) < 1.5
+
+
+def test_a_station_with_no_pilot_measures_no_pilot():
+    """The two bands are different widths, so the ratio compares densities.
+
+    Without that normalisation a guard band half as wide as the pilot filter
+    reads 3 dB quiet on white noise, and every station on the dial gains 3 dB
+    of pilot it has not got - straight out of the lock threshold's margin.
+    """
+    rng = np.random.default_rng(11)
+    hiss = rng.normal(0.0, 0.1, int(MPX_RATE * 3)).astype(np.float32)
+    decoder = StereoDecoder(MPX_RATE)
+    run(decoder, hiss)
+
+    assert abs(decoder.pilot_db) < 1.0
+    assert not decoder.locked
+
+
 def test_a_clean_station_is_not_blended_at_all():
     """The blend must be free on a signal that does not need it."""
     decoder = StereoDecoder(MPX_RATE)

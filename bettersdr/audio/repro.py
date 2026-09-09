@@ -55,8 +55,9 @@ the obvious implementation is wrong:
   card and wrong for a recording somebody will play back next week. The tap
   is `AudioChain.body` - after the AGC, before the volume - so an unattended
   session recorded at a whisper is not a folder of whispered files. This is a
-  deliberate difference from the Record audio button, which records what was
-  heard because that is what a manual recording is for.
+  deliberate difference from `record.py`, which taps `AudioChain.process`
+  because a recording somebody starts by hand is a record of what they were
+  hearing, volume and all.
 
 The whole thing is a state machine over blocks with an injectable clock, the
 same shape as `scan/monitor.py`, so all of it can be tested without a radio,

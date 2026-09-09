@@ -189,7 +189,8 @@ categories:
         summary: >
           Which kind of modulation to undo - the single most important
           setting.
-        where: The Radio section of the control column, from Standard upwards.
+        where: The Sound and tuning section of the control column, from Standard
+          upwards.
         body:
           - >
             Pick the wrong mode and a perfectly strong station sounds like a
@@ -319,7 +320,8 @@ categories:
         summary: >
           How wide a slice of dial you listen to - too narrow muffles, too wide
           lets the neighbours in.
-        where: The Radio section of the control column, from Standard upwards.
+        where: The Sound and tuning section of the control column, from Standard
+          upwards.
         body:
           - >
             Every signal occupies a range of frequencies, not a single one. The
@@ -343,7 +345,8 @@ categories:
         title: Squelch
         summary: >
           Mutes the hiss between transmissions, so a quiet channel stays quiet.
-        where: The Radio section of the control column, from Standard upwards.
+        where: The Sound and tuning section of the control column, from Standard
+          upwards.
         body:
           - >
             A [[nfm|two-way channel]] is silent most of the time, and silence
@@ -367,7 +370,7 @@ categories:
         summary: >
           How loud the audio is - and the last thing in the chain, so it cannot
           damage anything upstream.
-        where: The Audio section of the control column, at every level.
+        where: The Sound and tuning section of the control column, at every level.
         body:
           - >
             Volume is applied right at the end, after every filter,
@@ -408,7 +411,8 @@ categories:
         summary: >
           Two channels instead of one, decoded from a hidden extra signal
           alongside the audio.
-        where: The Radio section of the control column, from Standard upwards.
+        where: The Additional broadcast options section of the control column, from
+          Standard upwards.
         body:
           - >
             A stereo FM broadcast sends the two channels added together, so
@@ -430,7 +434,8 @@ categories:
         summary: >
           Fades a weak station gently towards mono instead of leaving it
           hissing in stereo.
-        where: The Radio section of the control column, at Expert.
+        where: The Additional broadcast options section of the control column, at
+          Expert.
         body:
           - >
             [[stereo|Stereo]] costs about 15 dB of noise. On a strong station
@@ -453,7 +458,8 @@ categories:
           The station name and song title an FM broadcaster sends alongside its
           audio.
         also: [Radio Data System, radiotext, station name]
-        where: The Radio section of the control column, from Standard upwards.
+        where: The Additional broadcast options section of the control column, from
+          Standard upwards.
         body:
           - >
             Above the audio on a broadcast FM signal, too high to hear, sits a
@@ -605,8 +611,8 @@ categories:
             all and is mostly there to show you why the others exist.
           - >
             This is a different thing entirely from [[sample-rate|the window]]
-            in the Radio section, which is how wide a slice of dial the dongle
-            captures.
+            in the Additional tuning section, which is how wide a slice of dial
+            the dongle captures.
         see: [fft-size, spectrum, smoothing, sample-rate]
 
       - slug: smoothing
@@ -742,7 +748,8 @@ categories:
           How much the dongle amplifies before digitising - and the control
           most often set wrongly.
         also: [gain, tuner gain]
-        where: The Radio section of the control column, from Standard upwards.
+        where: The Additional tuning section of the control column, from Standard
+          upwards.
         body:
           - >
             Too little gain and weak signals never rise above the dongle's own
@@ -770,7 +777,7 @@ categories:
         title: Tuner AGC
         summary: >
           Lets the dongle choose its own RF gain, moment to moment.
-        where: The Radio section of the control column, at Expert.
+        where: The Additional tuning section of the control column, at Expert.
         body:
           - >
             The tuner chip can ride its own [[rf-gain]], turning it down when a
@@ -788,7 +795,7 @@ categories:
         summary: >
           A second automatic gain stage, after the digitiser rather than before
           it.
-        where: The Radio section of the control column, at Expert.
+        where: The Additional tuning section of the control column, at Expert.
         body:
           - >
             This one adjusts the numbers rather than the amplifier. It cannot
@@ -804,7 +811,7 @@ categories:
           How wide a slice of dial the dongle captures at once - a correctness
           setting, not a display preference.
         also: [sample rate, MS/s, capture width]
-        where: The Radio section of the control column, at Expert.
+        where: The Additional tuning section of the control column, at Expert.
         body:
           - >
             The dongle digitises a whole window centred on where you are tuned
@@ -833,7 +840,7 @@ categories:
           Compensates for the dongle's clock being slightly off, so stations
           land where the dial says.
         also: [ppm, parts per million, calibration]
-        where: The Radio section of the control column, at Expert.
+        where: The Additional tuning section of the control column, at Expert.
         body:
           - >
             Every receiver's clock is slightly wrong, and the error scales with
@@ -860,7 +867,7 @@ categories:
         summary: >
           Sends 4.5 volts up the antenna cable to power an amplifier at the far
           end.
-        where: The Radio section of the control column, at Expert.
+        where: The Additional tuning section of the control column, at Expert.
         body:
           - >
             Some antennas have a small amplifier built into them, mounted at
@@ -880,8 +887,7 @@ categories:
         summary: >
           Parks the tuner slightly to one side, so its own dead spot is not on
           top of your station.
-        where: The Receiver correction section of the control column, at
-          Expert.
+        where: The Additional tuning section of the control column, at Expert.
         body:
           - >
             The dongle has a small artefact at the exact centre of its window -
@@ -899,8 +905,7 @@ categories:
         title: DC removal
         summary: >
           Takes out the artificial spike at the middle of the window.
-        where: The Receiver correction section of the control column, at
-          Expert.
+        where: The Additional tuning section of the control column, at Expert.
         body:
           - >
             The dongle's own electronics put a small constant offset into the
@@ -919,8 +924,7 @@ categories:
           Corrects a small manufacturing mismatch that makes faint mirror
           images of strong signals.
         also: [quadrature imbalance, image rejection]
-        where: The Receiver correction section of the control column, at
-          Expert.
+        where: The Additional tuning section of the control column, at Expert.
         body:
           - >
             A dongle measures the signal twice at once, a quarter cycle apart -
@@ -939,8 +943,7 @@ categories:
         summary: >
           Flips the spectrum left to right - for recordings or hardware that
           arrive mirrored.
-        where: The Receiver correction section of the control column, at
-          Expert.
+        where: The Additional tuning section of the control column, at Expert.
         body:
           - >
             Exchanging the two halves of an [[iq|IQ]] sample mirrors the
@@ -974,7 +977,8 @@ categories:
         summary: >
           Which sound card or headphones the audio goes to.
         also: [output, speakers, sound card]
-        where: The Audio section of the control column, from Standard upwards.
+        where: The Sound and tuning section of the control column, from Standard
+          upwards.
         body:
           - >
             Nothing to do with the radio - just where the finished audio is
@@ -1139,7 +1143,7 @@ categories:
         title: Filter edge
         summary: >
           How sharply the channel filter cuts off at the edge of the bandwidth.
-        where: The Radio section of the control column, at Expert.
+        where: The Additional tuning section of the control column, at Expert.
         body:
           - >
             A sharper edge rejects the neighbouring channel more completely. It
@@ -1473,7 +1477,8 @@ categories:
           A digital signal many FM stations transmit alongside their ordinary
           one, often with extra programmes on it.
         also: [IBOC, NRSC-5, HD]
-        where: The Audio section of the control column, at every level.
+        where: The Additional broadcast options section of the control column, at
+          every level.
         body:
           - >
             An HD station transmits its ordinary analogue broadcast with
@@ -1497,7 +1502,8 @@ categories:
         summary: >
           The extra programmes an HD Radio station carries - HD2, HD3 and so
           on.
-        where: The Audio section of the control column, at every level.
+        where: The Additional broadcast options section of the control column, at
+          every level.
         body:
           - >
             HD1 is normally the same programme as the analogue broadcast. HD2
@@ -1543,7 +1549,8 @@ categories:
           Pager messages, still in daily use by hospitals and emergency
           services.
         also: [pager, paging, capcode]
-        where: The Radio section of the control column, from Standard upwards.
+        where: The Additional broadcast options section of the control column, from
+          Standard upwards.
         body:
           - >
             Pagers are far from dead - hospitals, fire services and utilities
@@ -1567,25 +1574,36 @@ categories:
       - slug: audio-recording
         title: Recording audio
         summary: >
-          Saves what you are hearing as a WAV file.
-        where: The Recording section of the control column, from Standard
+          Saving the sound of a station, which the app does through
+          Repro-Radio.
+        where: The Repro-Radio section of the control column, from Standard
           upwards.
         body:
           - >
-            Ordinary 16-bit mono WAV at 48 kHz, which anything will play. Files
-            land in a BetterSDR Recordings folder in your home directory.
+            There is one way to record what a frequency is playing and it is
+            [[repro-radio|Repro-Radio]]. Switch it on and it records; there is
+            no separate button for taping the station you happen to be sitting
+            in front of, because a recorder that only runs while somebody is
+            watching it is the less useful half of the same feature.
           - >
-            This is the finished audio - after every filter and correction - so
-            it is what you heard, not what arrived at the antenna. For that,
-            see [[iq-recording]].
-        see: [iq-recording, audio-device, volume]
+            Files are MP3s at 128 kbps - about 60 MB an hour - in a BetterSDR
+            Recordings folder in your home directory: one per transmission on a
+            channel where the [[squelch]] closes between them, and one long
+            file on a broadcast station where nothing ever closes it.
+          - >
+            The sound is taken after every filter and correction, so it is what
+            you were hearing rather than what arrived at the aerial - but ahead
+            of the [[volume]] control, so turning the sound down, or muting it
+            entirely, changes what you hear and not what is saved. For the
+            untouched radio instead, see [[iq-recording]].
+        see: [repro-radio, iq-recording, audio-device, volume]
 
       - slug: iq-recording
         title: Recording IQ
         summary: >
           Saves the raw radio, so a whole slice of dial can be replayed and
           re-tuned later.
-        where: The Recording section of the control column, at Expert.
+        where: The Additional tuning section of the control column, at Expert.
         body:
           - >
             An [[iq|IQ]] recording captures the entire window, untouched, so
@@ -1611,9 +1629,9 @@ categories:
           upwards.
         body:
           - >
-            The [[audio-recording|Record audio]] button is for something you
-            are listening to. Repro-Radio is for something you are not: switch
-            it on, walk away, and come back to a folder of what happened.
+            This is how the app [[audio-recording|records audio]], and it is
+            built for a station you are not sitting in front of: switch it on,
+            walk away, and come back to a folder of what happened.
           - >
             It records whenever the signal is there. On a two-way channel
             you get one file per transmission, because the [[squelch]] closes

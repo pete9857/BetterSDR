@@ -3311,3 +3311,161 @@ Nor has any of it been used with a dongle attached. Nothing here touches the
 engine, the reader or a device call — the tuning buttons go through the same
 `FrequencyDisplay.set_value` the wheel does — so the risk is that a button
 does nothing rather than that the radio does something unexpected.
+
+## Amendment 22 — A control column that folds, and one recorder instead of two (2026-09-09)
+
+### What was reported
+
+> Let's update the listen mode UI a bit. First, let's make all of the right
+> hand widgets a bit more modular, so each section/widget can be collapsed if
+> the user doesn't want to see them. Let's also combine and re-organize the
+> "audio" and "radio" sections. Also let's remove the regular "recording"
+> section, since repro-radio already covers that.
+
+Three changes to the same screen, and the first two are the same observation
+arriving twice: at Expert the listening screen is nine headings and about
+eighty rows, and the headings were not the ones a listener would have chosen.
+
+### A fold is not a level, and no level could have done this
+
+Levels answer *how much of the radio do I want to be shown*. That is a
+standing statement about expertise, and it is deliberately coarse — Simple,
+Standard, Expert, and nothing between them. What was being asked for is a
+different question with a different answer every afternoon: **which of it am
+I using right now**. Somebody at Expert listening to one FM station wants the
+whole dial available and none of it on screen, and there is no level that
+means that. Dropping them to Standard to get a shorter column would take away
+controls they want, which is the failure mode the whole level scheme exists
+to avoid.
+
+So each heading now folds the rows under it away. The heading never goes,
+because it is the only way to get them back; the triangle beside it says
+which way the next click will go. Folds are remembered by a key derived from
+the heading — `section_key`, so a section cannot be added without one — and an
+unknown key in the settings file is simply a section this build no longer
+has.
+
+**Three things can now hide a row, and they arrive at different moments from
+different code.** Its level, set when the view is built and when the level
+changes. Its section being folded, set by a click. And the view's own reason:
+HD Radio on a build with no decoder, a status line with nothing to say — and
+*those* are re-applied on the 30 Hz timer, `_refresh_hd` and `_refresh_recording`
+running five times a second. Whoever ran last would otherwise win, and the
+one that runs last is always the timer: fold the broadcast section and it
+reopens itself within 33 ms, one row at a time, which reads as a section that
+cannot be closed rather than as a race. Each reason is recorded on the row —
+`panelAllowed` for what the level and the fold permit, `panelWanted` for what
+the view has to put there — and the visibility is derived from all of them.
+`set_row_visible` is the only way a view is allowed to say so.
+
+**And the heading rule needed a second half.** A section already dropped its
+title when the level took every row under it — otherwise Simple mode is a
+column of headings with nothing beneath them. The *view* can empty a section
+too, and at Simple the broadcast section is the HD Radio rows and nothing
+else: tune to the airband and all three go, leaving a title over a gap. It is
+the same fault from the other direction, and it arrives five times a second
+rather than on a click. So a heading is drawn when some row is both at this
+level and filled, and `set_row_visible` walks up to the panel and re-asks
+after every change. Walking up rather than taking the panel as an argument is
+deliberate: a call site that had to remember would be a call site that could
+forget, and what it would leave behind is a heading over nothing — which
+looks like the app rather than like a bug, and so goes unreported.
+
+The measurement has the same shape of trap as the level did, and for the same
+reason: **a row inside a folded section is not in the layout's minimum**.
+`fit_to_contents` already set Expert before measuring, because measuring at
+Simple sized the column for three controls; it now opens every fold too, and
+puts back what it found. Otherwise a column measured while a section was shut
+would be too narrow the moment it opened, which is Amendment 21's fault
+arriving by a new route.
+
+### Audio and Radio were the engine's split, not the listener's
+
+The two headings had been there since Phase 3, and the line between them was
+where the code changes hands rather than where the activity does: turning the
+volume up and moving the dial are one thing, and nobody doing it thinks of
+the mode control as belonging to a different part of the app from the volume
+slider. Meanwhile "Radio" had grown to sixteen rows spanning three levels and
+four unrelated subjects.
+
+Combined, then re-split by what a row is *for*:
+
+- **Sound and tuning** — volume, mute, output device, mode, bandwidth,
+  squelch. Everything somebody touches to hear a particular thing at a
+  particular loudness. Seven rows, which is what a section a beginner never
+  needs to fold should be.
+- **Additional tuning** — RF gain and its measurement, filter edge, window,
+  the two receiver AGCs, ppm and the calibration assistant, the bias tee, and
+  the DC/IQ/offset switches. Everything here is a property of the hardware
+  rather than of the station, which is why the old **Receiver correction**
+  heading is gone: it was four Expert-only rows sitting directly under nine
+  Expert-only rows, and the reader was left to work out what the distinction
+  was meant to be.
+- **Additional broadcast options** — HD Radio and its subchannel list, stereo
+  and the blend, RDS, POCSAG. Every row asks the same shape of question —
+  this broadcast carries something extra, do you want it — and not one of them
+  changes what the radio is pointed at or how loud it is. It starts at Simple
+  because HD Radio is a switch a beginner will reach for, sitting among six
+  they will not.
+
+The order was the user's: additional tuning above additional broadcast
+options, so the two tuning sections are adjacent.
+
+Nothing was promoted, demoted or removed. Every widget attribute kept its
+name, so `_apply_band_defaults`, `_refresh_hd`, `_restore` and `remember` did
+not move.
+
+### Two recorders, and the wrong one had the button
+
+Repro-Radio and the Record audio button did the same job, and the button did
+it worse in every respect that matters: it wrote WAV at 96 kB/s against 12,
+it recorded through the volume control so a folder taped at a whisper was a
+folder of whispers, it had no squelch gate and no caps, and it stopped only
+when told or when the disk filled. It shipped first, which is the only reason
+it was still there. So it is gone, and **Repro-Radio is how the app records
+sound**.
+
+`record.py` keeps its audio recorder — `Engine.start_recording(audio=True)`
+still works and is still tested — because the argument against the button is
+not an argument against the code. What is gone is the second way to ask.
+
+**Raw IQ is not the same offer and does not go with it.** Repro-Radio writes
+MP3; nothing else in the app can produce the byte-exact baseband file SDR#,
+HDSDR and GNU Radio read back, so removing it would have been a capability
+cap dressed up as a tidy-up, which is the one thing this project has said it
+will not do. It moved to the end of **Additional tuning**, where it sits with
+the rest of the receiver's own output, and it kept its status line.
+
+### What the Learn tab had to be told
+
+Twenty-four articles named a section that no longer exists — `where:` is data
+in `glossary.yaml`, which is what made this a rewrite of one field rather
+than a search through the views. Two needed more than that:
+
+`audio-recording` could not simply be deleted; three other articles link to
+it, and a dead `[[slug]]` renders as prose, so the sentence survives and the
+link silently never appears again. It is now an article about how the app
+records audio — which is Repro-Radio — and it keeps the WAV-versus-MP3 and
+volume-tap distinctions that are still true. The `repro-radio` article opened
+by contrasting itself with the Record audio button and now opens by saying it
+is the recorder.
+
+Amendment 19's "the Record audio button still records `process`" and Phase
+4's "the switch and the subchannel list live in the Audio section" are both
+superseded here.
+
+### What is not covered
+
+The whole of this was driven through the real widgets offscreen — every fold,
+every level, the timer refreshes against a folded section, and a
+remember/restore round trip — and none of it with a dongle attached or on the
+real Windows font stack. Nothing here touches the engine, the reader or a
+device call: the only engine change is that one caller of
+`start_recording(audio=True)` went away.
+
+The column's measured width is unchanged, which the offscreen measurement
+cannot confirm — it ships no fonts and overstates every string by about a
+factor of two, as Amendment 21 found. What it can say is that the widest row
+is still Repro-Radio's own button and not a heading, so the triangle and the
+two spaces in front of "ADDITIONAL BROADCAST OPTIONS" are not what sets the
+width. That wants one look on the real font stack.

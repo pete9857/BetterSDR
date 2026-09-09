@@ -98,6 +98,13 @@ DEFAULTS: dict[str, Any] = {
     # panel's own measured minimum - a width saved by an older build, or by a
     # machine with a different font, must never be able to cut a row off.
     "panel_width": 0,
+    # Which sections of that column were folded away, by the key the panel
+    # derives from each heading. A standing preference in the same sense as
+    # the Discover filters: somebody who has shut the eleven expert rows they
+    # never touch wants them shut tomorrow too. Stored by key rather than by
+    # position so that inserting a section does not silently fold a different
+    # one, and an unknown key is simply a section this build no longer has.
+    "collapsed_sections": [],
     # Deliberately not remembered as "on": the bias tee puts 4.5 V on the
     # antenna port, and a setting that survives a restart could damage
     # equipment plugged in by someone who never turned it on themselves.

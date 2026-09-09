@@ -63,6 +63,7 @@ from .widgets.meter import SignalMeter
 from .widgets.pagerlog import PagerLog
 from .widgets.panel import ControlPanel
 from .widgets.spectrum import BandRibbon, SpectrumWidget
+from .widgets.stationpanel import StationPanel, station_info
 from .widgets.waterfall import WaterfallWidget
 
 REFRESH_HZ = 30
@@ -124,17 +125,7 @@ HEADER_STYLE = """
 QLabel { color: #8b98a5; }
 QLabel#bandName { color: #e6edf3; font-size: 13px; font-weight: 600; }
 QLabel#bandInfo { color: #8b98a5; }
-QLabel#stationName { color: #5ad1ff; font-size: 13px; font-weight: 600; }
-QLabel#stationText { color: #b6c2cf; }
-QLabel#hdBadge {
-    color: #0b0e13; background: #5ad1ff; border-radius: 3px;
-    padding: 1px 6px; font-weight: 600;
-}
 QLabel#hdStatus { color: #8b98a5; }
-QLabel#stereoBadge {
-    color: #0b0e13; background: #7ee081; border-radius: 3px;
-    padding: 1px 6px; font-weight: 600;
-}
 QPushButton#stepButton {
     background: #10151c; color: #cbd5e0;
     border: 1px solid #2b323b; border-radius: 4px;
@@ -462,47 +453,41 @@ class ListenView(QWidget):
         return button
 
     def _header(self) -> QHBoxLayout:
+        """The three answers to "what am I listening to", left to right.
+
+        How strong it is, what this part of the dial is for, and - where the
+        transmitter says anything about itself - who it is. The last of those
+        used to be two unheaded lines under the band description with the HD
+        and stereo flags floating up beside the band name, which buried the
+        most interesting thing the receiver knows in the least interesting
+        place on the screen. It is a panel of its own now, and it is only on
+        screen when there is something in it.
+        """
         header = QHBoxLayout()
         header.setContentsMargins(10, 0, 10, 6)
         self.meter = SignalMeter()
         header.addWidget(self.meter, 3)
 
         band_box = QVBoxLayout()
-        name_row = QHBoxLayout()
+        band_box.setSpacing(1)
         self.band_name = QLabel("--")
         self.band_name.setObjectName("bandName")
-        self.hd_badge = QLabel("HD")
-        self.hd_badge.setObjectName("hdBadge")
-        self.hd_badge.setVisible(False)
-        # Lit from what reached the sound card, not from the pilot: switching
-        # on audio noise reduction mixes the two channels together, and a
-        # badge still saying STEREO at that point would be a lie the user has
-        # no way of catching.
-        self.stereo_badge = QLabel("STEREO")
-        self.stereo_badge.setObjectName("stereoBadge")
-        self.stereo_badge.setVisible(False)
-        name_row.addWidget(self.band_name)
-        name_row.addWidget(self.hd_badge)
-        name_row.addWidget(self.stereo_badge)
-        name_row.addStretch(1)
         self.band_info = QLabel("")
         self.band_info.setObjectName("bandInfo")
         self.band_info.setWordWrap(True)
-        # What the station says about itself. Hidden rather than blank when
-        # there is nothing, so a mode that carries no such data does not leave
-        # two empty lines pushing the spectrum down the screen.
-        self.station_name = QLabel("")
-        self.station_name.setObjectName("stationName")
-        self.station_name.setVisible(False)
-        self.station_text = QLabel("")
-        self.station_text.setObjectName("stationText")
-        self.station_text.setWordWrap(True)
-        self.station_text.setVisible(False)
-        band_box.addLayout(name_row)
+        band_box.addWidget(self.band_name)
         band_box.addWidget(self.band_info)
-        band_box.addWidget(self.station_name)
-        band_box.addWidget(self.station_text)
+        band_box.addStretch(1)
         header.addLayout(band_box, 4)
+
+        self.station = StationPanel(self.level)
+        self.station.helpRequested.connect(self.helpRequested.emit)
+        self.station.setVisible(False)
+        # Two lines tall and no taller, sitting on the same line as the band's
+        # name beside it. Left to fill the row the card would be a box of empty
+        # space with its writing pushed into the top corner, which is what it
+        # looked like before the four lines it used to hold became two.
+        header.addWidget(self.station, 5, Qt.AlignmentFlag.AlignTop)
         return header
 
     def _display(self) -> QWidget:
@@ -545,15 +530,14 @@ class ListenView(QWidget):
         # declared at each row's own call site, so this never has to be kept
         # in step with a list somewhere else.
         self.panel.helpRequested.connect(self.helpRequested.emit)
-        self._build_audio_section()
-        self._build_radio_section()
-        self._build_recording_section()
+        self._build_sound_section()
+        self._build_tuning_section()
+        self._build_broadcast_section()
         self._build_repro_section()
         self._build_bookmark_section()
         self._build_history_section()
         self._build_display_section()
         self._build_processing_section()
-        self._build_correction_section()
         self._build_status_section()
         # Before `set_level` hides anything: a hidden row is not in the
         # layout's minimum, so measuring later would size the column for
@@ -561,8 +545,20 @@ class ListenView(QWidget):
         self.panel.fit_to_contents()
         return self.panel
 
-    def _build_audio_section(self) -> None:
-        section = self.panel.section("Audio", Level.SIMPLE)
+    def _build_sound_section(self) -> None:
+        """What comes out of the speakers, and what the radio is pointed at.
+
+        Audio and Radio used to be two headings, and the split between them
+        was the engine's rather than the listener's: turning the volume up
+        and moving the dial are one activity, and nobody doing it thinks of
+        the mode control as belonging to a different part of the app from the
+        volume slider. What is left in here is everything somebody touches to
+        hear a particular thing at a particular loudness, and nothing else -
+        so the one section a beginner never has to fold away stays seven rows
+        long.
+        """
+        section = self.panel.section("Sound and tuning", Level.SIMPLE)
+
         self.volume = QSlider(Qt.Orientation.Horizontal)
         self.volume.setRange(0, 100)
         self.volume.setValue(int(self.engine.volume * 100))
@@ -573,11 +569,196 @@ class ListenView(QWidget):
         self.mute.toggled.connect(self.engine.set_mute)
         section.add_wide(self.mute)
 
-        # HD Radio lives in Audio rather than in Radio, because that is what
-        # it is from where the listener sits: a choice about what comes out
-        # of the speakers. Everything it does to the receiver - a window
-        # nothing else uses, its own gain, no demodulator at all - is the
-        # engine's business, not theirs.
+        self.audio_device = QComboBox()
+        self.audio_device.addItem("System default", None)
+        for index, name in output.output_devices():
+            self.audio_device.addItem(name, index)
+        self.audio_device.currentIndexChanged.connect(
+            lambda: self.engine.set_audio_device(self.audio_device.currentData())
+        )
+        section.add("Output", self.audio_device, Level.STANDARD, topic="audio-device")
+
+        self.mode = QComboBox()
+        for info in demod.mode_table():
+            self.mode.addItem(info.label, info.mode)
+            self.mode.setItemData(
+                self.mode.count() - 1, info.description, Qt.ItemDataRole.ToolTipRole
+            )
+        self.mode.setCurrentIndex(self.mode.findData(self.engine.mode))
+        self.mode.currentIndexChanged.connect(self._mode_changed)
+        section.add("Mode", self.mode, Level.STANDARD, topic="mode")
+
+        self.bandwidth = _spin(0.1, 2_500.0, 200.0, " kHz")
+        self.bandwidth.valueChanged.connect(
+            lambda khz: self.engine.set_bandwidth(khz * 1000.0)
+        )
+        # Where a band states no raster the tuning buttons step by the channel
+        # being listened through, so their captions are wrong the moment this
+        # changes and right again immediately.
+        self.bandwidth.valueChanged.connect(lambda _: self._refresh_step_buttons())
+        section.add("Bandwidth", self.bandwidth, Level.STANDARD, topic="bandwidth")
+
+        self.squelch_on = QCheckBox("Squelch")
+        self.squelch = _spin(-90.0, 0.0, -40.0, " dBFS")
+        self.squelch_on.toggled.connect(self._squelch_changed)
+        self.squelch.valueChanged.connect(self._squelch_changed)
+        section.add_wide(self.squelch_on, Level.STANDARD, topic="squelch")
+        section.add("Threshold", self.squelch, Level.STANDARD, topic="squelch")
+
+    def _build_tuning_section(self) -> None:
+        """The receiver itself: what reaches the demodulator, and how bent.
+
+        Everything in here is a property of the hardware rather than of the
+        station - what gain it runs at, how wide a window it captures, how
+        far off its crystal is - which is why the correction switches that
+        used to carry a heading of their own are in here too. That heading
+        was four rows that only ever appeared at Expert, sitting immediately
+        under nine rows that only ever appeared at Expert, and the reader was
+        left to work out what the difference between them was meant to be.
+
+        Raw IQ recording ends the list because what it writes is this
+        section's own output: everything the aerial heard, ahead of every
+        correction and of the demodulator entirely.
+        """
+        section = self.panel.section("Additional tuning", Level.STANDARD)
+
+        self.gain = _spin(0.0, 49.6, 20.0, " dB")
+        if self.engine.gain is not None:
+            self.gain.setValue(self.engine.gain.gain_db)
+        self.gain.valueChanged.connect(self.engine.set_gain)
+        section.add("RF gain", self.gain, topic="rf-gain")
+
+        measure = _button("Measure gain for this band")
+        measure.clicked.connect(self.engine.auto_gain)
+        measure.setToolTip(
+            "Finds the highest gain that does not overload the receiver. The "
+            "right setting is about 30 dB apart between the AM band and FM."
+        )
+        section.add_wide(measure, topic="rf-gain")
+
+        self.filter_taps = QComboBox()
+        for label, taps in (
+            ("Normal", 24),
+            ("Sharp", 48),
+            ("Very sharp", 96),
+            ("Soft", 12),
+        ):
+            self.filter_taps.addItem(label, taps)
+        self.filter_taps.currentIndexChanged.connect(
+            lambda: self.engine.set_filter_taps(self.filter_taps.currentData())
+        )
+        self.filter_taps.setToolTip(
+            "How steeply the channel filter cuts off at its edges. Sharper "
+            "pushes a strong neighbour off a weak channel, at some cost in "
+            "processing."
+        )
+        section.add(
+            "Filter edge", self.filter_taps, Level.EXPERT, topic="filter-edge"
+        )
+
+        self.sample_rate = QComboBox()
+        for rate in SUPPORTED_SAMPLE_RATES:
+            label = (
+                f"{rate / 1e6:.2f} MS/s"
+                if rate >= 1_000_000
+                else f"{rate / 1e3:.0f} kS/s"
+            )
+            self.sample_rate.addItem(label, rate)
+        self.sample_rate.setCurrentIndex(
+            self.sample_rate.findData(self.engine.sample_rate)
+        )
+        self.sample_rate.currentIndexChanged.connect(
+            lambda: self.engine.set_sample_rate(self.sample_rate.currentData())
+        )
+        self.sample_rate.setToolTip(
+            "How wide a slice of the radio spectrum to look at. Narrower is "
+            "not only a display choice: below about 2 MHz on the dial a wide "
+            "window puts the receiver's own oscillator on screen and drowns "
+            "out the station."
+        )
+        section.add("Window", self.sample_rate, Level.EXPERT, topic="sample-rate")
+
+        self.tuner_agc = QCheckBox("Let the tuner set its own gain")
+        self.tuner_agc.toggled.connect(self.engine.set_tuner_agc)
+        section.add_wide(self.tuner_agc, Level.EXPERT, topic="tuner-agc")
+
+        self.digital_agc = QCheckBox("Receiver digital AGC")
+        self.digital_agc.toggled.connect(self.engine.set_digital_agc)
+        section.add_wide(self.digital_agc, Level.EXPERT, topic="digital-agc")
+
+        self.ppm = QSpinBox()
+        self.ppm.setRange(-200, 200)
+        self.ppm.setSuffix(" ppm")
+        self.ppm.setValue(self.engine.ppm)
+        self.ppm.valueChanged.connect(self.engine.set_ppm)
+        section.add("Correction", self.ppm, Level.EXPERT, topic="ppm")
+
+        self.calibrate_button = _button("Calibrate on this station")
+        self.calibrate_button.clicked.connect(self._calibrate)
+        section.add_wide(self.calibrate_button, Level.EXPERT, topic="ppm")
+
+        self.bias_tee = QCheckBox("Bias tee (4.5 V on the aerial)")
+        self.bias_tee.toggled.connect(self._bias_tee_toggled)
+        section.add_wide(self.bias_tee, Level.EXPERT, topic="bias-tee")
+
+        self.dc_removal = QCheckBox("Remove DC offset")
+        self.iq_balance = QCheckBox("Correct IQ imbalance")
+        self.swap_iq = QCheckBox("Swap I and Q")
+        self.iq_balance.setToolTip(
+            "Cancels the mirror image the receiver puts on the far side of "
+            "centre. Without it a strong station appears twice."
+        )
+        for box, attribute, topic in (
+            (self.dc_removal, "dc_removal", "dc-removal"),
+            (self.iq_balance, "iq_balance", "iq-imbalance"),
+            (self.swap_iq, "swap_iq", "swap-iq"),
+        ):
+            box.toggled.connect(
+                lambda on, name=attribute: setattr(self.engine.front, name, on)
+            )
+            section.add_wide(box, Level.EXPERT, topic=topic)
+
+        self.offset_tuning = _spin(-500.0, 500.0, 0.0, " kHz", decimals=0, step=25.0)
+        self.offset_tuning.valueChanged.connect(
+            lambda khz: self.engine.set_offset_tuning(khz * 1000.0)
+        )
+        self.offset_tuning.setToolTip(
+            "Parks the tuner to one side and shifts the signal back in "
+            "software, so the spike at the middle of the window lands "
+            "somewhere harmless instead of on top of what you are hearing."
+        )
+        section.add(
+            "Offset tuning", self.offset_tuning, Level.EXPERT, topic="offset-tuning"
+        )
+
+        self.imbalance_readout = QLabel("")
+        self.imbalance_readout.setWordWrap(True)
+        section.add_wide(self.imbalance_readout, Level.EXPERT)
+
+        self.record_iq = _button("Record raw IQ", checkable=True)
+        self.record_iq.toggled.connect(self._record_iq_toggled)
+        self.record_iq.setToolTip(
+            "Everything the aerial received, for replaying later. Large: "
+            "4.8 MB every second at the widest window."
+        )
+        section.add_wide(self.record_iq, Level.EXPERT, topic="iq-recording")
+
+        self.recording_status = QLabel("")
+        self.recording_status.setWordWrap(True)
+        section.add_wide(self.recording_status, Level.EXPERT)
+        panel.set_row_visible(self.recording_status, False)
+
+    def _build_broadcast_section(self) -> None:
+        """What a station sends alongside the sound, and whether to read it.
+
+        Every row here asks the same shape of question - this broadcast
+        carries something extra, do you want it - and not one of them changes
+        what the radio is pointed at or how loud it is. HD Radio is why the
+        section starts at Simple: it is a switch a beginner will reach for,
+        sitting among six that they will not.
+        """
+        section = self.panel.section("Additional broadcast options", Level.SIMPLE)
+
         self.hd = QCheckBox("HD Radio")
         self.hd.setToolTip(
             "Many FM stations also broadcast a digital copy of themselves, "
@@ -601,99 +782,6 @@ class ListenView(QWidget):
         self.hd_status.setObjectName("hdStatus")
         self.hd_status.setWordWrap(True)
         section.add_wide(self.hd_status, Level.SIMPLE)
-
-        self.audio_device = QComboBox()
-        self.audio_device.addItem("System default", None)
-        for index, name in output.output_devices():
-            self.audio_device.addItem(name, index)
-        self.audio_device.currentIndexChanged.connect(
-            lambda: self.engine.set_audio_device(self.audio_device.currentData())
-        )
-        section.add("Output", self.audio_device, Level.STANDARD, topic="audio-device")
-
-    def _build_radio_section(self) -> None:
-        section = self.panel.section("Radio", Level.STANDARD)
-
-        self.mode = QComboBox()
-        for info in demod.mode_table():
-            self.mode.addItem(info.label, info.mode)
-            self.mode.setItemData(
-                self.mode.count() - 1, info.description, Qt.ItemDataRole.ToolTipRole
-            )
-        self.mode.setCurrentIndex(self.mode.findData(self.engine.mode))
-        self.mode.currentIndexChanged.connect(self._mode_changed)
-        section.add("Mode", self.mode, topic="mode")
-
-        self.bandwidth = _spin(0.1, 2_500.0, 200.0, " kHz")
-        self.bandwidth.valueChanged.connect(
-            lambda khz: self.engine.set_bandwidth(khz * 1000.0)
-        )
-        # Where a band states no raster the tuning buttons step by the channel
-        # being listened through, so their captions are wrong the moment this
-        # changes and right again immediately.
-        self.bandwidth.valueChanged.connect(lambda _: self._refresh_step_buttons())
-        section.add("Bandwidth", self.bandwidth, topic="bandwidth")
-
-        self.squelch_on = QCheckBox("Squelch")
-        self.squelch = _spin(-90.0, 0.0, -40.0, " dBFS")
-        self.squelch_on.toggled.connect(self._squelch_changed)
-        self.squelch.valueChanged.connect(self._squelch_changed)
-        section.add_wide(self.squelch_on, topic="squelch")
-        section.add("Threshold", self.squelch, topic="squelch")
-
-        self.filter_taps = QComboBox()
-        for label, taps in (
-            ("Normal", 24),
-            ("Sharp", 48),
-            ("Very sharp", 96),
-            ("Soft", 12),
-        ):
-            self.filter_taps.addItem(label, taps)
-        self.filter_taps.currentIndexChanged.connect(
-            lambda: self.engine.set_filter_taps(self.filter_taps.currentData())
-        )
-        self.filter_taps.setToolTip(
-            "How steeply the channel filter cuts off at its edges. Sharper "
-            "pushes a strong neighbour off a weak channel, at some cost in "
-            "processing."
-        )
-        section.add(
-            "Filter edge", self.filter_taps, Level.EXPERT, topic="filter-edge"
-        )
-
-        self.gain = _spin(0.0, 49.6, 20.0, " dB")
-        if self.engine.gain is not None:
-            self.gain.setValue(self.engine.gain.gain_db)
-        self.gain.valueChanged.connect(self.engine.set_gain)
-        section.add("RF gain", self.gain, topic="rf-gain")
-
-        measure = _button("Measure gain for this band")
-        measure.clicked.connect(self.engine.auto_gain)
-        measure.setToolTip(
-            "Finds the highest gain that does not overload the receiver. The "
-            "right setting is about 30 dB apart between the AM band and FM."
-        )
-        section.add_wide(measure, topic="rf-gain")
-
-        self.sample_rate = QComboBox()
-        for rate in SUPPORTED_SAMPLE_RATES:
-            label = (
-                f"{rate / 1e6:.2f} MS/s"
-                if rate >= 1_000_000
-                else f"{rate / 1e3:.0f} kS/s"
-            )
-            self.sample_rate.addItem(label, rate)
-        self.sample_rate.setCurrentIndex(self.sample_rate.findData(self.engine.sample_rate))
-        self.sample_rate.currentIndexChanged.connect(
-            lambda: self.engine.set_sample_rate(self.sample_rate.currentData())
-        )
-        self.sample_rate.setToolTip(
-            "How wide a slice of the radio spectrum to look at. Narrower is "
-            "not only a display choice: below about 2 MHz on the dial a wide "
-            "window puts the receiver's own oscillator on screen and drowns "
-            "out the station."
-        )
-        section.add("Window", self.sample_rate, Level.EXPERT, topic="sample-rate")
 
         self.stereo = QCheckBox("Stereo")
         self.stereo.setChecked(self.engine.stereo_enabled)
@@ -735,48 +823,6 @@ class ListenView(QWidget):
             "appear in a panel under the waterfall."
         )
         section.add_wide(self.pocsag, Level.STANDARD, topic="pocsag")
-
-        self.tuner_agc = QCheckBox("Let the tuner set its own gain")
-        self.tuner_agc.toggled.connect(self.engine.set_tuner_agc)
-        section.add_wide(self.tuner_agc, Level.EXPERT, topic="tuner-agc")
-
-        self.digital_agc = QCheckBox("Receiver digital AGC")
-        self.digital_agc.toggled.connect(self.engine.set_digital_agc)
-        section.add_wide(self.digital_agc, Level.EXPERT, topic="digital-agc")
-
-        self.ppm = QSpinBox()
-        self.ppm.setRange(-200, 200)
-        self.ppm.setSuffix(" ppm")
-        self.ppm.setValue(self.engine.ppm)
-        self.ppm.valueChanged.connect(self.engine.set_ppm)
-        section.add("Correction", self.ppm, Level.EXPERT, topic="ppm")
-
-        self.calibrate_button = _button("Calibrate on this station")
-        self.calibrate_button.clicked.connect(self._calibrate)
-        section.add_wide(self.calibrate_button, Level.EXPERT, topic="ppm")
-
-        self.bias_tee = QCheckBox("Bias tee (4.5 V on the aerial)")
-        self.bias_tee.toggled.connect(self._bias_tee_toggled)
-        section.add_wide(self.bias_tee, Level.EXPERT, topic="bias-tee")
-
-    def _build_recording_section(self) -> None:
-        section = self.panel.section("Recording", Level.STANDARD)
-        self.record_audio = _button("Record audio", checkable=True)
-        self.record_audio.toggled.connect(self._record_audio_toggled)
-        section.add_wide(self.record_audio, topic="audio-recording")
-
-        self.record_iq = _button("Record raw IQ", checkable=True)
-        self.record_iq.toggled.connect(self._record_iq_toggled)
-        self.record_iq.setToolTip(
-            "Everything the aerial received, for replaying later. Large: "
-            "4.8 MB every second at the widest window."
-        )
-        section.add_wide(self.record_iq, Level.EXPERT, topic="iq-recording")
-
-        self.recording_status = QLabel("")
-        self.recording_status.setWordWrap(True)
-        section.add_wide(self.recording_status)
-        self.recording_status.setVisible(False)
 
     def _build_repro_section(self) -> None:
         """Unattended recording, and songs off a broadcast station.
@@ -841,7 +887,7 @@ class ListenView(QWidget):
         self.repro_status = QLabel("")
         self.repro_status.setWordWrap(True)
         section.add_wide(self.repro_status)
-        self.repro_status.setVisible(False)
+        panel.set_row_visible(self.repro_status, False)
 
     def _build_bookmark_section(self) -> None:
         section = self.panel.section("Saved frequencies", Level.STANDARD)
@@ -1039,41 +1085,6 @@ class ListenView(QWidget):
         section.add("Slope", self.agc_slope, topic="agc-slope")
         section.add_wide(self.agc_hang, topic="agc-hang")
 
-    def _build_correction_section(self) -> None:
-        section = self.panel.section("Receiver correction", Level.EXPERT)
-
-        self.dc_removal = QCheckBox("Remove DC offset")
-        self.iq_balance = QCheckBox("Correct IQ imbalance")
-        self.swap_iq = QCheckBox("Swap I and Q")
-        self.iq_balance.setToolTip(
-            "Cancels the mirror image the receiver puts on the far side of "
-            "centre. Without it a strong station appears twice."
-        )
-        for box, attribute, topic in (
-            (self.dc_removal, "dc_removal", "dc-removal"),
-            (self.iq_balance, "iq_balance", "iq-imbalance"),
-            (self.swap_iq, "swap_iq", "swap-iq"),
-        ):
-            box.toggled.connect(
-                lambda on, name=attribute: setattr(self.engine.front, name, on)
-            )
-            section.add_wide(box, topic=topic)
-
-        self.offset_tuning = _spin(-500.0, 500.0, 0.0, " kHz", decimals=0, step=25.0)
-        self.offset_tuning.valueChanged.connect(
-            lambda khz: self.engine.set_offset_tuning(khz * 1000.0)
-        )
-        self.offset_tuning.setToolTip(
-            "Parks the tuner to one side and shifts the signal back in "
-            "software, so the spike at the middle of the window lands "
-            "somewhere harmless instead of on top of what you are hearing."
-        )
-        section.add("Offset tuning", self.offset_tuning, topic="offset-tuning")
-
-        self.imbalance_readout = QLabel("")
-        self.imbalance_readout.setWordWrap(True)
-        section.add_wide(self.imbalance_readout)
-
     def _build_status_section(self) -> None:
         section = self.panel.section("Status", Level.EXPERT)
         self.status = QLabel("")
@@ -1086,6 +1097,10 @@ class ListenView(QWidget):
         self.level = level
         self.panel.set_level(level)
         self.pager.set_level(level)
+        # The station panel says more from Standard up - the callsign behind
+        # the name, and where the name came from - and more again at Expert,
+        # where it carries how well the subcarrier is being read.
+        self.station.set_level(level)
         # Both say more from Standard upwards - the ribbon names the
         # stretches no band covers, the header adds what a channel is
         # officially called - so they are redrawn here rather than waiting
@@ -1096,7 +1111,10 @@ class ListenView(QWidget):
         # the ones this view hides for having nothing to say.
         self._refresh_recording()
         self._refresh_repro()
-        self._refresh_hd(self.engine.latest())
+        frame = self.engine.latest()
+        self._refresh_hd(frame)
+        if frame is not None:
+            self._update_station(frame)
 
     # -- remembered settings -----------------------------------------------
 
@@ -1136,6 +1154,12 @@ class ListenView(QWidget):
         remembered = int(settings["panel_width"] or 0)
         if remembered > 0:
             self.panel.set_preferred_width(remembered)
+        # After `fit_to_contents` has measured the column, never before: a
+        # row inside a folded section is not in the layout's minimum, and a
+        # panel measured around one would be too narrow the moment it opened.
+        self.panel.set_collapsed(
+            str(key) for key in settings["collapsed_sections"] or ()
+        )
         self.ppm.setValue(int(settings["ppm"]))
         self.rds.setChecked(bool(settings["rds"]))
         self.pocsag.setChecked(bool(settings["pocsag"]))
@@ -1173,6 +1197,7 @@ class ListenView(QWidget):
             volume=self.volume.value() / 100.0,
             split_ratio=self.split.value() / 100.0,
             panel_width=self.panel.width(),
+            collapsed_sections=list(self.panel.collapsed_keys),
             ppm=self.ppm.value(),
             rds=self.rds.isChecked(),
             pocsag=self.pocsag.isChecked(),
@@ -1498,6 +1523,11 @@ class ListenView(QWidget):
         self._hd_labels = []
         self._station = None
         self._station_name = ""
+        # And the panel holds the last name it was given, for the same reason
+        # it is held here - so it has to be told as well, or the new station
+        # would open under the old one's name.
+        self.station.clear()
+        self.station.setVisible(False)
         # Pager messages belong to a channel, not to the app. Carrying them
         # to the next frequency would put somebody else's traffic under a
         # heading that says it was heard here.
@@ -1554,7 +1584,9 @@ class ListenView(QWidget):
         self.hd_status.setText(self._hd_status_text(state))
         # Hidden rather than blank: an empty word-wrapping label still takes
         # a row, and a gap under the switch reads as something missing.
-        self.hd_status.setVisible(offered and bool(self.hd_status.text()))
+        panel.set_row_visible(
+            self.hd_status, offered and bool(self.hd_status.text())
+        )
 
     def _sync_hd_programs(self, state: HdState | None) -> None:
         """Rebuild the subchannel list, but only when it has actually changed.
@@ -1687,12 +1719,6 @@ class ListenView(QWidget):
 
     # -- recording ---------------------------------------------------------
 
-    def _record_audio_toggled(self, on: bool) -> None:
-        if on:
-            self.engine.start_recording(audio=True)
-        else:
-            self.engine.stop_recording(audio=True, iq=False)
-
     def _record_iq_toggled(self, on: bool) -> None:
         if on:
             self.engine.start_recording(iq=True)
@@ -1725,8 +1751,8 @@ class ListenView(QWidget):
         Repro-Radio ends itself when it reaches its session limit, fills the
         disk or cannot open a file, so the button is driven from what the
         engine reports rather than from what was last clicked - the same rule
-        as the Record audio button, and for the same reason: a control
-        claiming to be recording when it is not is worse than no control.
+        as the raw IQ button, and for the same reason: a control claiming to
+        be recording when it is not is worse than no control.
         """
         status = self.engine.repro
         if self.repro_button.isChecked() != status.enabled:
@@ -1758,40 +1784,40 @@ class ListenView(QWidget):
         if status.message:
             text = f"{text}\n{status.message}" if text else status.message
         self.repro_status.setText(text)
-        self.repro_status.setVisible(bool(text) and self.level >= Level.STANDARD)
+        panel.set_row_visible(self.repro_status, bool(text))
 
     def _refresh_recording(self) -> None:
-        """Follow the engine rather than assume the buttons are the truth.
+        """Follow the engine rather than assume the button is the truth.
 
         A recording stops itself when it reaches its size limit or the disk
         runs low, and a button left pressed after that would be the app
         claiming to be recording when it is not.
+
+        Only raw IQ is driven from here now. Recording the *audio* is
+        Repro-Radio's, which does it better than a button ever did - gated on
+        the squelch, capped in two directions, and taken ahead of the volume
+        control so a folder of files is not recorded at whatever the slider
+        happened to be at.
         """
         status = self.engine.recording
-        for button, active in (
-            (self.record_audio, status.audio_path is not None),
-            (self.record_iq, status.iq_path is not None),
-        ):
-            if button.isChecked() != active:
-                button.blockSignals(True)
-                button.setChecked(active)
-                button.blockSignals(False)
+        active = status.iq_path is not None
+        if self.record_iq.isChecked() != active:
+            self.record_iq.blockSignals(True)
+            self.record_iq.setChecked(active)
+            self.record_iq.blockSignals(False)
 
         if status.message:
             text = status.message
-        elif status.active:
-            parts = []
-            if status.audio_path is not None:
-                parts.append(f"audio {status.audio_seconds:.0f} s")
-            if status.iq_path is not None:
-                parts.append(f"IQ {status.iq_seconds:.0f} s")
-            text = "Recording: " + ", ".join(parts)
+        elif active:
+            text = f"Recording IQ: {status.iq_seconds:.0f} s"
         else:
             text = ""
         self.recording_status.setText(text)
         # Hidden rather than blank: an empty word-wrapping label still takes a
-        # row, and a gap under the buttons reads as something missing.
-        self.recording_status.setVisible(bool(text) and self.level >= Level.STANDARD)
+        # row, and a gap under the button reads as something missing. Through
+        # the panel, so that saying there is something to show cannot reopen
+        # a section the user has folded away.
+        panel.set_row_visible(self.recording_status, bool(text))
 
     # -- bookmarks ---------------------------------------------------------
 
@@ -2005,8 +2031,6 @@ class ListenView(QWidget):
 
         if self._frames % SLOW_TICK == 0:
             self._refresh_hd(frame)
-            self._update_hd_badge(frame)
-            self.stereo_badge.setVisible(frame.stereo)
             self._refresh_recording()
             self._refresh_repro()
             self._update_status(frame)
@@ -2102,37 +2126,53 @@ class ListenView(QWidget):
         )
 
     def _update_station(self, frame: DisplayFrame) -> None:
-        """Show the station's own name, once enough of it has arrived twice.
+        """Hand the station panel what this frame knows about the station.
 
-        Nothing is shown until there is something to show. A station that is
-        simply too weak to decode looks exactly like one that sends nothing,
-        and inventing a placeholder for either would be claiming knowledge the
-        receiver does not have.
+        Everything about what to say lives in `station_info`, which is a plain
+        function over the decoder state and is tested without a window. What is
+        left here is the one thing that needs the picture as well as the
+        decoders - whether the sidebands of an HD broadcast are visible on a
+        station nothing is currently decoding - and the bookkeeping the rest of
+        this view does with the name.
+        """
+        sidebands, summary = self._hd_sidebands(frame)
+        info = station_info(
+            frame.rds,
+            frame.hd,
+            self.level,
+            stereo=frame.stereo,
+            stereo_blend=frame.stereo_blend,
+            hd_sidebands=sidebands,
+            hd_summary=summary,
+        )
+        self.station.set_info(info)
+        self.station.setVisible(info.present)
+        # Held for the sake of a bookmark saved later, which wants a callsign
+        # in preference to a name that may be scrolling a song title.
+        self._station = frame.rds
+        if info.name:
+            self._station_name = info.name
 
-        The digital signal wins where there is one. It is the same station
-        saying the same things over a channel with a checkword on it, and
-        during a session the analog receiver is not running at all - so
-        anything RDS had to say is minutes old.
+    def _hd_sidebands(self, frame: DisplayFrame) -> tuple[bool, str]:
+        """Whether this station also carries HD, read off the spectrum.
+
+        Only meaningful on FM broadcast, and only when the sweep window
+        actually reaches past the sidebands - `detect_hd_radio` refuses rather
+        than guessing, and a refusal is not a reason to bother the user. Not
+        asked at all during a session: a running decoder is better evidence
+        than any measurement of the picture, and the panel says so differently.
         """
         hd = frame.hd
         if hd is not None and hd.running:
-            self._show_station(hd.name, hd.label, hd.track or hd.slogan)
-            return
-        rds = self._station = frame.rds
-        name = "" if rds is None else rds.name
-        detail = ""
-        if rds is not None:
-            traffic = "Traffic" if rds.traffic_announcement else ""
-            detail = " - ".join(part for part in (rds.pty_name, traffic) if part)
-        self._show_station(name, detail, "" if rds is None else rds.text)
-
-    def _show_station(self, name: str, detail: str, text: str) -> None:
-        if name:
-            self.station_name.setText(f"{name}   {detail}" if detail else name)
-            self._station_name = name
-        self.station_name.setVisible(bool(name))
-        self.station_text.setText(text)
-        self.station_text.setVisible(bool(text))
+            return False, ""
+        band = bandplan.find(frame.center_hz)
+        if band is None or band.mode != "wfm":
+            return False, ""
+        try:
+            result = detect_hd_radio(frame.spectrum_db, frame.bin_width_hz)
+        except ValueError:
+            return False, ""
+        return result.present, result.summary if result.present else ""
 
     def _fit_waterfall_range(self, spectrum_db: np.ndarray) -> None:
         floor = float(np.percentile(spectrum_db, 30)) - 4.0
@@ -2144,42 +2184,6 @@ class ListenView(QWidget):
         self.range_floor.blockSignals(False)
         self.range_ceiling.blockSignals(False)
         self.waterfall.set_range(floor, ceiling)
-
-    def _update_hd_badge(self, frame: DisplayFrame) -> None:
-        """Flag stations that also carry HD Radio.
-
-        Only meaningful on FM broadcast, and only when the sweep window
-        actually reaches past the sidebands - `detect_hd_radio` refuses rather
-        than guessing, and a refusal is not a reason to bother the user.
-        """
-        hd = frame.hd
-        if hd is not None and hd.running:
-            # A running session is better evidence than any measurement of
-            # the picture: the sidebands are not merely present, they are
-            # being decoded. The badge names the subchannel while it is,
-            # which is the only place on screen that says which of a
-            # station's programmes is playing.
-            self.hd_badge.setText(hd.label if hd.playing else "HD")
-            self.hd_badge.setToolTip(
-                f"Playing the digital {hd.label} programme."
-                if hd.playing
-                else "Looking for the digital signal."
-            )
-            self.hd_badge.setVisible(True)
-            return
-        self.hd_badge.setText("HD")
-        band = bandplan.find(frame.center_hz)
-        if band is None or band.mode != "wfm":
-            self.hd_badge.setVisible(False)
-            return
-        try:
-            result = detect_hd_radio(frame.spectrum_db, frame.bin_width_hz)
-        except ValueError:
-            self.hd_badge.setVisible(False)
-            return
-        self.hd_badge.setVisible(result.present)
-        if result.present:
-            self.hd_badge.setToolTip(result.summary)
 
 
 __all__ = ["ListenView"]

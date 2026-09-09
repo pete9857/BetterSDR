@@ -385,6 +385,16 @@ class Engine:
         self.front = FrontEnd(float(sample_rate))
         self.audio = AudioChain(float(demod.AUDIO_RATE))
         self.audio.volume = self.volume
+        # Nothing reaches the speakers until somebody asks to listen. The app
+        # opens on Discover, pointed at whatever frequency it was left on,
+        # and that is as likely to be hiss as a station - so playing at
+        # launch means greeting the user with static from a screen that has
+        # no volume control on it. `start_audio` lifts this once and never
+        # puts it back: after that the radio goes on playing behind Discover
+        # like any other screen, because by then it is what was chosen.
+        self.muted = False
+        self._silent = True
+        self.audio.mute = True
 
         self.recording_dir = Path.home() / "BetterSDR Recordings"
         self.recording_limits = RecordingLimits()
@@ -680,7 +690,24 @@ class Engine:
         self.audio.volume = self.volume
 
     def set_mute(self, muted: bool) -> None:
-        self.audio.mute = bool(muted)
+        self.muted = bool(muted)
+        self.audio.mute = self._silent or self.muted
+
+    def start_audio(self) -> None:
+        """Somebody has asked to hear the radio; lift the launch silence.
+
+        Called every time the listening screen is shown and whenever the
+        monitor is started with audio, and it does something only the first
+        time. There is deliberately no counterpart: silence at launch is
+        about the app having chosen the frequency rather than the user, and
+        that stops being true the moment they arrive. Muting after this is
+        the Mute control's job alone - which is also why this has to happen
+        no later than the listening screen appearing, because that is the
+        screen the checkbox is on and an unticked box over silence would be
+        the app lying about its own state.
+        """
+        self._silent = False
+        self.audio.mute = self.muted
 
     def set_audio_device(self, device: int | str | None) -> None:
         """Play through a different sound card.
@@ -954,7 +981,7 @@ class Engine:
         reason it ended - the session limit, a full disk - survives to be
         read. A view polling this sees `enabled` go false and takes the
         button back up itself, the same way a recorder that stopped at its
-        size limit un-presses Record audio.
+        size limit un-presses Record raw IQ.
         """
         return self._repro.status if self._repro is not None else ReproStatus()
 
@@ -1161,6 +1188,11 @@ class Engine:
             audition_s=audition_s,
             listen=listen,
         )
+        if listen:
+            # A monitor session plays what it stops on, so starting one is a
+            # request to hear the radio - the only one that does not arrive
+            # through the listening screen.
+            self.start_audio()
         self._monitor_threshold_db = float(threshold_db)
         self._monitor_ranges = planned
         self._monitor_rate = int(planned[0].sample_rate)

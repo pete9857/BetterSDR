@@ -5,8 +5,15 @@ A radio receiver for the RTL-SDR dongle, for people who have never used
 one. There are four steps and they take about ten minutes, most of which
 is Windows and Python doing the work.
 
-Read this file top to bottom. Step 3 is the one everybody skips, and
-skipping it is why the dongle does not work.
+We've made this process as simple as possible, without getting overly complex.
+
+The reason it still requires 4 steps is because of Window 11's code signing restrictions.
+
+The overall steps are:
+0. Download BetterSDR (If you are reading this, I assume you've already done this)
+1. Plug in your dongle.
+2. Replace the driver using Zadig. (See below.)
+3. Click on BetterSDR.cmd
 
 
 WHAT YOU NEED
@@ -22,23 +29,7 @@ WHAT YOU NEED
     Python, you are done - you do not need a second copy.
 
 
-STEP 1 - PLUG THE DONGLE IN
----------------------------
-
-Use a USB port on the computer itself rather than a hub or an extension
-lead, at least until it is working.
-
-Screw the antenna onto it and put the antenna near a window if you can.
-Indoors, three feet from an outside wall, is enough to hear FM stations,
-weather radio and aircraft.
-
-Windows may announce that it is installing a driver. Let it finish. What
-it installs is the wrong driver - it thinks the dongle is a television
-tuner - and step 3 replaces it. That is expected and is not a mistake on
-your part.
-
-
-STEP 2 - GET A COPY OF BETTERSDR
+STEP 0 - GET A COPY OF BETTERSDR
 --------------------------------
 
 In a terminal, wherever you keep projects:
@@ -53,11 +44,20 @@ one extra command is needed - see "Windows says an application control
 policy blocked a file" near the bottom of this file.
 
 
-STEP 3 - GIVE THE DONGLE THE RIGHT DRIVER
+STEP 1 - PLUG THE DONGLE IN
+---------------------------
+
+Use a USB port on the computer itself rather than a hub or an extension
+lead, at least until it is working.
+
+Screw the antenna onto it and put the antenna near a window if you can.
+Indoors, three feet from an outside wall, is enough to hear FM stations,
+weather radio and aircraft.
+
+STEP 2 - GIVE THE DONGLE THE RIGHT DRIVER
 -----------------------------------------
 
-Windows has no driver for using this dongle as a radio, only for using
-it as a TV tuner. Replacing it is a one-off job, done with a small free
+Windows has no driver for using this dongle as a radio. Updating it is a one-time job, done with a small free
 tool called Zadig. This is the step that makes everything else work.
 
   1. Download Zadig from  https://zadig.akeo.ie
@@ -84,23 +84,18 @@ tool called Zadig. This is the step that makes everything else work.
      WinUSB. If it says something else, click the small up/down arrows
      beside it until it does.
 
-  6. Click "Replace Driver" and wait. It takes a few seconds and may
+  6. Click "Replace Driver" and wait. It takes a few seconds to a minute and may
      look frozen while it works.
 
   7. When it reports success, close Zadig.
 
 You never have to do this again for this dongle on this computer. If you
-later plug it into a different USB port, or into a different computer,
-Windows may ask again - repeat these steps if so.
+later plug into a different computer, repeat these steps.
 
-Interface 1 will still show up in Device Manager with no driver at all.
-That is correct. Do not try to fix it.
-
-The dongle will no longer work as a TV tuner. If you ever want that
-back, Device Manager can uninstall the WinUSB driver.
+If you ever want to revert the driver back, Device Manager can uninstall the WinUSB driver.
 
 
-STEP 4 - START BETTERSDR
+STEP 3 - START BETTERSDR
 ------------------------
 
 Double-click  BetterSDR.cmd  in the folder from step 2.

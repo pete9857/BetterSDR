@@ -263,6 +263,47 @@ def test_volume_reaches_the_audio_chain_rather_than_the_demodulator():
     assert engine._demod.volume == 1.0
 
 
+def test_the_speakers_are_silent_until_somebody_asks_to_listen():
+    """The app opens on Discover, on a frequency nobody chose this session."""
+    engine = Engine()
+    assert engine.audio.mute is True
+    assert engine.muted is False
+
+
+def test_reaching_the_listening_screen_starts_the_audio():
+    engine = Engine()
+    engine.start_audio()
+    assert engine.audio.mute is False
+
+
+def test_muting_while_silent_stays_silent_and_is_remembered():
+    """The Mute control is a wish, and the launch silence is not it."""
+    engine = Engine()
+    engine.set_mute(True)
+    assert engine.audio.mute is True
+    engine.set_mute(False)
+    assert engine.audio.mute is True
+
+    engine.start_audio()
+    assert engine.audio.mute is False
+
+
+def test_a_mute_asked_for_before_the_audio_started_survives_it():
+    engine = Engine()
+    engine.set_mute(True)
+    engine.start_audio()
+    assert engine.audio.mute is True
+
+
+def test_starting_the_audio_again_does_not_undo_a_mute():
+    """Every visit to the listening screen calls it; only the first counts."""
+    engine = Engine()
+    engine.start_audio()
+    engine.set_mute(True)
+    engine.start_audio()
+    assert engine.audio.mute is True
+
+
 def test_deemphasis_override_replaces_the_stage_the_mode_chose():
     engine = Engine()
     assert engine._demod.deemphasis is not None  # wfm defaults to 75 us

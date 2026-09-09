@@ -41,13 +41,49 @@ PILOT_HZ = 19_000.0
 # keep out the 15 kHz top of the audio and the 23 kHz bottom of the
 # difference channel.
 PILOT_HALF_WIDTH_HZ = 1_200.0
-# Immediately below the pilot and above the audio: allocated to nothing on
-# any station, which is what makes it a fair measure of the noise the pilot
-# has to be found against.
-GUARD_CENTRE_HZ = 16_800.0
-# Taps per phase in both bandpasses. At 240 kHz that is 289 taps and a group
+# Between the top of the audio and the pilot: allocated to nothing on any
+# station, which is what makes it a fair measure of the noise the pilot has to
+# be found against. Where exactly it sits is not a free choice, and getting it
+# wrong does not look like an error - it looks like the programme.
+#
+# "The audio stops at 15 kHz" is true of the audio and false of the spectrum.
+# A broadcast processor's lowpass has a skirt, and measured off a strong local
+# station the multiplex at 15.5-16.5 kHz sits about 14 dB above the genuine
+# noise floor higher up. A guard band starting at 15.6 kHz therefore spends
+# most of its time measuring the programme: decomposed against a real capture,
+# the original 16.8 kHz +/- 1200 band drew 72% of its power from the station's
+# own audio, 14% from the pilot leaking through 288 taps' worth of skirt, and
+# only 14% from noise.
+#
+# What that does is subtle enough to have shipped. The margin is a
+# signal-to-noise estimate, so contaminating the noise term with programme
+# audio makes it read low - about 19 dB instead of 30 on a station that should
+# have been pinned at full separation - which parks a strong station part-way
+# down the blend ramp. Worse, the contamination *moves with the programme*:
+# loud, bright, heavily processed music pushes the skirt up and the margin
+# down, while speech has little energy up there and leaves it alone. The
+# difference channel is then faded in and out several times a second, which is
+# inaudible on centre-panned speech and, on music, is the stereo image
+# wobbling - reported as the audio stuttering.
+#
+# So the band is narrower and higher, clear of the skirt below and far enough
+# from the pilot that 576 taps keep it out: 98% of what it measures on that
+# same capture is now noise. It is deliberately *not* placed above the pilot,
+# where there is a similar-looking gap at 20-22 kHz - the difference channel's
+# own skirt reaches down into it, which would make the noise estimate fall
+# when there is a lot of stereo content and reinvent this bug facing the other
+# way.
+GUARD_CENTRE_HZ = 17_600.0
+GUARD_HALF_WIDTH_HZ = 600.0
+# Taps per phase in the pilot bandpass. At 240 kHz that is 289 taps and a group
 # delay of 144 samples - 0.6 ms, which the jitter buffer never notices.
 PILOT_TAPS = 288
+# The guard needs more than the pilot does, and for a different reason: it is
+# half the width, in a gap a quarter as wide, and it is a *noise* measurement,
+# so anything the skirt lets through is indistinguishable from what it is
+# trying to measure. At 288 taps this band reads 92% pilot leakage and is
+# useless; at 576 it reads 1%.
+GUARD_TAPS = 576
 # Pilot-to-guard power ratio at which a station is called stereo, and the
 # lower one at which it stops being. The hysteresis stops a station at the
 # edge of reception flickering the indicator.
@@ -135,10 +171,22 @@ class StereoDecoder:
         )
         self._guard = FirDecimator.bandpass(
             1,
-            GUARD_CENTRE_HZ - PILOT_HALF_WIDTH_HZ,
-            GUARD_CENTRE_HZ + PILOT_HALF_WIDTH_HZ,
+            GUARD_CENTRE_HZ - GUARD_HALF_WIDTH_HZ,
+            GUARD_CENTRE_HZ + GUARD_HALF_WIDTH_HZ,
             self.sample_rate,
-            taps_per_phase=PILOT_TAPS,
+            taps_per_phase=GUARD_TAPS,
+        )
+        # The two bands are no longer the same width, so their raw powers are
+        # not comparable: white noise puts twice as much through the pilot
+        # filter as through a guard half as wide, which would read as 3 dB of
+        # pilot on a station that has none. What the ratio has to compare is
+        # power *density*, so the guard is scaled by the two filters' noise
+        # bandwidths - sum of the squared taps, which is what each does to
+        # white noise. With this a station with no pilot measures 0 dB, which
+        # is what `LOCK_DB` was chosen against.
+        self._guard_scale = float(
+            np.sum(np.abs(self._pilot.taps) ** 2)
+            / max(float(np.sum(np.abs(self._guard.taps) ** 2)), 1e-30)
         )
         # An odd tap count, so the delay is a whole number of samples and
         # there is no half-sample skew to explain away later.
@@ -235,7 +283,7 @@ class StereoDecoder:
     def _track(self, pilot: np.ndarray, guard: np.ndarray) -> None:
         """Follow the pilot's amplitude, and decide whether it is really there."""
         pilot_power = float(np.mean(np.abs(pilot) ** 2))
-        guard_power = float(np.mean(np.abs(guard) ** 2))
+        guard_power = float(np.mean(np.abs(guard) ** 2)) * self._guard_scale
         self.pilot_db = 10.0 * np.log10(
             max(pilot_power, 1e-20) / max(guard_power, 1e-20)
         )
