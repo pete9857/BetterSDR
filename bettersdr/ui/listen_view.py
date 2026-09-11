@@ -16,11 +16,14 @@ that has broken rather than one being quiet.
 
 from __future__ import annotations
 
+import math
+from bisect import bisect_left, bisect_right
 from collections.abc import Sequence
 
 import numpy as np
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtCore import Signal as QtSignal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -60,6 +63,7 @@ from .widgets import colormaps, panel, viewspan
 from .widgets.frequency import FrequencyDisplay
 from .widgets.icons import glyph
 from .widgets.meter import SignalMeter
+from .widgets.pagerlog import PANEL_HEIGHT as PAGER_HEIGHT
 from .widgets.pagerlog import PagerLog
 from .widgets.panel import ControlPanel
 from .widgets.spectrum import BandRibbon, SpectrumWidget
@@ -105,6 +109,13 @@ NUDGE_STEPS_HZ = (
     500_000,
     1_000_000,
 )
+# The narrowest the display range may be squeezed to, which is the same
+# figure `Waterfall.set_range` opens a crossed pair back out to. Held as each
+# box's own limit so the step is refused rather than undone afterwards.
+MIN_RANGE_DB = 1.0
+# How far the display range may be moved at all, in dBFS. The two boxes are
+# opened back out to this before a fit measures the band into them.
+RANGE_LIMITS_DB = (-140.0, 0.0)
 
 FFT_SIZES = (512, 1024, 2048, 4096, 8192, 16384, 32768)
 WINDOW_LABELS = {
@@ -226,6 +237,116 @@ def format_step(hz: float) -> str:
     return f"{hz:.0f} Hz"
 
 
+def proportional_step(
+    value: float, fraction: float = 0.05, smallest: float = 0.1
+) -> float:
+    """A step worth about `fraction` of the value, rounded to 1, 2 or 5.
+
+    A fixed step is only ever right over about one decade, and the bandwidth
+    box covers three and a half: 0.5 kHz for a Morse signal against 2500 kHz
+    for the whole window. One kilohertz a click is a sensible move at the
+    narrow end and no move at all at the wide one - 200 kHz of broadcast FM
+    took two hundred presses to become 400, which is a button that does
+    nothing as far as anybody pressing it can tell.
+
+    So the step follows the value, and lands on a number somebody would have
+    chosen: the largest of 1, 2 or 5 times a power of ten that is no larger
+    than the fraction asked for. 200 steps by 10, 12.5 by 0.5, 2.4 by 0.1 -
+    each about a twentieth of where it started, which is a change that can be
+    heard and is still fine enough to stop on what you wanted.
+
+    `smallest` is the floor, and it exists because a step below the box's own
+    resolution is the original fault by another route: 0.5 kHz would step by
+    0.025 and redraw the same three characters.
+    """
+    target = abs(float(value)) * float(fraction)
+    if target <= smallest:
+        return smallest
+    decade = 10.0 ** math.floor(math.log10(target))
+    for factor in (5.0, 2.0, 1.0):
+        step = factor * decade
+        if step <= target * (1.0 + 1e-9):
+            return max(step, smallest)
+    return max(decade, smallest)
+
+
+def next_gain_db(gains: Sequence[float], value: float, steps: int) -> float:
+    """The gain `steps` places along the tuner's own list, starting at `value`.
+
+    A tuner's gain is not a number it is given but one it is *chosen from*:
+    the R828D offers 29 settings, and librtlsdr answers any other value with
+    the nearest of them. So a box stepping by 1 dB spends most of its clicks
+    asking for a gain that already applies - 43.9 to 44.9 to 45.9 is 44.5
+    three times over - and shows a figure the receiver is not running at,
+    which is the app misreporting its own state as well as a button that
+    looks broken.
+
+    Stepping up therefore means the first setting *above* where we are, not
+    the one after whichever is nearest: a value arrived at from anywhere -
+    a measurement, a settings file, a typed number - moves in the direction
+    asked for on the first press.
+    """
+    table = sorted({float(gain) for gain in gains})
+    if not table or not steps:
+        return float(value)
+    if steps > 0:
+        index = bisect_right(table, float(value) + _GAIN_EPSILON) + steps - 1
+    else:
+        index = bisect_left(table, float(value) - _GAIN_EPSILON) + steps
+    return table[max(0, min(len(table) - 1, index))]
+
+
+# Closer together than two of the tuner's settings ever are, and wider than
+# the rounding of a decimal readout: the table is in tenths of a dB.
+_GAIN_EPSILON = 1e-6
+
+
+class _ProportionalSpinBox(QDoubleSpinBox):
+    """A spin box whose step follows the value it is showing.
+
+    The step is recomputed from the value rather than held, because Qt asks
+    for `singleStep` at the moment of the press and the value it should be
+    proportional to is the one on screen then - including after a retune has
+    set it from the band plan, which no signal of ours is connected to.
+    """
+
+    def __init__(self, fraction: float = 0.05, smallest: float = 0.1) -> None:
+        super().__init__()
+        self._fraction = float(fraction)
+        self._smallest = float(smallest)
+
+    def stepBy(self, steps: int) -> None:  # noqa: N802 - Qt's name
+        self.setSingleStep(
+            proportional_step(self.value(), self._fraction, self._smallest)
+        )
+        super().stepBy(steps)
+
+
+class _GainSpinBox(QDoubleSpinBox):
+    """A gain box that steps to a gain the tuner actually has.
+
+    Until the device says what those are it behaves like any other box, so
+    the control is complete before `set_gains` is called and stays usable on
+    a tuner whose list we could not read.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._gains: tuple[float, ...] = ()
+
+    def set_gains(self, gains: Sequence[float]) -> None:
+        """Adopt the tuner's own list, and the range that goes with it."""
+        self._gains = tuple(sorted({float(gain) for gain in gains}))
+        if self._gains:
+            self.setRange(self._gains[0], self._gains[-1])
+
+    def stepBy(self, steps: int) -> None:  # noqa: N802 - Qt's name
+        if not self._gains:
+            super().stepBy(steps)
+            return
+        self.setValue(next_gain_db(self._gains, self.value(), steps))
+
+
 def _spin(
     minimum: float,
     maximum: float,
@@ -233,8 +354,9 @@ def _spin(
     suffix: str = "",
     decimals: int = 1,
     step: float = 1.0,
+    box: QDoubleSpinBox | None = None,
 ) -> QDoubleSpinBox:
-    box = QDoubleSpinBox()
+    box = QDoubleSpinBox() if box is None else box
     box.setRange(minimum, maximum)
     box.setDecimals(decimals)
     box.setSingleStep(step)
@@ -255,6 +377,13 @@ _REPRO_CLIP_LIMITS: tuple[tuple[str, int], ...] = (
     ("2 hours", 120),
     ("4 hours", 240),
 )
+# What Repro-Radio writes. Two entries and no more: the trade is size against
+# fidelity and everything else - the bit rate, the band limit, the tags - is
+# decided from that one answer rather than offered as four more rows.
+_REPRO_FORMATS: tuple[tuple[str, str], ...] = (
+    ("Compressed (.mp3)", repro.FORMAT_MP3),
+    ("Raw (.wav)", repro.FORMAT_WAV),
+)
 _REPRO_SESSION_LIMITS: tuple[tuple[str, int], ...] = (
     ("30 minutes", 30),
     ("1 hour", 60),
@@ -263,6 +392,17 @@ _REPRO_SESSION_LIMITS: tuple[tuple[str, int], ...] = (
     ("8 hours", 480),
     ("12 hours", 720),
 )
+
+
+# How much of a RadioText message fits on the status line beside everything
+# else it has to say. The field is 64 characters and the column is 272 px.
+_STATUS_TEXT = 42
+
+
+def _short(text: str) -> str:
+    """A message, cut to something that fits beside the rest of the line."""
+    line = " ".join(str(text).split())
+    return line if len(line) <= _STATUS_TEXT else f"{line[: _STATUS_TEXT - 1]}…"
 
 
 def _duration(seconds: float) -> str:
@@ -311,6 +451,10 @@ class ListenView(QWidget):
         self.history = history if history is not None else History()
         self._frames = 0
         self._auto_ranged = False
+        # Whether the pager log is on screen, so the column it shares with
+        # the controls is given opening sizes the once rather than every
+        # frame - see `_refresh_pager`.
+        self._pager_shown = False
         # The GainChoice currently shown in the spin box, so the display
         # can follow the engine re-picking without fighting the user.
         self._shown_gain: GainChoice | None = None
@@ -512,14 +656,9 @@ class ListenView(QWidget):
         self._splitter.setStretchFactor(0, 4)
         self._splitter.setStretchFactor(1, 6)
         self._splitter.setHandleWidth(2)
-        # Under the splitter rather than in it: the split slider divides the
-        # spectrum from the waterfall, and a third pane in there would make
-        # that control mean something different every time a pager turned up.
-        self.pager = PagerLog(self.level)
 
         layout.addWidget(self.ribbon)
         layout.addWidget(self._splitter, 1)
-        layout.addWidget(self.pager)
         return display
 
     # -- the control column ------------------------------------------------
@@ -533,9 +672,12 @@ class ListenView(QWidget):
         self._build_sound_section()
         self._build_tuning_section()
         self._build_broadcast_section()
-        self._build_repro_section()
-        self._build_bookmark_section()
+        # Where the radio has been, then where it is kept, then the thing
+        # that fills that list up on its own: the three sections about
+        # frequencies as a collection, in the order somebody meets them.
         self._build_history_section()
+        self._build_bookmark_section()
+        self._build_repro_section()
         self._build_display_section()
         self._build_processing_section()
         self._build_status_section()
@@ -543,7 +685,26 @@ class ListenView(QWidget):
         # layout's minimum, so measuring later would size the column for
         # Simple mode and cut Expert off at the right-hand edge.
         self.panel.fit_to_contents()
-        return self.panel
+        # And once, so a switched-off feature's settings start out greyed
+        # rather than waiting for their check box to be clicked twice.
+        self._apply_gates()
+        self._constrain_range()
+
+        # The pager log goes at the foot of the same column, under the last
+        # section, rather than inside the panel: the panel scrolls, and a
+        # scrolling list of messages inside a scrolling list of controls is
+        # two bars doing the same job badly. A splitter instead, so the
+        # reader decides how much of the column the messages get - and so
+        # the controls keep their own scroll position when one arrives.
+        self.pager_log = PagerLog(self.level)
+        self._column = QSplitter(Qt.Orientation.Vertical)
+        self._column.addWidget(self.panel)
+        self._column.addWidget(self.pager_log)
+        self._column.setStretchFactor(0, 1)
+        self._column.setStretchFactor(1, 0)
+        self._column.setCollapsible(0, False)
+        self._column.setHandleWidth(2)
+        return self._column
 
     def _build_sound_section(self) -> None:
         """What comes out of the speakers, and what the radio is pointed at.
@@ -588,7 +749,11 @@ class ListenView(QWidget):
         self.mode.currentIndexChanged.connect(self._mode_changed)
         section.add("Mode", self.mode, Level.STANDARD, topic="mode")
 
-        self.bandwidth = _spin(0.1, 2_500.0, 200.0, " kHz")
+        # A step of its own, because this box covers three and a half decades
+        # and a fixed one is a button that does nothing at the wide end.
+        self.bandwidth = _spin(
+            0.1, 2_500.0, 200.0, " kHz", box=_ProportionalSpinBox(smallest=0.1)
+        )
         self.bandwidth.valueChanged.connect(
             lambda khz: self.engine.set_bandwidth(khz * 1000.0)
         )
@@ -622,7 +787,11 @@ class ListenView(QWidget):
         """
         section = self.panel.section("Additional tuning", Level.STANDARD)
 
-        self.gain = _spin(0.0, 49.6, 20.0, " dB")
+        self.gain = _spin(0.0, 49.6, 20.0, " dB", box=_GainSpinBox())
+        # The tuner's own list, read once when the device was opened, so the
+        # arrows move between settings the receiver actually has rather than
+        # asking three times for a gain it is already running at.
+        self.gain.set_gains(self.engine.gains_db)
         if self.engine.gain is not None:
             self.gain.setValue(self.engine.gain.gain_db)
         self.gain.valueChanged.connect(self.engine.set_gain)
@@ -814,15 +983,16 @@ class ListenView(QWidget):
         )
         section.add_wide(self.rds, Level.STANDARD, topic="rds")
 
-        self.pocsag = QCheckBox("Read pager messages (POCSAG)")
-        self.pocsag.setChecked(self.engine.pocsag_enabled)
-        self.pocsag.toggled.connect(self.engine.set_pocsag)
-        self.pocsag.setToolTip(
+        self.pager = QCheckBox("Read pager messages (POCSAG and FLEX)")
+        self.pager.setChecked(self.engine.pager_enabled)
+        self.pager.toggled.connect(self.engine.set_pager)
+        self.pager.setToolTip(
             "Pagers are still used by hospitals and factories, and they send "
             "their messages as plain text. When a channel carries them, they "
-            "appear in a panel under the waterfall."
+            "appear in a panel under the controls. Both of the systems in use "
+            "are read, and the panel says which one the channel is running."
         )
-        section.add_wide(self.pocsag, Level.STANDARD, topic="pocsag")
+        section.add_wide(self.pager, Level.STANDARD, topic="pager")
 
     def _build_repro_section(self) -> None:
         """Unattended recording, and songs off a broadcast station.
@@ -872,6 +1042,17 @@ class ListenView(QWidget):
         self.repro_hang.valueChanged.connect(self._repro_settings_changed)
         section.add("Hang time", self.repro_hang, Level.EXPERT, topic="repro-radio")
 
+        self.repro_format = QComboBox()
+        for caption, value in _REPRO_FORMATS:
+            self.repro_format.addItem(caption, value)
+        self.repro_format.setToolTip(
+            "Compressed files are about a fifth the size and carry the song "
+            "name inside them. Raw files are exactly what the radio produced, "
+            "which is what you want if you are going to measure them."
+        )
+        self.repro_format.activated.connect(self._repro_settings_changed)
+        section.add("Save as", self.repro_format, topic="repro-radio")
+
         self.repro_songs = QCheckBox("Save songs separately")
         self.repro_songs.setToolTip(
             "On an FM station that sends song information, save each song as "
@@ -883,6 +1064,16 @@ class ListenView(QWidget):
         self.repro_button = _button("Record everything on this frequency", True)
         self.repro_button.toggled.connect(self._repro_toggled)
         section.add_wide(self.repro_button, topic="repro-radio")
+
+        # Above the status line rather than below it, because that line comes
+        # and goes with the session and a button that moves out from under the
+        # pointer is worse than one a row higher.
+        self.repro_open = _button("Open recording folder")
+        self.repro_open.setToolTip(
+            "Show the files Repro-Radio has written, in a folder window."
+        )
+        self.repro_open.clicked.connect(self._open_repro_folder)
+        section.add_wide(self.repro_open, topic="repro-radio")
 
         self.repro_status = QLabel("")
         self.repro_status.setWordWrap(True)
@@ -960,8 +1151,9 @@ class ListenView(QWidget):
         self.colour_map.currentTextChanged.connect(self.waterfall.set_colour_map)
         section.add("Colours", self.colour_map, topic="colour-map")
 
-        self.range_floor = _spin(-140.0, 0.0, -90.0, " dB")
-        self.range_ceiling = _spin(-140.0, 0.0, -20.0, " dB")
+        low, high = RANGE_LIMITS_DB
+        self.range_floor = _spin(low, high, -90.0, " dB")
+        self.range_ceiling = _spin(low, high, -20.0, " dB")
         self.range_floor.valueChanged.connect(self._range_changed)
         self.range_ceiling.valueChanged.connect(self._range_changed)
         section.add("Floor", self.range_floor, topic="display-range")
@@ -1096,7 +1288,7 @@ class ListenView(QWidget):
     def set_level(self, level: Level) -> None:
         self.level = level
         self.panel.set_level(level)
-        self.pager.set_level(level)
+        self.pager_log.set_level(level)
         # The station panel says more from Standard up - the callsign behind
         # the name, and where the name came from - and more again at Expert,
         # where it carries how well the subcarrier is being read.
@@ -1162,7 +1354,7 @@ class ListenView(QWidget):
         )
         self.ppm.setValue(int(settings["ppm"]))
         self.rds.setChecked(bool(settings["rds"]))
-        self.pocsag.setChecked(bool(settings["pocsag"]))
+        self.pager.setChecked(bool(settings["pager"]))
         self.stereo.setChecked(bool(settings["stereo"]))
         self.stereo_blend.setChecked(bool(settings["stereo_blend"]))
         self.hd.setChecked(bool(settings["hd"]) and self._hd_available)
@@ -1171,6 +1363,8 @@ class ListenView(QWidget):
         # is running is not.
         self.repro_songs.setChecked(bool(settings["repro_songs"]))
         self.repro_hang.setValue(float(settings["repro_hang_s"]))
+        wanted = self.repro_format.findData(str(settings["repro_format"]))
+        self.repro_format.setCurrentIndex(max(0, wanted))
         for widget, key in (
             (self.repro_clip_limit, "repro_max_clip_minutes"),
             (self.repro_session_limit, "repro_max_session_minutes"),
@@ -1200,11 +1394,12 @@ class ListenView(QWidget):
             collapsed_sections=list(self.panel.collapsed_keys),
             ppm=self.ppm.value(),
             rds=self.rds.isChecked(),
-            pocsag=self.pocsag.isChecked(),
+            pager=self.pager.isChecked(),
             stereo=self.stereo.isChecked(),
             stereo_blend=self.stereo_blend.isChecked(),
             hd=self.hd.isChecked(),
             repro_songs=self.repro_songs.isChecked(),
+            repro_format=self.repro_format.currentData(),
             repro_hang_s=self.repro_hang.value(),
             repro_max_clip_minutes=self.repro_clip_limit.currentData(),
             repro_max_session_minutes=self.repro_session_limit.currentData(),
@@ -1427,11 +1622,52 @@ class ListenView(QWidget):
     def _set_bandwidth(self, hz: float) -> None:
         self.bandwidth.setValue(hz / 1000.0)
 
+    def _apply_gates(self) -> None:
+        """Grey every setting whose feature is switched off.
+
+        A spin box beside an unticked check box takes the click, moves its
+        number and changes nothing at all - which is the same complaint as an
+        arrow that will not step: a control that looks live and is not. The
+        values are kept rather than reset, because each handler reads them at
+        the moment the feature is switched back on.
+
+        Gathered here as well as applied from each handler, because a check
+        box that starts out unticked emits nothing, so nothing would have
+        greyed the rows under it until the box had been clicked twice.
+        """
+        self.squelch.setEnabled(self.squelch_on.isChecked())
+        self.nb_threshold.setEnabled(self.noise_blanker.isChecked())
+        self.if_nr_db.setEnabled(self.if_nr.isChecked())
+        self.audio_nr_db.setEnabled(self.audio_nr.isChecked())
+        agc = self.agc_on.isChecked()
+        for field in (
+            self.agc_threshold,
+            self.agc_decay,
+            self.agc_slope,
+            self.agc_hang,
+        ):
+            field.setEnabled(agc)
+
     def _squelch_changed(self) -> None:
+        self.squelch.setEnabled(self.squelch_on.isChecked())
         threshold = self.squelch.value() if self.squelch_on.isChecked() else None
         self.engine.set_squelch(threshold)
 
+    def _constrain_range(self) -> None:
+        """Keep the two ends of the display range from crossing.
+
+        `Waterfall.set_range` opens a crossed pair back out on its own, so
+        without this the arrow on Floor goes on moving a number that has
+        stopped changing the picture. Held as each box's own limit rather
+        than corrected afterwards: the invariant is true before every step,
+        so Qt refuses the step instead - and the arrow that cannot move
+        greys itself, which is the app saying why.
+        """
+        self.range_floor.setMaximum(self.range_ceiling.value() - MIN_RANGE_DB)
+        self.range_ceiling.setMinimum(self.range_floor.value() + MIN_RANGE_DB)
+
     def _range_changed(self) -> None:
+        self._constrain_range()
         self.waterfall.set_range(self.range_floor.value(), self.range_ceiling.value())
 
     def _display_changed(self) -> None:
@@ -1475,21 +1711,26 @@ class ListenView(QWidget):
         return spectrum[first:last]
 
     def _blanker_changed(self) -> None:
+        self.nb_threshold.setEnabled(self.noise_blanker.isChecked())
         self.engine.front.set_blanker(
             self.noise_blanker.isChecked(), self.nb_threshold.value()
         )
 
     def _if_nr_changed(self) -> None:
+        self.if_nr_db.setEnabled(self.if_nr.isChecked())
         self.engine.set_if_noise_reduction(
             self.if_nr.isChecked(), self.if_nr_db.value()
         )
 
     def _audio_nr_changed(self) -> None:
+        self.audio_nr_db.setEnabled(self.audio_nr.isChecked())
         self.engine.audio.set_noise_reduction(
             self.audio_nr.isChecked(), self.audio_nr_db.value()
         )
 
     def _agc_changed(self) -> None:
+        for field in (self.agc_threshold, self.agc_decay, self.agc_slope, self.agc_hang):
+            field.setEnabled(self.agc_on.isChecked())
         self.engine.audio.agc_enabled = self.agc_on.isChecked()
         self.engine.audio.configure_agc(
             threshold_dbfs=self.agc_threshold.value(),
@@ -1528,10 +1769,12 @@ class ListenView(QWidget):
         # would open under the old one's name.
         self.station.clear()
         self.station.setVisible(False)
-        # Pager messages belong to a channel, not to the app. Carrying them
-        # to the next frequency would put somebody else's traffic under a
-        # heading that says it was heard here.
-        self.pager.clear()
+        # The pager receiver belongs to a channel, so it stops reading here -
+        # but what it already read stays on screen, because every message in
+        # the list says which frequency and what time it was heard, and
+        # somebody stepping across a paging band is doing it to collect them.
+        # Only the Clear log button empties that list.
+        self.pager_log.reset_channel()
 
     def _hd_offered(self) -> bool:
         """Whether the switch is worth showing at all right now.
@@ -1730,6 +1973,7 @@ class ListenView(QWidget):
         return repro.ReproSettings(
             enabled=self.repro_button.isChecked(),
             songs=self.repro_songs.isChecked(),
+            file_format=str(self.repro_format.currentData()),
             hang_s=float(self.repro_hang.value()),
             max_clip_s=float(self.repro_clip_limit.currentData()) * 60.0,
             max_session_s=float(self.repro_session_limit.currentData()) * 60.0,
@@ -1744,6 +1988,31 @@ class ListenView(QWidget):
             self.engine.start_repro()
         else:
             self.engine.stop_repro()
+
+    def _open_repro_folder(self) -> None:
+        """Show the Repro-Radio folder in the system file browser.
+
+        The folder is made first: it does not exist until a session has
+        written something, and a button that silently does nothing on a
+        machine that has never recorded is the one failure nobody reports.
+        """
+        folder = self.engine.recording_dir / "Repro-Radio"
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            QMessageBox.warning(
+                self,
+                "Open recording folder",
+                f"Could not open {folder}.\n\n{error}",
+            )
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+            QMessageBox.warning(
+                self,
+                "Open recording folder",
+                "Could not open a folder window. The files are in:"
+                f"\n\n{folder}",
+            )
 
     def _refresh_repro(self) -> None:
         """Say what it is doing, and take the button back up if it stopped.
@@ -1773,6 +2042,13 @@ class ListenView(QWidget):
         if status.songs_enabled:
             if status.song_title:
                 parts.append(f"Song: {status.song_title}")
+            elif status.radio_text:
+                # The station is sending something and it is not a song - its
+                # slogan, its phone number, the name of whoever is on after
+                # the news. Showing it is the difference between "this station
+                # does not say what it plays" and "the app is not listening",
+                # which otherwise read identically on this line.
+                parts.append(f'Station sends "{_short(status.radio_text)}"')
             elif status.enabled:
                 parts.append("No song information yet")
             if status.songs_saved:
@@ -1785,6 +2061,30 @@ class ListenView(QWidget):
             text = f"{text}\n{status.message}" if text else status.message
         self.repro_status.setText(text)
         panel.set_row_visible(self.repro_status, bool(text))
+
+    def _refresh_pager(self, frame: DisplayFrame) -> None:
+        """Show what the pager receiver heard, and where it heard it.
+
+        The frequency travels with the message rather than sitting in the
+        heading, because the list outlives the channel: the dial position at
+        the moment a page is put on screen is the one it was decoded from,
+        since a retune resets the receiver before it can carry a page across.
+
+        The pane is given its opening height when it first appears and never
+        again. A splitter opens its panes at their size hints, and this one's
+        contents arrive minutes after the window does - but re-stating the
+        sizes on every frame would drag the handle back out from under
+        anybody who had just moved it.
+        """
+        self.pager_log.update_state(frame.pager, frame.center_hz)
+        shown = self.pager_log.isVisible()
+        if shown == self._pager_shown:
+            return
+        self._pager_shown = shown
+        if shown:
+            total = max(1, sum(self._column.sizes()))
+            height = min(PAGER_HEIGHT, total // 2)
+            self._column.setSizes([total - height, height])
 
     def _refresh_recording(self) -> None:
         """Follow the engine rather than assume the button is the truth.
@@ -2034,7 +2334,7 @@ class ListenView(QWidget):
             self._refresh_recording()
             self._refresh_repro()
             self._update_status(frame)
-            self.pager.update_state(frame.pocsag)
+            self._refresh_pager(frame)
             # After `_update_status`, which is where `_station_name` is set
             # from whichever decoder found it. A name read off the air is
             # what turns "94.9 MHz" in the recent list into "KUOW".
@@ -2179,8 +2479,16 @@ class ListenView(QWidget):
         ceiling = float(np.max(spectrum_db)) + 4.0
         self.range_floor.blockSignals(True)
         self.range_ceiling.blockSignals(True)
+        # The limits the two boxes hold against each other are about stepping
+        # one of them past the other. A measurement of the band is neither,
+        # and both ends of it can be well above where the old pair sat - so
+        # the limits are opened first and re-derived after, rather than
+        # silently clamping a fit to the last hand-set floor.
+        self.range_floor.setMaximum(RANGE_LIMITS_DB[1])
+        self.range_ceiling.setMinimum(RANGE_LIMITS_DB[0])
         self.range_floor.setValue(floor)
         self.range_ceiling.setValue(ceiling)
+        self._constrain_range()
         self.range_floor.blockSignals(False)
         self.range_ceiling.blockSignals(False)
         self.waterfall.set_range(floor, ceiling)

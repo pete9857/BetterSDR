@@ -345,24 +345,77 @@ def test_a_whole_message_is_steady():
 def test_a_shorter_message_over_a_longer_one_is_not_steady_until_it_is_whole():
     """96.5 MHz never toggles the A/B flag, so nothing clears the buffer.
 
-    A shorter message arriving over a longer one leaves the tail of the old
-    one behind - `Playing What We Want         Shady - Eminem` was read off
-    air - and that reads as a song too. Noticing that a segment carries
-    something different is what stands in for the flag the station is not
-    sending.
+    Noticing that a segment carries something different is what stands in for
+    the flag the station is not sending: everything gathered before it belongs
+    to the message being replaced, so the tally starts again *and* the rest of
+    the buffer is blanked. Half-assembled is half-assembled either way.
     """
     decoder = RdsDecoder()
     _feed_text(decoder, "96.5 Jack FM - The Real Slim Shady - Eminem")
     assert decoder.snapshot(True, 0, 0).text_steady
 
-    _feed_text(decoder, "Playing What We Want", range(6))
+    _feed_text(decoder, "Playing What We Want", range(2))
     state = decoder.snapshot(True, 0, 0)
-    assert "Eminem" in state.text
     assert not state.text_steady
 
     _feed_text(decoder, "Playing What We Want")
     state = decoder.snapshot(True, 0, 0)
     assert state.text == "Playing What We Want"
+    assert state.text_steady
+
+
+def test_a_shorter_message_does_not_wear_the_tail_of_the_longer_one():
+    """The bug that made Repro-Radio find one song per session and no more.
+
+    The 64 characters are a buffer, so a message shorter than the one it
+    replaces used to leave the old tail behind it: `Beck - Loser We Want on
+    96.5 Jack FM`. `_settled` measures the run of segments that has arrived
+    against the last character anybody wrote, so that tail made every shorter
+    message look permanently half-built - never steady, and therefore never
+    handed to the song segmenter. Only the first title of a session, arriving
+    over a blank buffer, ever got through.
+    """
+    decoder = RdsDecoder()
+    slogan = "Playing What We Want on 96.5 Jack FM"
+    for message in (slogan, "Beck - Loser", slogan, "U2 - With Or Without You"):
+        # As a station sends it: the segments the message needs and the one
+        # it ends in - a message with no carriage return is padded with
+        # spaces, so the last segment carries some - twice over, which is
+        # what tells us all of it has arrived.
+        segments = range(len(message) // 4 + 1)
+        _feed_text(decoder, message, segments)
+        _feed_text(decoder, message, segments)
+        state = decoder.snapshot(True, 0, 0)
+        assert state.text == message
+        assert state.text_steady
+
+
+def test_a_message_cut_short_by_a_lost_block_is_not_called_steady():
+    """Measured on 96.5 MHz, where 15% of blocks arrive corrupt.
+
+    `96.5 Jack FM - Brain Stew - Green Day` is 37 characters, so it ends in
+    segment 9. A pass that loses segment 9 leaves an unbroken run of nine
+    segments covering exactly the 36 characters that did arrive - the run
+    reaches the last character anybody wrote, and every other rule says the
+    message is whole. It read as steady, and the song was filed under an
+    artist called `Green Da`.
+
+    The padding is what tells the two apart: a station sending no carriage
+    return pads to the end of the field, so the segment a message ends in
+    carries a space with it unless the message fills all 64 characters.
+    """
+    decoder = RdsDecoder()
+    message = "96.5 Jack FM - Brain Stew - Green Day"
+    lost = len(message) // 4
+    for _ in range(2):
+        _feed_text(decoder, message, [n for n in range(16) if n != lost])
+    state = decoder.snapshot(True, 0, 0)
+    assert state.text == message[: lost * 4].rstrip()
+    assert not state.text_steady
+
+    _feed_text(decoder, message)
+    state = decoder.snapshot(True, 0, 0)
+    assert state.text == message
     assert state.text_steady
 
 

@@ -72,7 +72,9 @@ BetterSDR/
 │   ├── decode/
 │   │   ├── rds.py                # FM station names
 │   │   ├── adsb.py               # 1090 MHz aircraft
-│   │   └── pocsag.py             # pager text
+│   │   ├── pocsag.py             # pager text, the older protocol
+│   │   ├── flex.py               # pager text, the one 929 MHz runs
+│   │   └── pager.py              # both of them on the one tap
 │   ├── audio/
 │   │   ├── output.py             # sounddevice callback + jitter buffer
 │   │   └── record.py             # WAV audio + raw IQ capture
@@ -374,8 +376,36 @@ checklist rather than assuming.
   number. And it reports a page with no message as a beep rather than as an
   empty string, because that is a real thing pagers do.
 
-  **What has not been tested: the whole thing against real air.** Nothing in
-  it has met a transmitter. See **Amendment 11**.
+  **Heard off air on 2026-09-10, on 152.007394 MHz.** The 929–932 MHz band
+  it was written for turned out to be FLEX; see the next entry and
+  **Amendment 23**.
+- **FLEX** → the pager protocol the 929–932 MHz networks actually run.
+
+  **Status: complete; 6400/4 verified on air, the other three modes against
+  synthetic frames only.** `decode/flex.py` hunts for the four sync words at
+  1600 bps, refines the anchor by correlating the known sync bits, slices a
+  whole 1.76 s frame at two or four levels with the inner/outer line taken
+  from the sync word, de-interleaves by a reshape, checks every codeword
+  with the BCH(31,21) it shares with POCSAG, and walks each phase's block
+  information word, address field and vector field to the messages —
+  which it reassembles across frames and reports with an honest ellipsis
+  when the rest never comes.
+
+  `decode/pager.py` is how it reaches the app: one object on the
+  demodulator's data slot that runs POCSAG and FLEX together and reports
+  whichever found its sync word. `ui/widgets/pagerlog.py` shows both kinds
+  of page in one list, names the protocol on the status line, and at Expert
+  says on each row which protocol carried it and — for FLEX — which frame of
+  which cycle. The Learn tab gains articles for FLEX and for pager messages
+  as a whole.
+
+  It needs the gapless stream HD Radio needs, for the same reason, and it
+  earns it by reading a frame rather than being handed it on attach - see
+  **Amendment 23** for the measurement either way.
+
+  **What has not been tested: the window on a live FLEX channel.** The
+  engine's own path has read real frames live; the panel has shown a FLEX
+  page only offscreen. See **Amendment 23**.
 - Favourites, recently played, session history.
 
   **Status: complete, 2026-08-29.** `core/history.py` records where the radio
@@ -1116,8 +1146,10 @@ bookmark named `KUOW`.
   reports mono when it reaches the bottom. See **Amendment 13**.
 - **Group 4A clock time, and alternate frequencies (0A blocks C/D).** Both are
   small additions to `RdsDecoder.update`.
-- **POCSAG off air.** It shipped, but only against synthetic transmissions —
-  see **Amendment 11** for the one-line hardware check it still needs.
+- ~~**POCSAG off air.**~~ Heard on 152.007394 MHz on 2026-09-10. What
+  replaced it: **FLEX through the app on a live channel** — the decoder has
+  read real frames, the pager log has not yet shown one with a dongle
+  attached. See **Amendment 23**.
   Favourites, recently played and session history shipped on 2026-08-29;
   what is left of them is listed in **Amendment 12**.
 - ~~**A map for the aircraft screen.**~~ Shipped on 2026-08-29.
@@ -3469,3 +3501,136 @@ factor of two, as Amendment 21 found. What it can say is that the widest row
 is still Repro-Radio's own button and not a heading, so the triangle and the
 two spaces in front of "ADDITIONAL BROADCAST OPTIONS" are not what sets the
 width. That wants one look on the real font stack.
+
+## Amendment 23 — FLEX, and a pager decoder that does not choose (2026-09-11)
+
+### What was found
+
+POCSAG shipped on 2026-08-29 with one hardware check outstanding: tune to a
+busy channel in 929–932 MHz and watch the panel. On 2026-09-10 that check was
+run and the panel stayed empty — 0 sync words in four seconds of solid
+traffic on 929.6125 MHz. POCSAG itself was fine; it read a hospital's pages
+off 152.007394 MHz the same afternoon. The 929 MHz band is FLEX, a different
+protocol at different symbol rates, and no amount of POCSAG would ever have
+found anything there. `decode/flex.py` was written against that capture and
+its reasoning is in its own docstring and in the FLEX section of
+docs/FACTS.md; this amendment is about how it reaches the app.
+
+### Two protocols, one tap, and why nothing chooses between them
+
+The obvious wiring is to let the band plan say which decoder a channel gets:
+929–932 MHz is FLEX, 152 MHz is POCSAG. It is also wrong, in the way that
+only shows up later. Both protocols are licensed to the same carriers on the
+same channel plan, a network moves from one to the other without telling
+anybody, and a private system on 152 MHz is free to run FLEX. A decoder
+chosen from a table would read nothing on the day the table went stale, and
+an empty pager panel over a busy channel is indistinguishable from a channel
+with nothing on it — which is exactly the fault that took a day to notice the
+first time.
+
+So `decode/pager.py` runs both. It is the same bargain POCSAG already makes
+with its three baud rates — nothing is detected, every candidate hunts, and
+whichever finds its sync word answers — and it was allowed only after the
+cost was measured. Against the NFM demodulator's 96 kHz output each receiver
+idles at 1% of a core; FLEX runs at 3.5% while it is actually decoding; and
+forty seconds of solid FLEX in every mode gave POCSAG no sync word while
+POCSAG at every baud gave FLEX no frame. Neither can be fooled by the other,
+because a false hit would need one protocol's data to spell the other's sync
+pattern to within a couple of bits.
+
+It is one object on the demodulator's data slot rather than two, and that is
+not tidiness. Amendment 11 gave RDS and POCSAG separate slots because sharing
+one would have made them silently exclusive. POCSAG and FLEX are the opposite
+case — they are wanted *together* — and the answer is not a third slot but a
+single listener that fans out, so the demodulator goes on having exactly one
+occupant per slot and the engine goes on attaching exactly one thing. The
+fan-out lives in `decode/` because it is a fact about the two protocols, not
+about the engine.
+
+### What the screen says
+
+`PagerState` is the two receivers' states side by side and one merged list
+of pages, in arrival order, holding the receivers' own page objects — the
+pager log tells a page it has shown from one it has not by identity, and a
+copy would have been two hundred new messages a frame. `FlexPage` was shaped
+like `pocsag.Page` for this reason, and the log reads the fields they share.
+
+The list does not separate the protocols, because a reader does not care
+how a message was sent. Where the difference *is* stated is the two places
+it is a fact worth having: the status line names the protocol, because that
+is the one thing about the channel that is not on any row; and at Expert
+each row's detail line opens with it — `POCSAG 1200 bps` or `FLEX 6400/4`,
+the latter with which frame of which cycle it was sent in. A FLEX message
+whose rest never arrived is shown with an ellipsis rather than held back,
+which is `FlexPage.label`'s doing and the log's only job is not to override
+it.
+
+The switch is one switch — "Read pager messages (POCSAG and FLEX)" — and the
+setting behind it is renamed from `pocsag` to `pager`. An old settings file
+loses one boolean to its default, which is on, and that is the right
+direction to fail in. The Learn tab gains a `pager` article, which is where
+the switch now links and where `capcode` now lands, and a `flex` article
+beside the existing `pocsag` one.
+
+### The stream, and why it is earned
+
+The first live run through the engine's own path read the sync words, the
+frame numbers and the frame information checksums — and **2–4% of the
+codewords**. The decoder had read 76% from last session's capture on the
+same channel. The difference was `rtlsdr_read_sync`: a FLEX frame is 1.76 s
+sliced whole from one anchor, so the gap between two block reads shifts every
+symbol after it, and the capture percentage cannot see a gap that loses no
+samples. Switching the reader to the gapless stream HD Radio uses, on the
+same channel at the same gain, read **81–100% and 18 messages in twelve
+seconds**. HD Radio's fault, HD Radio's cure; FLEX is the second thing in the
+app that follows a signal across block boundaries.
+
+So the pager decoder asks for the stream — and then the question is when.
+On attach is the obvious answer and the wrong one: two retunes on the stream
+measured four audio underruns against none on block reads, because a stream
+restart is longer than the jitter buffer, and the pager decoder is attached
+on every walkie-talkie, marine and weather channel there is. None of them
+should pay an audible blip per retune for a protocol that is not there. The
+sync hunter, it turns out, finds frames *through* the gaps — two in the
+first ten seconds of block reads — so the stream is earned: `PagerReceiver.
+flex_heard` goes true on the first frame read, `_apply_pager_stream` is
+asked on every block and submits only on a change, and the retune that
+resets the receiver takes the stream away again. A FLEX channel gets its
+stream a frame or two late; every other channel is exactly as it was.
+Excursions are fenced the way HD is — `_end_pager_stream` where `_end_hd`
+goes, `_apply_pager_stream` queued after `_apply_hd` on the way back — and
+the transfer is sized from the rate, because HD's 128 KB is 44 ms at its
+rate and 273 ms at a narrow window.
+
+### Frames per second is the network, not the receiver
+
+With the stream in, a thirty-second run read four frames where a continuous
+transmitter would have sent sixteen, and four alternating runs read 9, 5, 2
+and 6 in twenty-four seconds each. Sixty seconds of the channel were
+captured and read by a matched filter for the eighty known sync bits, which
+is the ground truth the hunter is not: **10 sync words were on the air**, in
+bursts of two or three frames with silences of up to twenty-two seconds
+between them, and between bursts the discriminator was reading an empty
+channel — 3.3 rms with 15% of samples out beyond twice the sync level,
+against 1.8 rms and none while keyed. The hunter found nine of the ten. This
+network keys when it has traffic and not otherwise; last session's frame
+numbers stepping 51, 52, 53, 55 were it skipping 54. Nothing in `flex.py`
+changed as a result, and the FLEX section of docs/FACTS.md now says how to
+judge the decoder: by codewords intact inside the frames it reads, and by
+whether a burst's frames all arrive.
+
+### What is not covered
+
+The engine's own path has read FLEX live — the `DisplayFrame` the screen
+reads carried `FLEX 6400 bps   21 messages   100% of codewords intact` — but
+the window has not been opened with the dongle attached, so the pager log
+has shown a FLEX page only offscreen, fed through the receiver the engine
+built for a 20 kHz NFM channel. One check: open the app, tune to 929.6125 MHz
+at Standard, and within a burst or two the panel should appear and say FLEX.
+If it appears and says POCSAG, or does not appear at all over a busy
+waterfall, that is the finding.
+
+Three of FLEX's four modes remain synthetic only; see docs/FACTS.md for
+which and what has been seen of each. And the stream has been measured on
+one window width: the transfer sizing at a narrow window is arithmetic, not
+a measurement.

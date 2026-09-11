@@ -14,6 +14,7 @@ docs/PLAN.md.
 from __future__ import annotations
 
 import re
+import wave
 
 import numpy as np
 import pytest
@@ -21,6 +22,7 @@ import pytest
 from bettersdr.audio import encode
 from bettersdr.audio import repro as rr
 from bettersdr.audio.library import MAX_COPIES
+from bettersdr.decode.rds import RdsDecoder
 from tests import synth_audio as sa
 
 RATE = 48_000
@@ -461,17 +463,48 @@ def test_a_jingle_is_too_short_to_be_a_song(station):
 
 
 def test_a_title_that_goes_away_mid_record_does_not_split_the_song(station):
-    """Measured off 96.5 MHz: a play of `Teenage Dirtbag` lost its own title
-    for 32 seconds in the middle while the record kept playing. Closing on
-    that gap made two files out of one play - copy 1 and copy 2 of a song
-    played once - which is worse than either keeping it whole or losing it."""
+    """The shape of every record 96.5 MHz played in twenty minutes of air.
+
+    Logged on 2026-09-10: the title, then the slogan, then a sponsor's
+    advertisement across the text field, then the slogan, then the title
+    again - with the title absent for 54, 54, 55, 60 and 54 seconds while the
+    record went on playing underneath all of it. Closing on that gap made two
+    files out of one play, so one play of `Rihanna - Diamonds` arrived as
+    copy 1 and copy 2 of the five that song is ever allowed.
+
+    A second copy would be saved as `... (2).mp3`, so one name is the
+    assertion.
+    """
     play, radio, folder = station(songs=True)
     play.play(60.0, MUSIC, text="Wheatus - Teenage Dirtbag")
-    play.play(32.0, MUSIC, text="Playing What We Want")
+    play.play(10.0, MUSIC, text="Playing What We Want")
+    play.play(30.0, MUSIC, text="Accident? Boohoff Law. Better Off With Boohoff!")
+    play.play(20.0, MUSIC, text="Playing What We Want")
     play.play(60.0, MUSIC, text="Wheatus - Teenage Dirtbag")
     play.play(40.0, SPEECH, text="Playing What We Want")
     radio.stop()
     assert songs(folder) == ["Wheatus - Teenage Dirtbag.mp3"]
+
+
+def test_somebody_talking_ends_the_song_without_waiting_for_the_backstop(station):
+    """The title going away is not evidence. Somebody talking over it is.
+
+    Ninety seconds is how long 96.5 MHz hides its own title while a record
+    plays, so that is how long the backstop has to wait - and an advertisement
+    break must not have to be waited out for a minute and a half. It announces
+    itself: half the readings in the gap being speech puts a factor of three
+    between it and the gaps measured over a record that never stopped, which
+    read as talking 0.13 of the time at worst.
+    """
+    talking, closed, _ = station(songs=True)
+    talking.play(120.0, MUSIC, text="Wheatus - Teenage Dirtbag")
+    talking.play(30.0, SPEECH, text="Playing What We Want")
+    assert closed.status.song_title == ""
+
+    playing, still_open, _ = station(songs=True)
+    playing.play(120.0, MUSIC, text="Wheatus - Teenage Dirtbag")
+    playing.play(30.0, MUSIC, text="Playing What We Want")
+    assert still_open.status.song_title == "Wheatus - Teenage Dirtbag"
 
 
 def test_a_station_that_stops_naming_anything_still_closes_the_song(station):
@@ -581,3 +614,150 @@ def test_the_status_reports_the_song_being_recorded(station):
     assert status.song_title == "Fleetwood Mac - Dreams"
     assert status.song_seconds > 55.0
     assert status.songs_enabled
+
+
+# -- what it is written as ---------------------------------------------------
+
+
+def clips_of(folder, extension):
+    return sorted(p.name for p in folder.glob(f"RR-*.{extension}"))
+
+
+def songs_of(folder, extension):
+    return sorted(p.name for p in (folder / "Songs").glob(f"*.{extension}"))
+
+
+def test_raw_recordings_are_wav_and_playable(station):
+    play, radio, folder = station(file_format="wav")
+    play.play(4.0, SPEECH, squelch=True)
+    play.play(6.0, QUIET, squelch=False)
+    radio.stop()
+
+    assert clips_of(folder, "mp3") == []
+    written = folder / clips_of(folder, "wav")[0]
+    with wave.open(str(written), "rb") as handle:
+        assert handle.getframerate() == RATE
+        assert handle.getsampwidth() == 2
+        # Four seconds of signal plus the hang, and nothing lost off the end.
+        assert handle.getnframes() / RATE > 6.0
+
+
+def test_a_raw_song_is_saved_under_its_own_name(station):
+    """No ID3 in a WAV, so the filename is the whole of what it says."""
+    play, radio, folder = station(songs=True, file_format="wav")
+    play.play(20.0, SPEECH, text="The Mix 94.9")
+    play.play(90.0, MUSIC, text="Fleetwood Mac - Dreams")
+    play.play(40.0, SPEECH, text="The Mix 94.9")
+    radio.stop()
+
+    assert songs_of(folder, "wav") == ["Fleetwood Mac - Dreams.wav"]
+    assert songs_of(folder, "mp3") == []
+
+
+def test_a_recording_keeps_the_format_it_was_opened_in(station):
+    """The drop-down may be moved while a file is open, and a `.wav` name over
+    a stream of MP3 frames is a file nothing will play."""
+    play, radio, folder = station()
+    play.play(4.0, SPEECH, squelch=True)
+    radio.settings = rr.ReproSettings(
+        enabled=True, max_session_s=0.0, file_format="wav"
+    )
+    play.play(6.0, QUIET, squelch=False)
+    radio.stop()
+
+    assert clips_of(folder, "wav") == []
+    assert len(clips_of(folder, "mp3")) == 1
+
+
+def test_an_unreadable_format_is_read_as_the_default():
+    assert rr.ReproSettings(file_format="ogg").format == rr.FORMAT_MP3
+    assert rr.ReproSettings(file_format=".WAV").format == rr.FORMAT_WAV
+
+
+def test_the_status_says_what_the_station_is_sending(station):
+    """"No song information yet" and "this station only sends its slogan" are
+    two different answers, and the screen has to be able to tell them apart."""
+    play, radio, folder = station(songs=True)
+    play.play(30.0, SPEECH, text="The Mix 94.9")
+    status = radio.status
+    assert status.song_title == ""
+    assert status.radio_text == "The Mix 94.9"
+
+
+# -- the join between the decoder and the segmenter ---------------------------
+
+
+class Transmitter:
+    """A station's RadioText field, sent as a station sends it.
+
+    Segments at a time, as many as the message needs and the one it ends in -
+    a message with no carriage return is padded to the end of the field, so
+    the last segment carries some of that padding - round and round, through
+    the gate `core/engine.py` puts in front of the segmenter, which is
+    `text_steady`. Everything either side of this join has its own tests; the
+    join itself had none, and the fault lived exactly there: a message shorter
+    than the one it replaced was never called steady, so a station that
+    alternates its slogan with the song produced one recognised song per
+    session and then nothing.
+    """
+
+    # RadioText gets a few groups a second in a normal group mix.
+    SEGMENTS_PER_SECOND = 3
+
+    def __init__(self) -> None:
+        self.decoder = RdsDecoder()
+        self.message = ""
+        self._next = 0
+
+    def send(self, message: str, seconds: float) -> str:
+        """Transmit for `seconds`; the settled text, or empty, comes back."""
+        if message != self.message:
+            self.message, self._next = message, 0
+        padded = f"{message:<64.64s}"
+        segments = min(16, len(message.rstrip()) // 4 + 1)
+        for _ in range(int(round(seconds * self.SEGMENTS_PER_SECOND))):
+            index = self._next % segments
+            self._next += 1
+            chunk = padded[index * 4 : index * 4 + 4]
+            block = (2 << 12) | (1 << 10) | (10 << 5) | index
+            self.decoder.update(
+                (
+                    0x1234,
+                    block,
+                    (ord(chunk[0]) << 8) | ord(chunk[1]),
+                    (ord(chunk[2]) << 8) | ord(chunk[3]),
+                ),
+                (True, True, True, True),
+            )
+        state = self.decoder.snapshot(True, 0, 0)
+        return state.text if state.text_steady else ""
+
+
+def test_a_station_that_alternates_its_slogan_is_read_off_the_air(station):
+    """The fault the user reported, from the subcarrier rather than from a
+    string handed straight in: songs after the first were never recognised."""
+    play, radio, folder = station(songs=True)
+    air = Transmitter()
+    slogan = "Playing What We Want on 94.9 The Mix"
+    programme = [
+        (SPEECH, slogan, 20.0),
+        (MUSIC, "Fleetwood Mac - Dreams", 80.0),
+        (SPEECH, slogan, 30.0),
+        (MUSIC, "Beck - Loser", 80.0),
+        (SPEECH, slogan, 30.0),
+        (MUSIC, "Rush - Tom Sawyer", 80.0),
+        (SPEECH, slogan, 40.0),
+    ]
+    for source, message, seconds in programme:
+        for _ in range(int(seconds / 5.0)):
+            # Five seconds of radio at a time, with the text re-read from the
+            # decoder each time round - which is what the engine does on every
+            # block, and what the report suspected it was not doing.
+            play.play(5.0, source, text=air.send(message, 5.0))
+    radio.stop()
+
+    assert songs(folder) == [
+        "Beck - Loser.mp3",
+        "Fleetwood Mac - Dreams.mp3",
+        "Rush - Tom Sawyer.mp3",
+    ]

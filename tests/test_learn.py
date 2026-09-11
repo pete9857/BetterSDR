@@ -151,6 +151,8 @@ def test_get_and_has_never_raise_on_an_unknown_slug():
         ("ppm", "ppm"),
         ("stereo blend", "stereo-blend"),
         ("pocsag", "pocsag"),
+        ("flex", "flex"),
+        ("pager", "pager"),
         ("de-emphasis", "deemphasis"),
     ],
 )
@@ -163,10 +165,10 @@ def test_the_obvious_query_puts_its_article_first(query, expected):
 def test_a_word_someone_met_elsewhere_finds_the_article():
     """Aliases are the whole reason search is not just a title match.
 
-    Nobody looking up "capcode" knows the article is called POCSAG, and
-    nobody who has read "SNR" on a forum knows this app spells it out.
+    Nobody looking up "capcode" knows the article is called Pager messages,
+    and nobody who has read "SNR" on a forum knows this app spells it out.
     """
-    assert learn.search("capcode")[0].slug == "pocsag"
+    assert learn.search("capcode")[0].slug == "pager"
     assert learn.search("SNR")[0].slug == "snr"
     assert learn.search("dBFS")[0].slug == "decibel"
     assert learn.search("aerial")[0].slug == "antenna"

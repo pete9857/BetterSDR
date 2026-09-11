@@ -689,13 +689,42 @@ class RdsDecoder:
         bit = 1 << segment
         if self._text_have & bit:
             if changed:
-                self._text_have = 0
-                self._text_wrapped = False
+                self._replacing(segment)
             else:
                 # Round again with nothing new in it: whatever the station is
                 # sending, it has now sent all of it at least once.
                 self._text_wrapped = True
         self._text_have |= bit
+
+    def _replacing(self, segment: int) -> None:
+        """A new message is arriving. Forget the one underneath it.
+
+        Clearing the tally is not enough on its own, and this is the half
+        that was missing. The 64 characters are a *buffer*, so a message
+        shorter than the one it replaces leaves the tail of the old one
+        sitting behind it - and `_settled` measures what has arrived against
+        the last character anybody wrote, so that tail makes every shorter
+        message look permanently half-built. It is never called steady, and
+        `audio/repro.py` is never handed anything to read a song out of.
+
+        A station alternating `Playing What We Want on 96.5 Jack FM` with its
+        song titles shows it exactly: the first title of the session arrives
+        over a blank buffer and is fine, and every one after it reads as
+        `Beck - Loser We Want on 96.5 Jack FM` and is never steady. So the
+        feature recognises one song per session and then appears to stop
+        working - which is what it did.
+
+        The segment that carried the news is left alone: it is the start of
+        the new message and it has already been written.
+        """
+        span = self._text_span
+        start = segment * span
+        self._text[:start] = b" " * start
+        tail = len(self._text) - start - span
+        if tail > 0:
+            self._text[start + span :] = b" " * tail
+        self._text_have = 0
+        self._text_wrapped = False
 
     def _settled(self) -> bool:
         """Whether the whole of the message on the air has arrived.
@@ -718,10 +747,10 @@ class RdsDecoder:
         # range into a space, carriage return included, so by the time there
         # is a string to search the end of the message is gone.
         end = self._text.find(0x0D)
-        text = "".join(_character(byte) for byte in self._text)
-        needed = end + 1 if end >= 0 else len(text.rstrip())
-        if run * self._text_span < needed:
-            return False
+        if end >= 0:
+            return run * self._text_span >= end + 1
+        if run == 16:
+            return True
         # Reaching the last character written is not the same as reaching the
         # end of the message: the buffer is spaces underneath, so the first
         # four segments of `96.5 Jack FM - The Real Slim Shady - Eminem` cover
@@ -729,7 +758,20 @@ class RdsDecoder:
         # Something has to say there is no more coming - the carriage return
         # that ends a message, a whole pass of sixteen segments, or a segment
         # arriving a second time with nothing new in it.
-        return end >= 0 or run == 16 or self._text_wrapped
+        #
+        # Strictly *past* the last character, and the strictness is what a
+        # lost block costs. A station with no carriage return pads its message
+        # with spaces, so the segment the message ends in carries at least one
+        # of them - unless the message fills all 64 characters, which `run`
+        # reaching 16 has already answered above. Measured on 96.5 MHz, where
+        # 15% of blocks arrive corrupt: `96.5 Jack FM - Brain Stew - Green
+        # Day` is 37 characters, and the pass that lost segment 9 left a run
+        # of exactly 9 segments covering exactly 36 of them. `>=` called that
+        # steady and the song was filed under an artist called `Green Da`.
+        text = "".join(_character(byte) for byte in self._text)
+        if run * self._text_span <= len(text.rstrip()):
+            return False
+        return self._text_wrapped
 
     def snapshot(self, synced: bool, ok: int, bad: int) -> RdsState:
         text = "".join(_character(byte) for byte in self._text)

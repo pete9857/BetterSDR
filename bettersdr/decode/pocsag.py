@@ -12,7 +12,7 @@ The chain, from the top:
     -> 32-bit codewords -> BCH(31,21) -> address and message codewords
     -> capcode, numeric digits or 7-bit ASCII
 
-Four decisions are worth knowing about before reading the code.
+Six decisions are worth knowing about before reading the code.
 
 **The bit clock is recovered the way RDS recovers its symbol clock, because
 the same thing goes wrong otherwise.** There is no whole number of samples
@@ -45,6 +45,26 @@ else's pager number. Correcting one error needs five to go wrong the same
 way, so that is where the line is drawn - the same reasoning as RDS refusing
 to repair a block at all, at the one setting where refusing entirely would
 cost most of the traffic.
+
+**A damaged idle codeword is still an idle codeword.** Everything else here
+refuses to guess at a word it cannot check, and that is right where the guess
+would be somebody's capcode. The idle codeword is the one exception, because
+it is a fixed constant six bits from the nearest other valid codeword: a word
+two bits away from it could not have been anything else, so recognising it is
+not a guess at all. It matters because an idle is what ends a message, and
+without this a beep - an address with an idle behind it - was reported as a
+message lost to a weak signal every time a single bit error landed on that
+idle. On a channel reading 94% of its codewords intact, that verdict was
+wrong far more often than it was right.
+
+**Which of the two readings a message gets is decided by the message, not by
+the function bits.** Function 3 is supposed to mean text and 0 to mean digits,
+and plenty of real networks carry text on function 0 regardless. Trusting the
+hint is silently unrecoverable in one direction only: the numeric reading of a
+text page never fails and never comes back empty, it simply spells nonsense -
+`22U)0784-2U U-1 *9U06-*85` for a message that read `VCCTermA5.0-1111`. So the
+readings are asked first, and the hint is consulted only where they cannot
+decide between themselves.
 """
 
 from __future__ import annotations
@@ -76,6 +96,15 @@ _BCH_K = 21
 # How far from the sync codeword a 32-bit window may sit and still be taken
 # for it. Two errors in thirty-two is 529 of the 2^32 possible patterns.
 _SYNC_TOLERANCE = 2
+
+# How far a codeword that failed its checkword may sit from the idle constant
+# and still be read as a damaged idle. Two, the same as the sync tolerance and
+# for the same reason: this code's minimum distance is six, so a word within
+# two bits of the idle codeword is at least four bits from every other valid
+# codeword and there is nothing else it could have been. That is what makes it
+# different from the general error correction `check` deliberately stops
+# short of - there is no wrong answer available to give.
+_IDLE_TOLERANCE = 2
 
 # The IF has to carry the deviation - +/-4.5 kHz nominal - and the modulation
 # on top of it. Below this the channel filter has already taken the signal
@@ -115,6 +144,50 @@ def _reverse4(value: int) -> int:
 
 
 _NUMERIC_TABLE = "".join(_NUMERIC_DIGITS[_reverse4(n)] for n in range(16))
+
+# What a pager message is made of: somebody's words, a ward, an extension, a
+# telephone number. Letters, digits, spaces and the punctuation of a sentence
+# account for essentially all of it, while a numeric page read as though it
+# were ASCII scatters characters across the whole 7-bit range instead. That is
+# the difference the two readings are told apart by.
+_MESSAGE_CHARS = frozenset(
+    "abcdefghijklmnopqrstuvwxyz"
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    "0123456789"
+    " .,:;!?'\"()[]/-+*#&@%$=_\t\r\n"
+)
+
+# What the alphanumeric reading has to look like before it is allowed to
+# overrule the function bits: how many characters were actually read, and how
+# much of that is the characters messages are made of. Measured against
+# 30,000 synthetic numeric pages and 8,000 text pages losing codewords at the
+# rates a fading channel produces.
+#
+# Once a lost codeword holds its place rather than being deleted, how much
+# text survives stops depending on this threshold at all - 98.8% of clean
+# pages and 97.2% of pages that lost a codeword in ten read as text at every
+# setting from 0.85 to 1.0. The checkword is why: a corrupted character never
+# reaches the reading, it becomes a hole instead, so what is left is either
+# right or absent. That frees the threshold to be set purely against the
+# false positives, which run 4.7% at 0.85, 0.57% at 0.95 and 0.53% at 1.0.
+#
+# 0.95 rather than 1.0 because the one thing that argues for tolerance is not
+# the channel but `_MESSAGE_CHARS` itself: a transmitter that sends one
+# character this list forgot should not lose its whole message over it, and
+# forgiving one in twenty costs 0.04 points of false positive to insure.
+_MIN_ALPHA_CHARS = 8
+_MIN_TEXT_SHARE = 0.95
+
+# What stands in for a character whose codeword did not survive. It holds the
+# place rather than filling it, which is the whole point - see `_alphanumeric`
+# - and it is deliberately not one of `_MESSAGE_CHARS`, so a reading counts
+# its own damage against itself when it argues that it is words.
+LOST_CHAR = "·"
+
+# The lower bar, for a reading too short to stand on its own on a channel
+# whose function bits said text. The hint is worth something; it is just not
+# worth everything.
+_HINTED_TEXT_SHARE = 0.8
 
 
 def syndrome(word: int) -> int:
@@ -170,6 +243,14 @@ class Page:
     `text` is the best reading of the message; `numeric` and `alpha` are the
     two ways the same bits can be read, both kept so a doubtful one can be
     shown either way rather than guessed at silently.
+
+    `kind` is `alphanumeric`, `numeric`, `tone` for a page that carried no
+    message at all, or `lost` for one whose message arrived too broken to
+    read. The last two look identical in the codewords - an address with
+    nothing after it - and are completely different things to be told: one is
+    a pager beeping the way it was asked to, the other is this receiver
+    failing. Calling both of them a beep is the app taking credit for its own
+    bad afternoon.
     """
 
     capcode: int
@@ -185,7 +266,11 @@ class Page:
     @property
     def label(self) -> str:
         """What to show when the message carries no text at all."""
-        return "Beep - no message" if self.kind == "tone" else self.text
+        if self.kind == "tone":
+            return "Beep - no message"
+        if self.kind == "lost":
+            return "Message lost - too damaged to read"
+        return self.text
 
 
 @dataclass(frozen=True)
@@ -342,52 +427,137 @@ class _Frames:
         weights = (1 << np.arange(CODEWORD_BITS - 1, -1, -1)).astype(np.uint32)
         self.batches += 1
         out: list[int | None] = []
-        for word in (packed * weights).sum(axis=1, dtype=np.uint32).tolist():
-            checked = check(int(word))
-            if checked is None:
-                self.codewords_bad += 1
-                out.append(None)
-            else:
+        for value in (packed * weights).sum(axis=1, dtype=np.uint32).tolist():
+            word = int(value)
+            checked = check(word)
+            if checked is not None:
                 self.codewords_ok += 1
                 out.append(checked[0])
+                continue
+            # It did not arrive intact and is counted as lost either way, but
+            # a word this close to the idle constant is a damaged idle rather
+            # than an unknown, and the difference is whether the message
+            # before it is over or has a hole punched in it. See the module
+            # docstring for why this is the one word worth recovering.
+            self.codewords_bad += 1
+            near_idle = bin(word ^ IDLE_WORD).count("1") <= _IDLE_TOLERANCE
+            out.append(IDLE_WORD if near_idle else None)
         return out
 
 
-def _numeric(words: list[int]) -> str:
+def _numeric(words: list[int | None]) -> str:
+    """Five four-bit digits per codeword, a lost codeword holding its place."""
     digits = []
     for word in words:
+        if word is None:
+            digits.append(LOST_CHAR * 5)
+            continue
         data = (word >> 11) & 0xFFFFF
         for shift in range(16, -1, -4):
             digits.append(_NUMERIC_TABLE[(data >> shift) & 0xF])
     return "".join(digits).rstrip()
 
 
-def _alphanumeric(words: list[int]) -> str:
-    """Seven-bit ASCII, each character sent least significant bit first."""
+def _alphanumeric(words: list[int | None]) -> str:
+    """Seven-bit ASCII, each character sent least significant bit first.
+
+    What comes back is the reading as transmitted, control characters and
+    all, because whether those are in it is the evidence that decides which
+    reading the page gets. Pagers close a message with an ETX or an EOT and
+    pad out the rest of the last codeword; none of that is the message, so it
+    goes - but nothing else is tidied away here, and `_display` is what keeps
+    the remaining unprintables off the screen.
+
+    **A codeword that failed its checkword holds its place.** Twenty bits do
+    not divide into sevens, so dropping one does not lose three characters,
+    it shifts every character after it into the gap and the rest of the page
+    becomes noise - and worse, the shifted bits sooner or later spell an ETX
+    and cut the message off there. `SNO911: PAGEGATEWAY UNIT 12 RESPOND` came
+    back as `SNOt@` from a single lost codeword. So a lost one contributes
+    twenty bits of nothing, every character it touches is `LOST_CHAR`, and
+    the characters after it are exactly where they were sent.
+    """
     acc = 0
     held = 0
+    damaged = False
     out: list[str] = []
     for word in words:
-        data = (word >> 11) & 0xFFFFF
+        data = 0 if word is None else (word >> 11) & 0xFFFFF
         for shift in range(19, -1, -1):
             acc |= ((data >> shift) & 1) << held
+            damaged = damaged or word is None
             held += 1
             if held == 7:
-                out.append(chr(acc))
+                out.append(LOST_CHAR if damaged else chr(acc))
                 acc = 0
                 held = 0
+                damaged = False
     text = "".join(out)
-    # Pagers pad the last codeword out with nulls and mark the end of the
-    # message with an ETX or an EOT. None of that belongs on screen, and nor
-    # does a control character that arrived because a bit was wrong.
     text = text.split("\x03")[0].split("\x04")[0]
+    # Twenty bits do not divide into sevens, so the last codeword of a message
+    # nearly always has bits left over, and what they spell is padding rather
+    # than anything anybody sent - two control characters on the end of
+    # `SNO911: PAGEGA` were enough to argue the page was not words. A hole is
+    # not padding and stays: the receiver knowing it missed something is worth
+    # saying, at the end of a message as much as in the middle of one.
+    # One loop and not two: trailing whitespace is padding as much as a stray
+    # control character is, and stripping the whitespace afterwards would let
+    # a newline stand in front of the junk and shield it from this test - a
+    # reading of `SNO911: PAGEGA` came back as words followed by a NAK, a SYN
+    # and a newline, and argued its way out of being text on the strength of
+    # two characters that were never going to reach the screen anyway.
+    while text and text[-1] != LOST_CHAR and (
+        text[-1].isspace() or text[-1] not in _MESSAGE_CHARS
+    ):
+        text = text[:-1]
+    return text
+
+
+def _display(text: str) -> str:
+    """The same reading, with anything unprintable kept off the screen."""
     return "".join(c if c.isprintable() else " " for c in text).rstrip()
 
 
-def _printable_share(text: str) -> float:
-    if not text:
+def _readable(text: str) -> str:
+    """The part of a reading that was actually received.
+
+    A `LOST_CHAR` is a hole, not a character - the receiver knows it did not
+    read those bits. Counting holes against the reading would mean a page
+    that lost one codeword out of twenty argued less convincingly that it was
+    words than the same page with the hole quietly deleted, which is the
+    opposite of what knowing about the damage should be worth.
+    """
+    return text.replace(LOST_CHAR, "")
+
+
+def _text_share(text: str) -> float:
+    """How much of what was *read* is the characters messages are made of."""
+    seen = _readable(text)
+    if not seen:
         return 0.0
-    return sum(1 for c in text if c.isprintable()) / len(text)
+    return sum(1 for c in seen if c in _MESSAGE_CHARS) / len(seen)
+
+
+def _reads_as_text(text: str) -> bool:
+    """Whether a reading is somebody's words rather than digits read wrongly.
+
+    Strict on purpose - this is the one test allowed to overrule what the
+    transmitter said about its own message - but not perfectionist, which is
+    a different thing and was the bug. A reading has to be long enough for
+    its shape to mean anything, carry at least one letter, and be almost
+    entirely message characters. It does not have to be flawless: a page that
+    lost a bit somewhere is still somebody's words, and refusing it showed a
+    wall of digits instead of `SNO911: PAGEGATEWAY`.
+
+    A page of nothing but digits is left to the numeric reading, which for a
+    page of nothing but digits is the right answer whichever way it was sent.
+    """
+    seen = _readable(text)
+    return (
+        len(seen) >= _MIN_ALPHA_CHARS
+        and any(c.isalpha() for c in seen)
+        and _text_share(text) >= _MIN_TEXT_SHARE
+    )
 
 
 class _Message:
@@ -397,31 +567,41 @@ class _Message:
         self.capcode = capcode
         self.function = function
         self.baud = baud
-        self.words: list[int] = []
+        self.words: list[int | None] = []
         self.errors = 0
         self.started = time.time()
 
     def finish(self) -> Page:
-        if not self.words:
+        if not any(word is not None for word in self.words):
+            # Nothing readable after the address. Either the transmitter sent
+            # nothing after it - a tone-only page, which is a real thing
+            # pagers do - or it did and every codeword of it failed its
+            # checkword. The error count is the only thing that knows which.
             return Page(
                 capcode=self.capcode,
                 function=self.function,
-                kind="tone",
+                kind="lost" if self.errors else "tone",
                 text="",
                 baud=self.baud,
                 received=self.started,
                 errors=self.errors,
             )
         numeric = _numeric(self.words)
-        alpha = _alphanumeric(self.words)
-        # Function 3 means alphanumeric on every network yet seen and 0 means
-        # numeric, but those two bits are a hint rather than a promise. A
-        # numeric pager reading out a wall of control characters is a worse
-        # answer than a digit string of the wrong shape, so the hint chooses
-        # and the reading still has to survive being looked at.
-        readable = bool(alpha) and _printable_share(alpha) > 0.8
-        kind = "alphanumeric" if (self.function == 3 and readable) else "numeric"
-        if kind == "numeric" and not numeric.strip() and readable:
+        raw = _alphanumeric(self.words)
+        alpha = _display(raw)
+        # See the module docstring: the message is asked before the function
+        # bits are, because only one of the two readings is capable of
+        # failing. A page that reads as words is words whatever those bits
+        # claim; one that does not is shown as text only where the
+        # transmitter said so and nothing in the reading contradicts it.
+        text_reading = _reads_as_text(raw) or (
+            # Too short to stand on its own, but the transmitter said text
+            # and nothing in the reading argues with it.
+            self.function == 3
+            and _text_share(raw) > _HINTED_TEXT_SHARE
+        )
+        kind = "alphanumeric" if text_reading else "numeric"
+        if kind == "numeric" and not numeric.strip() and alpha:
             kind = "alphanumeric"
         return Page(
             capcode=self.capcode,
@@ -483,6 +663,10 @@ class _Assembler:
         for position, word in enumerate(words):
             if word is None:
                 if self._current is not None:
+                    # Kept, not skipped. Where the codeword was is part of
+                    # the message - see `_alphanumeric` for what dropping it
+                    # does to every character after it.
+                    self._current.words.append(None)
                     self._current.errors += 1
                 continue
             if word == IDLE_WORD:

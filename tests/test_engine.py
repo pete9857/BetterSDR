@@ -29,10 +29,12 @@ from bettersdr.core.engine import (
     Mailbox,
     dsp_block_bytes_for,
 )
+from bettersdr.decode import flex
 from bettersdr.decode.hdradio import SAMPLE_RATE_HZ as HD_RATE
 from bettersdr.decode.hdradio import HdState
 from bettersdr.dsp.psd import DEFAULT_FFT_SIZE
 from tests import synth_adsb as gen
+from tests import synth_flex
 
 
 def frame(bins: int = 8, center_hz: float = 100e6, rate: float = 2.4e6) -> DisplayFrame:
@@ -583,29 +585,42 @@ def test_rds_can_be_switched_off():
     assert engine._demod.mpx_sink is None
 
 
-# -- POCSAG ------------------------------------------------------------------
+# -- pagers ------------------------------------------------------------------
 
 
-def test_pocsag_is_attached_to_a_two_way_channel_and_to_nothing_else():
-    """The mirror image of RDS: what POCSAG needs is a *narrow* FM channel.
+def test_the_pager_decoder_is_attached_to_a_two_way_channel_and_to_nothing_else():
+    """The mirror image of RDS: what pager data needs is a *narrow* FM channel.
 
     A broadcast station is 200 kHz wide and carries no pager traffic, so a
-    decoder left attached there would cost 1.3% of a core for the whole time
+    decoder left attached there would cost 2% of a core for the whole time
     somebody was listening to music.
     """
     engine = Engine()
-    assert engine._pocsag is None
+    assert engine._pager is None
 
     engine._rebuild("nfm", 20_000.0)
-    assert engine._pocsag is not None
-    assert engine._demod.data_sink is engine._pocsag
+    assert engine._pager is not None
+    assert engine._demod.data_sink is engine._pager
 
     engine._rebuild("wfm", None)
-    assert engine._pocsag is None
+    assert engine._pager is None
     assert engine._demod.data_sink is None
 
 
-def test_pocsag_and_rds_do_not_evict_one_another():
+def test_the_pager_decoder_runs_both_protocols_on_the_one_slot():
+    """POCSAG and FLEX share a channel plan, so both listen and one answers.
+
+    One object on the slot rather than two, because the slot is single and
+    the demodulator must go on having exactly one listener - see
+    `decode/pager.py` for why the protocol is not chosen from the band plan.
+    """
+    engine = Engine()
+    engine._rebuild("nfm", 20_000.0)
+    assert engine._pager.pocsag.if_rate == engine._demod.if_rate
+    assert engine._pager.flex.if_rate == engine._demod.if_rate
+
+
+def test_the_pager_decoder_and_rds_do_not_evict_one_another():
     """Two decoders, two slots. One slot would make this silently exclusive."""
     engine = Engine()
     engine._rebuild("wfm", 200_000.0)
@@ -615,16 +630,136 @@ def test_pocsag_and_rds_do_not_evict_one_another():
 
     engine._rebuild("nfm", 20_000.0)
     assert engine._demod.mpx_sink is None
-    assert engine._demod.data_sink is engine._pocsag
+    assert engine._demod.data_sink is engine._pager
 
 
-def test_pocsag_can_be_switched_off():
+def test_the_pager_decoder_can_be_switched_off():
     engine = Engine()
     engine._rebuild("nfm", 20_000.0)
-    engine.set_pocsag(False)
-    engine._apply_pocsag()
-    assert engine._pocsag is None
+    engine.set_pager(False)
+    engine._apply_pager()
+    assert engine._pager is None
     assert engine._demod.data_sink is None
+
+
+def _on_a_pager_channel() -> Engine:
+    engine = Engine()
+    engine.reader = FakeScanReader()
+    engine.center_hz = 929_612_500
+    engine._rebuild("nfm", 20_000.0)
+    return engine
+
+
+def _hear_flex(engine: Engine) -> None:
+    """One FLEX frame through the receiver the engine built, as the demodulator would."""
+    mode = flex.MODES[flex.A_6400]
+    body = [synth_flex.message_header(continued=False, fragment=3, number=2)]
+    body += synth_flex.alpha_words("BOILER 3")
+    phases = [synth_flex.phase(capcode=1234567, body=body)]
+    phases += [synth_flex.idle_phase() for _ in range(mode.phases - 1)]
+    wave = synth_flex.transmit(phases, mode=mode, if_rate=engine._demod.if_rate)
+    engine._pager.process(wave / 2500.0)
+    engine._apply_pager_stream()
+
+
+def test_the_pager_stream_is_earned_by_a_frame_and_not_by_the_channel():
+    """FLEX slices a 1.76 s frame from one anchor, and a block read has a gap.
+
+    Measured on 929.6125 MHz: block reads gave 2-4% of codewords intact and
+    the stream gave 81-100%. The same mechanism HD Radio needs - but a
+    stream restart is longer than the jitter buffer, so it is asked for only
+    once a frame has been read, and every ordinary two-way channel stays on
+    block reads with nothing changed about it.
+    """
+    engine = _on_a_pager_channel()
+    assert engine._pager is not None
+    assert engine.reader.gapless == []
+
+    _hear_flex(engine)
+    assert engine._pager.flex_heard
+    assert engine.reader.gapless == [True]
+
+    # Leaving the channel resets the receiver, and the stream goes with it.
+    engine._reset_pager()
+    assert not engine._pager.flex_heard
+    assert engine.reader.gapless == [True, False]
+
+
+def test_the_pager_stream_goes_when_the_decoder_comes_off():
+    engine = _on_a_pager_channel()
+    _hear_flex(engine)
+    engine._rebuild("wfm", None)
+    assert engine._pager is None
+    assert engine.reader.gapless == [True, False]
+
+    engine._rebuild("nfm", 20_000.0)
+    _hear_flex(engine)
+    engine.set_pager(False)
+    engine._apply_pager()
+    assert engine.reader.gapless == [True, False, True, False]
+
+
+def test_the_pager_stream_is_not_asked_for_twice():
+    # Asked on every block, so a block that changes nothing must not restart
+    # the stream: every submission is a teardown.
+    engine = _on_a_pager_channel()
+    _hear_flex(engine)
+    engine._apply_pager_stream()
+    engine._apply_pager_stream()
+    assert engine.reader.gapless == [True]
+
+
+def test_the_pager_stream_is_not_asked_for_before_there_is_a_reader():
+    engine = Engine()
+    engine._rebuild("nfm", 20_000.0)
+    assert engine._pager is not None
+    assert engine._pager_stream is False
+
+
+def test_a_sweep_puts_the_pager_stream_back_to_block_reads_and_restores_it():
+    """A sweep retunes at every step, and each command tears a stream down.
+
+    So the stream goes before the sweep starts - where `_end_hd` goes - and
+    comes back after the retune and the gain probe that end it, so it starts
+    on the channel being returned to.
+    """
+    engine = _on_a_pager_channel()
+    _hear_flex(engine)
+    engine.start_scan(929e6, 932e6)
+    _drain(engine)
+    assert engine.reader.gapless == [True, False]
+    engine._end_scan()
+    _drain(engine)
+    # The retune that ends a sweep resets the receiver, so the channel has
+    # to earn the stream again - which the next frame does.
+    assert engine.reader.gapless == [True, False]
+    assert not engine._pager.flex_heard
+    _hear_flex(engine)
+    assert engine.reader.gapless == [True, False, True]
+
+
+def test_a_monitor_session_puts_the_pager_stream_back_too():
+    engine = _on_a_pager_channel()
+    _hear_flex(engine)
+    engine.start_monitor(929e6, 932e6)
+    _drain(engine)
+    assert engine.reader.gapless[-1] is False
+    engine._end_monitor()
+    _drain(engine)
+    # `center_hz` never moved, so the receiver was not reset and the channel
+    # is still the one that was heard to carry FLEX.
+    assert engine.reader.gapless[-1] is True
+
+
+def test_the_aircraft_screen_puts_the_pager_stream_back_too():
+    engine = _on_a_pager_channel()
+    _hear_flex(engine)
+    engine.start_adsb()
+    _drain(engine)
+    assert engine.reader.gapless[-1] is False
+    engine._end_adsb()
+    _drain(engine)
+    assert engine.reader.gapless[-1] is True
 
 
 # -- stereo ------------------------------------------------------------------
@@ -682,7 +817,7 @@ class FakeScanReader(FakeReader):
     def set_sample_rate(self, rate: int) -> None:
         self.sample_rates.append(int(rate))
 
-    def set_gapless(self, enabled: bool) -> None:
+    def set_gapless(self, enabled: bool, transfer_bytes: int | None = None) -> None:
         self.gapless.append(bool(enabled))
 
     def tune(self, hz: int) -> None:

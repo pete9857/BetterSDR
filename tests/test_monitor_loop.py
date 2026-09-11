@@ -138,7 +138,7 @@ class FakeRadio:
     def set_gain(self, db) -> None:
         self.device.gain_db = db
 
-    def set_gapless(self, on: bool) -> None:
+    def set_gapless(self, on: bool, transfer_bytes: int | None = None) -> None:
         pass
 
     # -- the air -----------------------------------------------------------

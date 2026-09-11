@@ -8,11 +8,15 @@ carries into the wrong decade.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pytest
 
 from bettersdr.decode.adsb import Aircraft
+from bettersdr.decode.flex import FlexPage, FlexState
 from bettersdr.decode.hdradio import HdState
+from bettersdr.decode.pager import PagerState
 from bettersdr.decode.pocsag import Page, PocsagState
 from bettersdr.decode.rds import RdsState
 from bettersdr.dsp.stereo import BLEND_MONO_FLOOR
@@ -23,6 +27,8 @@ from bettersdr.ui.levels import Level
 from bettersdr.ui.listen_view import (
     band_headline,
     format_step,
+    next_gain_db,
+    proportional_step,
     step_frequency,
     tuning_step_hz,
 )
@@ -215,6 +221,73 @@ def test_a_step_is_captioned_the_way_somebody_would_say_it():
     assert format_step(500) == "500 Hz"
 
 
+# -- What one press of a spin box does -------------------------------------
+
+# What this dongle's tuner answered when it was asked, on 2026-09-10. 29
+# settings, and the gaps between them are anything from 0.5 dB to 4 - which
+# is the whole reason a gain box cannot step by a fixed number of decibels.
+R828D_GAINS = (
+    0.0, 0.9, 1.4, 2.7, 3.7, 7.7, 8.7, 12.5, 14.4, 15.7,
+    16.6, 19.7, 20.7, 22.9, 25.4, 28.0, 29.7, 32.8, 33.8, 36.4,
+    37.2, 38.6, 40.2, 42.1, 43.4, 43.9, 44.5, 48.0, 49.6,
+)
+
+
+def test_a_spin_step_is_a_fraction_of_the_value_it_starts_from():
+    """One fixed step cannot serve three and a half decades of bandwidth.
+
+    The old 1 kHz took two hundred presses to get broadcast FM from 200 kHz
+    to 400, which is a button that does nothing as far as the finger on it
+    can tell.
+    """
+    assert proportional_step(200.0) == 10.0
+    assert proportional_step(12.5) == 0.5
+    assert proportional_step(2.4) == 0.1
+    assert proportional_step(2_500.0) == 100.0
+
+
+def test_a_spin_step_never_falls_below_what_the_box_can_show():
+    """A step under the readout's own resolution is the same fault again."""
+    assert proportional_step(0.5) == 0.1
+    assert proportional_step(0.0) == 0.1
+    assert proportional_step(120.0, smallest=10.0) == 10.0
+
+
+def test_a_spin_step_lands_on_a_number_somebody_would_have_chosen():
+    for value in (0.4, 3.0, 17.0, 96.0, 250.0, 1_400.0, 2_400.0):
+        step = proportional_step(value)
+        mantissa = step / 10.0 ** math.floor(math.log10(step))
+        assert round(mantissa, 6) in (1.0, 2.0, 5.0)
+
+
+def test_gain_steps_to_a_setting_the_tuner_actually_has():
+    """librtlsdr rounds to its own table, so a 1 dB box repeats itself.
+
+    43.9 up by 1 dB is 44.9, which is 44.5 again - and the box then shows a
+    gain the receiver is not running at.
+    """
+    assert next_gain_db(R828D_GAINS, 43.9, 1) == 44.5
+    assert next_gain_db(R828D_GAINS, 44.5, 1) == 48.0
+    assert next_gain_db(R828D_GAINS, 48.0, -1) == 44.5
+    assert next_gain_db(R828D_GAINS, 20.7, 2) == 25.4
+
+
+def test_gain_steps_out_of_a_value_that_is_not_in_the_table():
+    """A typed or remembered number moves on the first press, not the second."""
+    assert next_gain_db(R828D_GAINS, 20.0, 1) == 20.7
+    assert next_gain_db(R828D_GAINS, 20.0, -1) == 19.7
+    assert next_gain_db(R828D_GAINS, 5.0, 1) == 7.7
+    assert next_gain_db(R828D_GAINS, 5.0, -1) == 3.7
+
+
+def test_gain_stops_at_the_ends_and_survives_an_unread_table():
+    assert next_gain_db(R828D_GAINS, 49.6, 1) == 49.6
+    assert next_gain_db(R828D_GAINS, 0.0, -1) == 0.0
+    assert next_gain_db(R828D_GAINS, 20.0, 0) == 20.0
+    # No table read from the device - the caller keeps whatever it had.
+    assert next_gain_db((), 20.0, 1) == 20.0
+
+
 # -- Signal icons ----------------------------------------------------------
 
 
@@ -343,6 +416,19 @@ def test_a_section_key_survives_the_punctuation_in_a_heading():
     )
 
 
+def test_the_wheel_only_edits_a_field_that_was_asked_for():
+    # Scrolling down the column passes the pointer over every control in it,
+    # and a turn that lands on one must move the column rather than the
+    # setting.
+    assert not panel.wheel_wanted(dropdown=False, focused=False)
+    # Clicking a spin box or a slider is how it is asked for.
+    assert panel.wheel_wanted(dropdown=False, focused=True)
+    # A drop-down is asked for by opening it, and the open list is a window
+    # of its own - so the closed box never takes the wheel, not even the one
+    # it still has focus from having been used a moment ago.
+    assert not panel.wheel_wanted(dropdown=True, focused=True)
+    assert not panel.wheel_wanted(dropdown=True, focused=False)
+
 # -- Aircraft cards --------------------------------------------------------
 #
 # All of this is arithmetic and wording hiding inside a Qt class, and all of
@@ -464,9 +550,69 @@ def _page(**kwargs) -> Page:
     return Page(**(fields | kwargs))
 
 
+def _flex_page(**kwargs) -> FlexPage:
+    fields = {
+        "capcode": 1234567,
+        "kind": "alphanumeric",
+        "text": "PLANT ALARM BOILER 3",
+        "baud": 6400,
+        "mode": "6400/4",
+        "frame": 51,
+        "cycle": 3,
+        "received": 0.0,
+    }
+    return FlexPage(**(fields | kwargs))
+
+
 def test_a_capcode_is_padded_the_way_operators_write_it():
     assert pagerlog.capcode_text(1234568) == "1234568"
     assert pagerlog.capcode_text(45678) == "0045678"
+
+
+def test_a_message_says_which_frequency_it_was_heard_on():
+    """The log outlives the channel, so every row has to place itself.
+
+    Trailing zeros come off rather than every row being padded to the same
+    four decimals: 929.6625 MHz is a real pager channel and 152.48 MHz is a
+    real one too, and printing the second as 152.4800 claims a precision the
+    dial does not have.
+    """
+    assert pagerlog.frequency_text(929_662_500.0) == "929.6625 MHz"
+    assert pagerlog.frequency_text(152_480_000.0) == "152.48 MHz"
+    assert pagerlog.frequency_text(0.0) == ""
+
+
+def test_clearing_the_log_does_not_let_the_receiver_put_it_all_back():
+    """The second fault a user found: Clear log emptied the list for a frame.
+
+    The receiver keeps its own two hundred pages and offers all of them on
+    every frame, so forgetting what had been shown meant the next snapshot -
+    a thirtieth of a second later - read as two hundred new messages.
+    Clearing the screen is not the same as not having seen them.
+    """
+    pages = tuple(_page(text=f"MESSAGE {n}") for n in range(3))
+    fresh, seen = pagerlog.unseen({}, pages)
+    assert fresh == list(pages)
+    # The same snapshot again, and the one after it with a message added.
+    assert pagerlog.unseen(seen, pages)[0] == []
+    later = (*pages, _page(text="RING WARD 4"))
+    fresh, seen = pagerlog.unseen(seen, later)
+    assert [page.text for page in fresh] == ["RING WARD 4"]
+    # Clear log empties the rows and keeps this, which is what makes the next
+    # snapshot uneventful.
+    assert pagerlog.unseen(seen, later)[0] == []
+
+
+def test_pages_the_receiver_has_dropped_are_not_remembered_forever():
+    # It only ever offers its own list, so anything that has fallen off the
+    # front of it can never come round again - and a log left open on a busy
+    # channel all afternoon must not accumulate a page per message.
+    first = tuple(_page(text=f"OLD {n}") for n in range(4))
+    _, seen = pagerlog.unseen({}, first)
+    second = (*first[2:], _page(text="NEW"))
+    fresh, seen = pagerlog.unseen(seen, second)
+    assert [page.text for page in fresh] == ["NEW"]
+    assert len(seen) == len(second)
 
 
 def test_a_page_with_no_message_says_so_rather_than_showing_nothing():
@@ -476,18 +622,55 @@ def test_a_page_with_no_message_says_so_rather_than_showing_nothing():
 
 
 def test_the_detail_line_reports_lost_codewords_only_when_there_are_some():
-    assert pagerlog.detail_text(_page()) == "1200 bps   alphanumeric"
+    assert pagerlog.detail_text(_page()) == "POCSAG 1200 bps   alphanumeric"
     assert "1 lost codeword" in pagerlog.detail_text(_page(errors=1))
     assert "3 lost codewords" in pagerlog.detail_text(_page(errors=3))
 
 
+def test_the_detail_line_names_the_protocol_because_the_rows_mix_them():
+    """A FLEX row says so, and says where in the network's clock it was sent."""
+    assert pagerlog.detail_text(_flex_page()) == (
+        "FLEX 6400/4   alphanumeric   frame 51 of cycle 3"
+    )
+    assert "2 lost codewords" in pagerlog.detail_text(_flex_page(errors=2))
+
+
+def test_a_half_message_is_shown_with_an_honest_mark_rather_than_held_back():
+    partial = _flex_page(complete=False)
+    assert pagerlog.message_text(partial) == "PLANT ALARM BOILER 3 ..."
+    assert "never arrived" in pagerlog.detail_text(partial)
+    # A beep is a beep whether or not the frames around it were whole.
+    assert pagerlog.message_text(_flex_page(kind="tone", text="", complete=False)) == (
+        "Beep - no message"
+    )
+    assert "never arrived" not in pagerlog.detail_text(
+        _flex_page(kind="tone", text="", complete=False)
+    )
+
+
 def test_the_status_line_distinguishes_a_quiet_channel_from_no_decoder():
     assert pagerlog.status_text(None) == ""
-    assert pagerlog.status_text(PocsagState()) == "Listening"
-    heard = PocsagState(
-        pages=(_page(),), baud=1200, codewords_ok=48, codewords_bad=16, batches=4
+    assert pagerlog.status_text(PagerState()) == "Listening"
+    heard = PagerState(
+        pocsag=PocsagState(
+            pages=(_page(),), baud=1200, codewords_ok=48, codewords_bad=16, batches=4
+        )
     )
-    assert pagerlog.status_text(heard) == "1200 bps   1 message   75% of codewords intact"
+    assert pagerlog.status_text(heard) == (
+        "POCSAG 1200 bps   1 message   75% of codewords intact"
+    )
+    flex = PagerState(
+        flex=FlexState(
+            pages=(_flex_page(),),
+            mode="6400/4",
+            codewords_ok=76,
+            codewords_bad=24,
+            frames=2,
+        )
+    )
+    assert pagerlog.status_text(flex) == (
+        "FLEX 6400 bps   1 message   76% of codewords intact"
+    )
 
 
 # -- The aircraft map ------------------------------------------------------

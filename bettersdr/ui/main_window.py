@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core import doctor, native
-from ..core.bookmarks import BookmarkStore
+from ..core.bookmarks import Bookmark, BookmarkStore
 from ..core.engine import Engine
 from ..core.history import History
 from ..core.settings import Settings
@@ -163,6 +163,10 @@ class MainWindow(QMainWindow):
             )
             self.aircraft = AircraftView(engine, level=level)
             self.discover.listenRequested.connect(self._listen_to)
+            # A saved frequency chosen from the Discover screen's copy of the
+            # list window goes the same way a card does: to the listening
+            # screen, with what it was saved with.
+            self.discover.tuneRequested.connect(self._listen_to_bookmark)
             # The step buttons either side of the frequency readout walk the
             # Discover list, so the listening screen is told what that list
             # currently is rather than reaching across to ask. Primed here as
@@ -363,6 +367,18 @@ class MainWindow(QMainWindow):
         # start-up overwrite the mode the classifier chose.
         self._show_page(self.LISTEN)
         self.view.show_signal(signal)
+
+    def _listen_to_bookmark(self, entry: Bookmark) -> None:
+        """Somebody double-clicked a saved frequency on the Discover screen."""
+        if self.view is None:
+            return
+        if self.engine is not None and self.engine.scanning:
+            self.engine.stop_scan()
+        # Same order as `_listen_to`, and for the same reason: the view's own
+        # start-up would otherwise overwrite the mode the bookmark was saved
+        # with.
+        self._show_page(self.LISTEN)
+        self.view.tune_to(entry.frequency_hz, entry.mode, entry.bandwidth_hz)
 
     def _show_status(self) -> None:
         if self.engine is None:

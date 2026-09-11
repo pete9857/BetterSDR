@@ -1543,30 +1543,86 @@ categories:
             it back exactly as it found it when you leave.
         see: [antenna, rf-gain, band]
 
-      - slug: pocsag
-        title: POCSAG
+      - slug: pager
+        title: Pager messages
         summary: >
-          Pager messages, still in daily use by hospitals and emergency
-          services.
-        also: [pager, paging, capcode]
+          Reading the text pagers still carry for hospitals, factories and
+          emergency services.
+        also: [pagers, paging, capcode, pager log]
         where: The Additional broadcast options section of the control column, from
-          Standard upwards.
+          Standard upwards. The messages themselves appear in a panel at the
+          foot of the column.
         body:
           - >
             Pagers are far from dead - hospitals, fire services and utilities
             still use them, because a pager works where a phone does not. The
             messages are sent in clear on ordinary [[nfm|narrow FM]] channels,
-            most commonly between 929 and 932 MHz.
+            most commonly between 929 and 932 MHz, and this app reads them out
+            for you.
           - >
             Each message carries a capcode - the number identifying the pager
-            it is for - and either numeric or text content. The app listens at
-            all three standard speeds at once rather than trying to detect
-            which is in use, because the transmission you most want is the one
-            you tuned into halfway through.
+            it is for - and either digits or text. Two different systems are in
+            use, [[pocsag|POCSAG]] and [[flex|FLEX]], and nothing on the dial
+            says which a channel is running, so the app listens for both at
+            once and the panel tells you which one it found.
+          - >
+            A panel of messages appears under the controls the moment a
+            channel is shown to carry pager traffic, and stays there as you
+            move on: every message says where and when it was heard, so
+            stepping through several channels collects what came off all of
+            them. Only the Clear log button empties it.
           - >
             It only attaches on channels narrow enough to be paging channels in
             the first place, so it costs nothing on a broadcast station.
-        see: [nfm, bandwidth, band]
+        see: [pocsag, flex, nfm, bandwidth, band]
+
+      - slug: pocsag
+        title: POCSAG
+        summary: >
+          The older of the two pager systems, and the one a hospital or a
+          factory runs on its own licence.
+        also: [Post Office Code Standardisation Advisory Group]
+        where: Read automatically by the Read pager messages switch, from
+          Standard upwards.
+        body:
+          - >
+            POCSAG sends its messages in bursts whenever there is something to
+            say, at one of three speeds - 512, 1200 or 2400 bits per second.
+            The app listens at all three at once rather than trying to detect
+            which is in use, because the transmission you most want is the one
+            you tuned into halfway through.
+          - >
+            It is what a private system usually runs: a hospital's own
+            transmitter, a plant, a fire service. The wide-area networks in the
+            929 to 932 MHz band have mostly moved to [[flex|FLEX]].
+        see: [pager, flex, nfm]
+
+      - slug: flex
+        title: FLEX
+        summary: >
+          The pager system the wide-area networks between 929 and 932 MHz
+          actually run.
+        also: [Motorola FLEX, flex paging]
+        where: Read automatically by the Read pager messages switch, from
+          Standard upwards.
+        body:
+          - >
+            FLEX is the newer system, and where [[pocsag|POCSAG]] sends a burst
+            whenever it has something to say, FLEX runs a continuous clock: a
+            frame every 1.875 seconds, 128 of them to a four-minute cycle, and
+            every pager is told which frame is its own so it can sleep through
+            the rest. That is why a pager's battery lasts a month.
+          - >
+            It runs at 1600, 3200 or 6400 bits per second, and the faster
+            speeds carry two bits in every symbol, so the app has to tell four
+            levels of deviation apart rather than two. Which speed a frame uses
+            is announced at the start of it, so nothing has to be guessed.
+          - >
+            A long message can be sent in pieces across several frames. The
+            app joins them back together, and if the rest of one never
+            arrives it shows what it has with an ellipsis on the end rather
+            than throwing the half away.
+        see: [pager, pocsag, nfm]
 
   - name: Recording and saving
     articles:
@@ -1586,10 +1642,11 @@ categories:
             in front of, because a recorder that only runs while somebody is
             watching it is the less useful half of the same feature.
           - >
-            Files are MP3s at 128 kbps - about 60 MB an hour - in a BetterSDR
-            Recordings folder in your home directory: one per transmission on a
-            channel where the [[squelch]] closes between them, and one long
-            file on a broadcast station where nothing ever closes it.
+            Files go to a BetterSDR Recordings folder in your home directory:
+            one per transmission on a channel where the [[squelch]] closes
+            between them, and one long file on a broadcast station where
+            nothing ever closes it. Save as chooses between them being
+            compressed or raw.
           - >
             The sound is taken after every filter and correction, so it is what
             you were hearing rather than what arrived at the aerial - but ahead
@@ -1641,11 +1698,19 @@ categories:
             the gate, so it simply records continuously.
           - >
             Files are named for the frequency and the times they cover, like
-            `RR-162.550MHz-20260831T143012Z-20260831T143145Z.mp3`, so a folder
-            of them sorts into order by itself and every one says what stretch
-            of the afternoon it is. They are MP3s at 128 kbps, which is about
-            60 MB an hour - a night of it is a few hundred megabytes rather
-            than the 17 GB an hour [[iq-recording|raw IQ]] would cost.
+            `RR-162.550MHz-0831143012-0831143145.mp3`, so a folder of them
+            sorts into order by itself and every one says what stretch of the
+            afternoon it is.
+          - >
+            **Save as** is the one real choice about what comes out.
+            *Compressed* writes MP3s - about 70 MB an hour in stereo, so a
+            night of it is a few hundred megabytes rather than the 17 GB an
+            hour [[iq-recording|raw IQ]] would cost, and a saved song carries
+            the artist and title inside the file where a music player will
+            find them. *Raw* writes WAVs of exactly what the radio produced,
+            about five times the size, with nothing thrown away and nothing
+            written inside the file - which is what you want if you are going
+            to measure a recording rather than listen to it.
           - >
             Two limits stop it running away. **Maximum recording time** is how
             long one file may get before the next is started; a single
@@ -1677,15 +1742,24 @@ categories:
             where a music player will find them.
           - >
             Songs land in a Songs folder beside the ordinary recordings, named
-            `Artist - Title.mp3`. Everything else the station broadcast is
-            still in the ordinary recordings; the songs are pulled out as
-            well, not instead.
+            `Artist - Title.mp3` - or `.wav`, whichever Save as is set to.
+            Everything else the station broadcast is still in the ordinary
+            recordings; the songs are pulled out as well, not instead.
           - >
-            **Advertisements are not saved.** An advertisement break has no
-            song title, and it does not sound like music - the app measures
-            both, using the same [[voice-detection|listener]] the scanner uses
-            to tell talking from music, and a stretch has to pass both tests
-            before it is kept.
+            **Advertisements are not saved.** What keeps them out is mostly
+            the text: an advertisement break does not name an artist and a
+            song, so there is nothing to open a recording for. The app also
+            [[voice-detection|listens]], the same way the scanner does, and
+            throws away a stretch that was mostly somebody talking - but real
+            records have talking in them too, so that is a backstop rather
+            than the main test.
+          - >
+            **A song can take a minute to appear.** Stations put other things
+            on the RadioText while a record is playing - the station slogan, a
+            sponsor's advertisement - and the app waits to see whether the
+            title comes back rather than cutting the song in half. So a song
+            is filed when the next one is announced, not the moment the text
+            changes.
           - >
             **You get up to five copies of a song.** That is on purpose. The
             presenter talks over the end of one, the news cuts into another,

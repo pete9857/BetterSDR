@@ -3,7 +3,7 @@
 Two features that share one switch, because they are the same wish at two
 scales - *keep what comes out of this frequency while I am not listening.*
 
-**Clips.** While the squelch is open, the audio is written to an MP3. When the
+**Clips.** While the squelch is open, the audio is written to a file. When the
 squelch closes the recording stays open for a hang time, because the gap
 between two overs in a conversation is silence on the same channel and a file
 per sentence is not what anybody meant. Files are named
@@ -13,6 +13,14 @@ afternoon it covers. On a broadcast station, where nothing ever closes
 the squelch, this is simply a continuous recording cut into pieces by the
 per-recording time cap.
 
+**Either format, and the choice is the user's.** MP3 for a night of it, WAV
+for anything anybody might later measure - see `FORMAT_MP3` for the sizes.
+The two recorders share `record._Recorder`, so the caps, the disk guard and
+the naming are one implementation whichever is chosen; what differs is the
+extension, the 15 kHz band limit the lossy encoder needs, and whether a saved
+song can carry ID3 tags. A format is fixed when a file is opened rather than
+read when it closes, because the control can be moved while one is running.
+
 **Songs.** On broadcast FM the station is already telling you what it is
 playing - `decode/rds.py` recovers the RadioText and `decode/songtag.py`
 reads a song out of it. So a song is the stretch between two changes of that
@@ -20,7 +28,7 @@ text, saved as its own file, tagged with the artist and title, and refused if
 it is an advertisement. Everything else the station transmits still ends up in
 the clips; only the songs are pulled out separately.
 
-Five things about that are worth setting out, because each is a place where
+Six things about that are worth setting out, because each is a place where
 the obvious implementation is wrong:
 
 * **RadioText is only worth reading once all of it has arrived.** The field
@@ -42,14 +50,22 @@ the obvious implementation is wrong:
   to have been twenty seconds ago there is still something that can be done
   about it. Writing in real time and trimming afterwards is not an option: an
   MP3 is a stream of frames and there is no going back into one.
-* **A title is not enough to prove a song.** Every advertisement break is a
-  stretch of RadioText too - 96.5 MHz sends `Accident? Boohoff Law. Better
-  Off With Boohoff! - 96.5 Jack FM` during one. So the audio has to agree:
-  `scan/voice.py` already tells music from speech, and a segment is only
-  saved if most of it measured as music *and* little of it measured as
-  somebody talking. The checks are independent, which is the point - an
-  advertisement has to pass all of them to get through, and it fails all of
-  them.
+* **A title going away is not a song ending, and the wait is long.** 96.5
+  MHz hides its own title for the best part of a minute in the middle of
+  every record - slogan, then a sponsor's advertisement across the text
+  field, then slogan, then the title again - while the record plays
+  underneath all of it. So `TAG_GAP_S` is set from how long a station's own
+  rotation lasts rather than from patience, and the whole buffer is sized by
+  it. What shortens the wait is hearing somebody *talk*, which is an
+  advertisement break announcing itself.
+* **A title is not enough to prove a song, but the audio is not much of a
+  judge either.** `scan/voice.py` tells music from speech, and a segment is
+  refused if too little of it measured as music or too much as somebody
+  talking - but measured over real songs those distributions overlap, so
+  both numbers are floors and neither is a separator. The first line of
+  defence is the text: an advertisement's RadioText does not name a song.
+  `Accident? Boohoff Law. Better Off With Boohoff! - 96.5 Jack FM` leaves
+  one field after the station is set aside, and one field is not a song.
 * **The volume knob must not reach the file.** `dsp/chain.py` applies volume
   and mute at the very end of the audio path, which is right for the sound
   card and wrong for a recording somebody will play back next week. The tap
@@ -79,10 +95,28 @@ from ..decode.songtag import SongTag, TextTracker
 from ..scan import voice
 from . import encode
 from .encode import Mp3Recorder, Tags
-from .library import SongLibrary, safe_stem
-from .record import RecordingLimits
+from .library import Placement, SongLibrary, safe_stem
+from .record import AudioRecorder, RecordingLimits
 
 AUDIO_RATE = 48_000
+
+# -- what a recording is written as -----------------------------------------
+
+# Two answers, and they are a real choice rather than a preference. MP3 is
+# what an unattended session wants: 20 kB a second in stereo, so a night of it
+# is a few hundred megabytes and a folder of songs is something a phone will
+# play. WAV is what anybody who might later *measure* a recording wants -
+# 16-bit PCM straight off `AudioChain.body`, no lossy encoder, no 15 kHz band
+# limit - at 96 kB a second in stereo, which is very nearly five times the
+# disk and the reason it is not the default.
+#
+# It is also the answer when there is no encoder: `lameenc` is an ordinary
+# dependency and an environment built before it was listed has none, which
+# used to mean Repro-Radio refused to start at all. Now it means one of the
+# two formats is unavailable.
+FORMAT_MP3 = "mp3"
+FORMAT_WAV = "wav"
+FORMATS: tuple[str, ...] = (FORMAT_MP3, FORMAT_WAV)
 
 # -- clips -------------------------------------------------------------------
 
@@ -123,7 +157,12 @@ MIN_SIGNAL_S = 0.5
 
 # The furthest back a boundary may be placed from the RadioText change that
 # announced it, and therefore how far behind real time the song writer runs.
-MAX_BACKUP_S = 25.0
+# The two are one number on purpose: the writer must not have written past
+# any boundary the segmenter can still decide on, or there is no way to
+# honour it - an MP3 is a stream of frames and there is no going back into
+# one. `TAG_GAP_S` below is what sets it, because the boundary that reaches
+# furthest back is the one placed where a title was last seen.
+MAX_BACKUP_S = 90.0
 WRITE_LAG_S = MAX_BACKUP_S
 # How long a segment has to last before a file is opened for it. Nothing is
 # lost by waiting - the audio is in the buffer either way - and it means a
@@ -132,8 +171,11 @@ WRITE_LAG_S = MAX_BACKUP_S
 # five-copies rule never touches the disk for the same reason.
 LAZY_OPEN_S = 20.0
 # How much audio is held: far enough back to reach a boundary, plus the wait
-# above. 45 seconds of stereo float is 17 MB, which is the price of being able
-# to start a recording in the past.
+# above. 110 seconds of stereo float is 42 MB, which is the price of being
+# able to start a recording in the past - paid only while song capture is on,
+# because nothing is pushed into it otherwise. It was 45 s and 17 MB until
+# `TAG_GAP_S` had to grow to fit a station that hides its own title for a
+# minute in the middle of every record.
 PREROLL_S = MAX_BACKUP_S + LAZY_OPEN_S
 # Where a boundary goes when the sound gives no clue - a segue from one song
 # straight into the next, where nothing changed between speech and music.
@@ -143,25 +185,39 @@ DEFAULT_LAG_S = 6.0
 # halfway through, none of which belongs in a music folder.
 MIN_SONG_S = 45.0
 # How long the song's own title may be absent from RadioText before the song
-# *may* be taken to be over. This is what makes the alternating stations
-# work: a great many of them flip between their slogan and the song every few
-# seconds, so "the text changed" cannot mean "the song ended" - only the
-# title going away for a while can. Comfortably inside `MAX_BACKUP_S`, so the
-# boundary that closes the song is still inside the buffer that can reach it,
-# and it cannot usefully be any longer for that reason.
-TAG_GAP_S = 20.0
-# The title going away is not on its own enough to end a song, and
-# `MUSIC_HANG_S` above is the other half of the rule. Measured off 96.5 MHz:
-# a play of `Teenage Dirtbag` lost its own title for 32 seconds in the middle
-# while the record kept playing, and closing on the gap alone cut one song
-# into two files and saved both - copy 1 and copy 2 of a song played once.
-# ...and the backstop, for a station that stops naming what it is playing and
-# never stops playing. Without one a segue-heavy hour is a single file named
-# after whatever was on when the titles dried up. A minute: long enough that
-# the gap in the middle of a record does not reach it, short enough that what
-# is kept is still mostly the song. The boundary then has no audio evidence
-# behind it, so it goes where the file already ends - see `_stopped_at`.
-TAG_LOST_S = 60.0
+# is taken to be over. This is what makes the alternating stations work: a
+# great many of them flip between their slogan and the song, so "the text
+# changed" cannot mean "the song ended" - only the title going away for
+# longer than the station's own rotation can.
+#
+# **Set from how long a station hides its own title, and 96.5 MHz hides it
+# for a minute.** Twenty minutes logged on 2026-09-10 caught five songs, and
+# every one of them went title, slogan, a sponsor's advertisement across the
+# text field, slogan, title again - with the title absent for 54, 54, 55, 60
+# and 54 seconds while the record went on playing. At 20 s this cut every one
+# of them in two and saved both halves, so one play of `Rihanna - Diamonds`
+# arrived as copy 1 and copy 2 of five. Ninety seconds is half again the
+# worst of those and still far inside the shortest record anybody plays.
+#
+# It cost the rolling buffer 25 MB, and that is the trade: the boundary that
+# ends a song is placed where the title was last seen, so the writer has to
+# be able to reach back that far. See `MAX_BACKUP_S`, which is this number.
+TAG_GAP_S = MAX_BACKUP_S
+# ...and the way out of waiting the full ninety seconds, for the case the
+# backstop is slow about: the title goes and somebody starts talking. That is
+# an advertisement break beginning, and gluing it to the end of the record
+# before it is exactly what the old rule got wrong in the other direction.
+#
+# The evidence has to be *speech*, not the absence of music. Over the same
+# twenty minutes, the stretches where 96.5 dropped its title while the record
+# went on playing measured as somebody talking 0.00, 0.00, 0.00, 0.02 and
+# 0.13 of the time - and the stretch where the music really had stopped
+# measured 0.18, which is not a margin anybody can build on. What does
+# separate them is that an advertisement break is *mostly* talking: half the
+# readings puts a factor of three between the two, where the shares alone put
+# a factor of 1.4.
+TALK_GAP_S = 20.0
+TALK_SHARE = 0.5
 # Longer than this is RadioText that has stopped changing. The recording is
 # closed and kept; nothing new starts until the text moves again.
 MAX_SONG_S = 900.0
@@ -177,20 +233,31 @@ MAX_SONG_S = 900.0
 #     advertisement break        music 0.14   voice 0.18
 #     news and advertisements    music 0.37   voice 0.25
 #
-# **Speech is the discriminator and music is not.** The music shares overlap
-# outright - a rap record read as music less often than a news bulletin did,
-# because `scan/voice.py` calls a drum machine `data` - so a threshold high
-# enough to reject the break at 0.37 throws away half the music on the
-# station. That was the first version of this and it refused four of the five
-# songs above. The speech shares do not overlap at all: every song measured
-# at or under 0.05 and every break at or over 0.18, so 0.10 sits between them
-# with a factor of two either side.
+# **The music shares overlap outright** - a rap record read as music less
+# often than a news bulletin did, because `scan/voice.py` calls a drum
+# machine `data` - so a threshold high enough to reject the break at 0.37
+# throws away half the music on the station. That was the first version of
+# this and it refused four of the five songs above.
 #
-# The music share stays as a floor rather than a test - below a quarter is
-# not a record playing under anything - and the real first line of defence is
-# neither of these: an advertisement's RadioText does not name a song.
+# The speech shares looked clean on that sample and are not. Twenty minutes
+# of the same station on 2026-09-10, measured over whole song spans the way
+# `_close_song` measures them:
+#
+#     Marcy Playground - Sex And Candy   music 0.78   voice 0.01
+#     Ginuwine - Pony                    music 0.31   voice 0.13
+#     West End Girls - Pet Shop Boys     music 0.42   voice 0.00
+#     Bullet With Butterfly Wings        music 0.71   voice 0.00
+#     Give Me One Reason                 music 0.53   voice 0.01
+#     a break, nothing named             music 0.34   voice 0.18
+#
+# A record with a spoken passage in it reads as speech 13% of the time, so
+# 0.10 refuses real songs - `Green Day - Brain Stew` was thrown away at 0.11
+# on air. 0.15 sits between 0.13 and 0.18 and that is all the room there is:
+# **this is a floor, not a separator**, and the real first line of defence is
+# neither share - an advertisement's RadioText does not name a song, which is
+# what actually keeps them out.
 MIN_MUSIC_SHARE = 0.25
-MAX_SPEECH_SHARE = 0.1
+MAX_SPEECH_SHARE = 0.15
 
 # How often the audio is asked what it sounds like, and how much of it is
 # handed over each time. 0.8 s costs 3.6 ms - see the monitor facts - so at
@@ -201,14 +268,25 @@ VERDICT_WINDOW_S = 0.8
 # How long the record of those readings is kept: enough to cover the backwards
 # step and to measure the music share of a whole song.
 VERDICT_MEMORY_S = MAX_SONG_S + MAX_BACKUP_S
+# How far back the audio is consulted when a boundary is being placed. Not
+# `MAX_BACKUP_S`, which is three times longer than it used to be: what the
+# sound can say about where a song began is a question about the last few
+# seconds, and walking back a minute and a half through it would put the
+# start of a song inside the one before it.
+MUSIC_WINDOW_S = 25.0
 # How long the music has to have been absent before it counts as having
-# stopped - both for placing a boundary and for deciding a song is over.
+# stopped, for placing a boundary.
 # Real broadcast music does not read as music every single second: eight
 # minutes measured off 96.5 MHz had twenty-seven one-second readings of
 # `tone` or `data` scattered through one song, and a rap record read as
 # `data` more often than as music. A boundary placed at the last of those
-# blips is a boundary placed at random. Eight seconds is longer than the
-# longest such run measured (three) and shorter than any advertisement.
+# blips is a boundary placed at random. Eight seconds is longer than most
+# such runs and shorter than any advertisement - but not longer than all of
+# them: twenty minutes logged on 2026-09-10 had two stretches of 17 seconds
+# with no music reading in them at all, in the middle of a record that never
+# stopped playing. That is why nothing decides a song is *over* from this
+# any more; it places a boundary, and a boundary placed a few seconds out is
+# a few seconds of intro, not a lost song.
 MUSIC_HANG_S = 8.0
 
 
@@ -254,6 +332,16 @@ class ReproSettings:
     hang_s: float = DEFAULT_HANG_S
     max_clip_s: float = DEFAULT_MAX_CLIP_S
     max_session_s: float = DEFAULT_MAX_SESSION_S
+    # `mp3` or `wav`; anything else is read as the default rather than
+    # raising, because this arrives from a settings file that may have been
+    # written by a different version.
+    file_format: str = FORMAT_MP3
+
+    @property
+    def format(self) -> str:
+        """The format to write, whatever the settings file said."""
+        wanted = str(self.file_format).lstrip(".").lower()
+        return wanted if wanted in FORMATS else FORMAT_MP3
 
 
 @dataclass(frozen=True)
@@ -268,6 +356,12 @@ class ReproStatus:
     session_seconds: float = 0.0
     session_remaining: float | None = None
     songs_enabled: bool = False
+    # The last settled RadioText the station sent, whether or not a song came
+    # out of it. Reported so the screen can say *why* there is no song rather
+    # than only that there is none: "the station is sending its slogan" and
+    # "the station sends nothing" are the two different things a beginner
+    # would otherwise have to tell apart by guessing.
+    radio_text: str = ""
     song_title: str = ""
     song_seconds: float = 0.0
     songs_saved: int = 0
@@ -390,7 +484,9 @@ class ReproRadio:
         self.limits = limits or RecordingLimits()
         self.rate = int(rate)
         self._clock = clock
-        self.library = SongLibrary(self.folder / "Songs")
+        self.library = SongLibrary(
+            self.folder / "Songs", extension=self.settings.format
+        )
 
         self._session_started: float | None = None
         self._message: str | None = None
@@ -402,6 +498,11 @@ class ReproRadio:
         self._clip: Mp3Recorder | None = None
         self._clip_started_wall = datetime.now(UTC)
         self._clip_center_hz = 0.0
+        # The format each open recording was started in. Kept per recording
+        # rather than read from the settings when it closes, because the
+        # drop-down can be moved while a file is open and a `.wav` name over
+        # a stream of MP3 frames is a file nothing will play.
+        self._clip_extension = FORMAT_MP3
         self._clip_open_until = 0.0
         self._clip_signal_s = 0.0
         self._clips = 0
@@ -418,12 +519,42 @@ class ReproRadio:
         self._tag_seen_at = 0.0
         self._song_refused = False
         self._song_temp: Path | None = None
+        self._song_extension = FORMAT_MP3
         self._song_station = ""
         self._song_genre = ""
         self._song_center_hz = 0.0
         self._songs_saved = 0
         self._songs_skipped = 0
         self._last_song = ""
+
+    # -- what is written ---------------------------------------------------
+
+    @property
+    def _extension(self) -> str:
+        return self.settings.format
+
+    def _recorder(
+        self, path: Path, channels: int, extension: str
+    ) -> Mp3Recorder | AudioRecorder:
+        """A recorder of the chosen format, with the same limits either way.
+
+        The two share `record._Recorder`, so everything above this - the size
+        cap, the disk guard, `seconds`, `stopped_reason`, the rename when the
+        file closes - is one implementation and not two.
+        """
+        if extension == FORMAT_WAV:
+            return AudioRecorder(path, self.rate, self.limits, channels=channels)
+        return Mp3Recorder(path, self.rate, self.limits, channels=channels)
+
+    def _plan(self, tag: SongTag) -> Placement:
+        """Where this song goes, named for the format being written now.
+
+        The five-copies rule counts what the index says is on the disk, which
+        is format-blind on purpose: five recordings of one song are five
+        recordings of it whichever way they were written.
+        """
+        self.library.extension = self._extension
+        return self.library.plan(tag)
 
     # -- clock -------------------------------------------------------------
 
@@ -444,7 +575,9 @@ class ReproRadio:
 
     def start(self) -> ReproStatus:
         """Begin a session. Restarting one that ran out resets its clock."""
-        if not encode.available():
+        if self._extension == FORMAT_MP3 and not encode.available():
+            # WAV needs nothing that is not in the standard library, so this
+            # is a refusal of one format rather than of the feature.
             self._message = encode.unavailable_reason()
             self.settings = replace(self.settings, enabled=False)
             return self.status
@@ -589,8 +722,9 @@ class ReproRadio:
     def _open_clip(self, center_hz: float, audio: np.ndarray) -> None:
         started = self._wall()
         channels = 2 if audio.ndim > 1 and audio.shape[1] > 1 else 1
-        path = self.folder / clip_name(center_hz, started)
-        recorder = Mp3Recorder(path, self.rate, self.limits, channels=channels).start()
+        extension = self._extension
+        path = self.folder / clip_name(center_hz, started, extension=extension)
+        recorder = self._recorder(path, channels, extension).start()
         if not recorder.active:
             self._message = recorder.stopped_reason
             self.stop()
@@ -599,6 +733,7 @@ class ReproRadio:
         self._clip_signal_s = 0.0
         self._clip_started_wall = started
         self._clip_center_hz = center_hz
+        self._clip_extension = extension
 
     def _close_clip(self) -> None:
         if self._clip is not None:
@@ -619,7 +754,12 @@ class ReproRadio:
             recorder.path.unlink(missing_ok=True)
             return
         final = recorder.path.with_name(
-            clip_name(self._clip_center_hz, self._clip_started_wall, self._wall())
+            clip_name(
+                self._clip_center_hz,
+                self._clip_started_wall,
+                self._wall(),
+                extension=self._clip_extension,
+            )
         )
         self._clips += 1
         try:
@@ -658,7 +798,9 @@ class ReproRadio:
         return sum(reading == kind for reading in inside) / len(inside)
 
     def _music_window(self, now: float) -> list[tuple[float, str]]:
-        return [at_kind for at_kind in self._verdicts if at_kind[0] >= now - MAX_BACKUP_S]
+        return [
+            at_kind for at_kind in self._verdicts if at_kind[0] >= now - MUSIC_WINDOW_S
+        ]
 
     def _music_stopped(self, now: float) -> float | None:
         """The last moment music was still playing, within the backup window."""
@@ -686,11 +828,6 @@ class ReproRadio:
                 return start
             start = at
         return None
-
-    def _music_playing(self, now: float) -> bool:
-        """Whether music has been heard recently enough to still be on."""
-        heard = self._music_stopped(now)
-        return heard is not None and now - heard <= MUSIC_HANG_S
 
     def _announced_at(self, now: float) -> float:
         """Where a boundary goes when a *new song was announced*.
@@ -778,15 +915,24 @@ class ReproRadio:
             self._open_song(tag, boundary, now, station, genre, center_hz)
             return
         gone = now - self._tag_seen_at
-        if current is not None and gone >= TAG_GAP_S and (
-            not self._music_playing(now) or gone >= TAG_LOST_S
+        if current is not None and (
+            gone >= TAG_GAP_S
+            or (
+                gone >= TALK_GAP_S
+                and self._share(self._tag_seen_at, now, voice.VOICE) >= TALK_SHARE
+            )
         ):
-            # The title has gone away, nothing has replaced it and the music
-            # has stopped, which together are what the start of an
-            # advertisement break looks like. The music is the half that
-            # matters: this station drops its own title for half a minute in
-            # the middle of a record, and closing on the gap alone made two
-            # files out of one play of it.
+            # The title has been gone longer than any station leaves it while
+            # the record is still playing, and nothing has replaced it. That
+            # is a break, or a station that has stopped saying what is on.
+            #
+            # This used to close much sooner and ask the audio whether the
+            # music had stopped, which measured badly both ways: 96.5 MHz
+            # hides its title for a minute in the middle of every record, and
+            # its music goes unread for seventeen seconds at a time while it
+            # does. So the wait is set from how long a station's own rotation
+            # lasts, and the only thing that shortens it is hearing somebody
+            # talk - see `TAG_GAP_S` and `TALK_GAP_S`.
             self._close_song(keep=True, ended_at=self._stopped_at(now))
             return
         if current is not None:
@@ -824,8 +970,11 @@ class ReproRadio:
         self._song_station = station
         self._song_genre = genre
         self._song_center_hz = center_hz
+        # Fixed for the length of the song, so moving the drop-down halfway
+        # through one changes the next file rather than this one.
+        self._song_extension = self._extension
 
-        placement = self.library.plan(tag)
+        placement = self._plan(tag)
         self._song_refused = not placement.wanted
         if self._song_refused:
             # Refused before a byte is encoded. The five-copies rule is about
@@ -854,12 +1003,12 @@ class ReproRadio:
             return
         temp = (
             self.library.folder
-            / f".{safe_stem(tag.display)}.recording.{encode.EXTENSION}"
+            / f".{safe_stem(tag.display)}.recording.{self._song_extension}"
         )
         # Always stereo: a music file is what this is for, and a station
         # dropping its pilot for a few seconds must not be able to change what
         # the file is halfway through.
-        recorder = Mp3Recorder(temp, self.rate, self.limits, channels=2).start()
+        recorder = self._recorder(temp, 2, self._song_extension).start()
         if not recorder.active:
             self._message = recorder.stopped_reason
             self._song_refused = True
@@ -890,7 +1039,7 @@ class ReproRadio:
             self._song_refused = True
         if recorder is None or tag is None or temp is None:
             return
-        ended = ended_at if ended_at is not None else self._now()
+        ended = ended_at if ended_at is not None else self._ended_now()
         # The writer runs behind real time on purpose; this is where it
         # catches up, to the boundary rather than to the moment the boundary
         # was noticed. Restored to `self._song` for the length of the call
@@ -915,6 +1064,7 @@ class ReproRadio:
                 )
             return
 
+        self.library.extension = self._song_extension
         placement = self.library.plan(tag)
         if placement.path is None:
             temp.unlink(missing_ok=True)
@@ -928,24 +1078,41 @@ class ReproRadio:
             temp.unlink(missing_ok=True)
             self._message = f"Could not save {tag.display}."
             return
-        encode.write_tags(
-            final,
-            Tags(
-                title=tag.title,
-                artist=tag.artist,
-                album=self._album(),
-                genre=self._song_genre,
-                date=self._wall().strftime("%Y-%m-%dT%H:%M"),
-                comment=(
-                    f"Recorded from {self._song_center_hz / 1e6:.3f} MHz by "
-                    "BetterSDR, named from RDS RadioText."
+        if self._song_extension == FORMAT_MP3:
+            # ID3 is an MP3 thing. A WAV carries what the station said in its
+            # filename and nowhere else, which is the honest cost of the
+            # format and is said so at the control.
+            encode.write_tags(
+                final,
+                Tags(
+                    title=tag.title,
+                    artist=tag.artist,
+                    album=self._album(),
+                    genre=self._song_genre,
+                    date=self._wall().strftime("%Y-%m-%dT%H:%M"),
+                    comment=(
+                        f"Recorded from {self._song_center_hz / 1e6:.3f} MHz by "
+                        "BetterSDR, named from RDS RadioText."
+                    ),
                 ),
-            ),
-        )
+            )
         self.library.remember(tag, final, when=self._wall().isoformat())
         self._songs_saved += 1
         self._last_song = tag.display
         self._message = f"Saved {tag.display} - {placement.reason}"
+
+    def _ended_now(self) -> float:
+        """Where a song ends when the *session* ends rather than the song.
+
+        Not simply now. A title still on the air means the record was still
+        playing and the file runs to the last block fed; a title that went
+        away a minute ago means that minute belongs to whatever came after
+        it, and with `TAG_GAP_S` at ninety seconds there can be a lot of it.
+        Bounded by how far back the writer can still be rewound, like every
+        other boundary here.
+        """
+        now = self._now()
+        return max(min(now, self._tag_seen_at), now - MAX_BACKUP_S)
 
     def _album(self) -> str:
         """Where it came from, which is the only album a broadcast has."""
@@ -969,6 +1136,7 @@ class ReproRadio:
             session_seconds=elapsed,
             session_remaining=max(0.0, limit - elapsed) if limit else None,
             songs_enabled=self.settings.songs,
+            radio_text=self._text.text,
             song_title="" if self._song_tag is None else self._song_tag.display,
             # Elapsed rather than what the encoder has swallowed: the writer
             # runs `WRITE_LAG_S` behind, and a screen counting that up from
@@ -1005,6 +1173,9 @@ def _free_path(path: Path) -> Path:
 
 
 __all__ = [
+    "FORMATS",
+    "FORMAT_MP3",
+    "FORMAT_WAV",
     "MAX_SPEECH_SHARE",
     "MIN_MUSIC_SHARE",
     "DEFAULT_HANG_S",
@@ -1016,8 +1187,10 @@ __all__ = [
     "MIN_SONG_S",
     "PREROLL_S",
     "MUSIC_HANG_S",
+    "MUSIC_WINDOW_S",
     "TAG_GAP_S",
-    "TAG_LOST_S",
+    "TALK_GAP_S",
+    "TALK_SHARE",
     "ReproRadio",
     "ReproSettings",
     "ReproStatus",

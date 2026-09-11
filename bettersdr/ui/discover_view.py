@@ -38,6 +38,7 @@ from ..scan import monitor as mon
 from ..scan.classifier import Signal, format_frequency
 from ..scan.detector import SENSITIVITY_DB
 from . import results
+from .freq_manager import FrequencyManager
 from .levels import Level
 from .widgets.activitycard import ActivityCard
 from .widgets.help import HelpButton, HelpLabel, label_for
@@ -135,6 +136,11 @@ class DiscoverView(QWidget):
     """Sweep a band and list what is transmitting in it."""
 
     listenRequested = QtSignal(object)
+    # A saved frequency picked out of the list window this screen can open.
+    # Separate from `listenRequested` because what it carries is a
+    # `Bookmark` and not a `Signal` - the mode and bandwidth were decided
+    # when it was saved, not by the classifier just now.
+    tuneRequested = QtSignal(object)
     # What this screen is currently *showing*, in the order it is showing it
     # and with the hidden kinds already taken out. Emitted so the listening
     # screen's step buttons can walk the same list the user is looking at;
@@ -171,6 +177,7 @@ class DiscoverView(QWidget):
         self._sort = results.DEFAULT_SORT
         self._hidden: frozenset[str] = frozenset()
         self._band: bandplan.Band | None = None
+        self._manager: FrequencyManager | None = None
         self._running = False
 
         # Monitoring. The cards here are keyed and updated rather than
@@ -392,6 +399,17 @@ class DiscoverView(QWidget):
         self.save_found.clicked.connect(self._save_found)
         row.addWidget(self.save_found)
         self._levelled.append((self.save_found, Level.STANDARD))
+
+        # And the way back out of it, beside the way in. Saving a scan into
+        # the list and then having to leave for the listening screen to read
+        # it is the one place this screen sends somebody somewhere else to
+        # finish something it started.
+        self.open_list = QPushButton("Open my list...")
+        self.open_list.setObjectName("band")
+        self.open_list.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.open_list.clicked.connect(self.open_frequency_manager)
+        row.addWidget(self.open_list)
+        self._levelled.append((self.open_list, Level.STANDARD))
 
         row.addStretch(1)
         return row
@@ -682,6 +700,21 @@ class DiscoverView(QWidget):
             self.bookmarks.add(from_signal(signal, group=group), replace_existing=False)
         self.bookmarks.save()
         self.save_found.setText(f"Saved {len(signals)}")
+
+    def open_frequency_manager(self) -> None:
+        """The saved list, from the screen that fills it.
+
+        Its own window rather than the listening screen's, because the two
+        screens do not know about each other; they share the one
+        `BookmarkStore`, which is where a bookmark actually lives, and each
+        window re-reads it as it opens.
+        """
+        if self._manager is None:
+            self._manager = FrequencyManager(self.bookmarks, self)
+            self._manager.tuneRequested.connect(self.tuneRequested.emit)
+        self._manager.refresh()
+        self._manager.show()
+        self._manager.raise_()
 
     # -- level -------------------------------------------------------------
 

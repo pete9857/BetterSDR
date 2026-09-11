@@ -11,17 +11,20 @@ reads. That is why the app reads one block at a time rather than streaming:
 it gives a natural point to reconfigure the hardware synchronously, which the
 scanner needs, without a second mechanism.
 
-There is one thing that cannot live with it, and only one. Between two reads
-no USB transfer is in flight, so the sample stream has a small gap at every
-read boundary - inaudible on any analog mode, invisible to the scanner, and
+There are two things that cannot live with it. Between two reads no USB
+transfer is in flight, so the sample stream has a small gap at every read
+boundary - inaudible on any analog mode, invisible to the scanner, and
 irrelevant to ADS-B, all of which work a block at a time. An OFDM receiver
 tracks a frame *across* blocks, and HD Radio simply does not decode through
 it: measured off air on the same station, at the same gain and rate, one
 block at a time gave -13 dB of modulation error ratio and no audio, and
 several transfers in flight gave +9 to +10 dB with no loss of sync at all.
-So `set_gapless` exists, it is used only while HD Radio holds the radio, and
-the callback it streams into runs on this same thread - which is what keeps
-the one-owner rule intact rather than adding a second way in.
+FLEX is the other: a pager frame is 1.76 s sliced whole from one anchor, so
+a gap inside it shifts every symbol after it, and on 929.6125 MHz one block
+at a time read 2-4% of the codewords where the stream read 81-100%. So
+`set_gapless` exists, it is used while HD Radio or the pager decoder holds
+the radio, and the callback it streams into runs on this same thread - which
+is what keeps the one-owner rule intact rather than adding a second way in.
 """
 
 from __future__ import annotations
@@ -59,11 +62,15 @@ READ_SECONDS = DEFAULT_READ_BYTES / 2 / 2_400_000
 
 
 # How many USB transfers to keep queued in gapless mode, and how big each
-# one is. The size is *not* an audio latency setting the way `READ_SECONDS`
-# is - with transfers queued behind the one being delivered, latency is one
-# transfer rather than a round trip - so it is stated in bytes and this is
-# the pair that was measured to decode. Gapless mode only ever runs at HD
-# Radio's 1,488,375 S/s, where 128 KB is 44 ms.
+# one is for HD Radio. The size is *not* an audio latency setting the way
+# `READ_SECONDS` is - with transfers queued behind the one being delivered,
+# latency is one transfer rather than a round trip - so it is stated in bytes
+# and this is the pair that was measured to decode, at HD Radio's 1,488,375
+# S/s, where 128 KB is 44 ms. The pager decoder streams at whatever window
+# the channel is being listened through, and there the transfer is sized
+# the way a block read is - `read_bytes_for` - because 128 KB is 27 ms at
+# 2.4 MS/s and 273 ms at 240 kS/s, which is longer than the audio jitter
+# buffer and would starve it on every transfer.
 GAPLESS_BUFFERS = 16
 GAPLESS_BYTES = 131_072
 
@@ -155,6 +162,9 @@ class Reader(threading.Thread):
         # Owned by this thread once it is running. Set through `set_gapless`,
         # which is a queued command like every other change to the radio.
         self._gapless = False
+        # How big each queued transfer is while streaming, or None to size
+        # it the way a block read is sized, from the rate.
+        self._gapless_bytes: int | None = None
 
     # -- control -----------------------------------------------------------
 
@@ -211,14 +221,19 @@ class Reader(threading.Thread):
 
         self.submit(command)
 
-    def set_gapless(self, enabled: bool) -> None:
+    def set_gapless(self, enabled: bool, transfer_bytes: int | None = None) -> None:
         """Keep several USB transfers in flight instead of reading one block.
 
-        Only HD Radio needs this - see the module docstring for the
-        measurement - and it costs something real, so it is not the default:
-        while streaming, a queued command only runs when a transfer completes,
-        and the stream has to be torn down and rebuilt around anything that
-        reads the device directly, such as a gain probe.
+        HD Radio and the pager decoder need this - see the module docstring
+        for the measurements - and it costs something real, so it is not the
+        default: while streaming, a queued command only runs when a transfer
+        completes, and the stream has to be torn down and rebuilt around
+        anything that reads the device directly, such as a gain probe.
+
+        `transfer_bytes` is how big each queued transfer is. HD Radio passes
+        the pair that was measured to decode; left as None, a transfer covers
+        the same `READ_SECONDS` a block read does at the current rate, which
+        is the duration every buffer downstream is already sized against.
 
         Queued like every other change to the radio, so it is ordered against
         the retunes and rate changes around it. A caller that wants a gain
@@ -227,6 +242,7 @@ class Reader(threading.Thread):
 
         def command(_device: Device) -> None:
             self._gapless = bool(enabled)
+            self._gapless_bytes = None if transfer_bytes is None else int(transfer_bytes)
 
         self.submit(command)
 
@@ -320,7 +336,7 @@ class Reader(threading.Thread):
             self.device.read_async(
                 on_transfer,
                 buffer_count=GAPLESS_BUFFERS,
-                buffer_bytes=GAPLESS_BYTES,
+                buffer_bytes=self._gapless_bytes or self.block_bytes,
             )
         except Exception as exc:  # noqa: BLE001 - never kill the thread
             self.errors += 1

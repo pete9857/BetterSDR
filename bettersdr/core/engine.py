@@ -50,12 +50,12 @@ from ..decode.hdradio import (
     HdRadio,
     HdState,
 )
-from ..decode.pocsag import (
-    MIN_IF_RATE_HZ as POCSAG_MIN_IF_RATE_HZ,
+from ..decode.pager import (
+    MIN_IF_RATE_HZ as PAGER_MIN_IF_RATE_HZ,
 )
-from ..decode.pocsag import (
-    PocsagReceiver,
-    PocsagState,
+from ..decode.pager import (
+    PagerReceiver,
+    PagerState,
 )
 from ..decode.rds import MIN_IF_RATE_HZ, RdsReceiver, RdsState
 from ..dsp import convert, demod
@@ -85,7 +85,7 @@ from ..scan.sweeper import (
 )
 from .device import DEFAULT_SAMPLE_RATE, Device
 from .frontend import GainChoice, choose_gain, safe_center_hz, safe_sample_rate
-from .reader import Reader, read_bytes_for
+from .reader import GAPLESS_BYTES, Reader, read_bytes_for
 
 # How much of the ring to take per pass. 64 KB is ~14 ms at 2.4 MS/s, which
 # keeps the meter and spectrum responsive without making the loop spin.
@@ -173,10 +173,11 @@ class DisplayFrame:
     # the screen says so differently.
     hd: HdState | None = None
     # The pager traffic on this channel, where anything is listening for it.
-    # None means nothing is - a mode or a channel too wide to carry POCSAG,
-    # or the feature switched off - which is a different thing from a quiet
-    # channel, and the screen says so differently.
-    pocsag: PocsagState | None = None
+    # None means nothing is - a mode or a channel too wide to carry pager
+    # data, or the feature switched off - which is a different thing from a
+    # quiet channel, and the screen says so differently. Both protocols are
+    # in here: which one the channel carries is the receiver's finding.
+    pager: PagerState | None = None
     # Whether what just went to the sound card was two different channels.
     # Reported from the audio rather than from the pilot on purpose: audio
     # noise reduction mixes down, so a pilot-only flag would light the
@@ -309,6 +310,14 @@ class Engine:
         self.reader: Reader | None = None
         self.sink: AudioSink | None = None
         self.gain: GainChoice | None = None
+        # The settings this tuner offers, read once while the device is still
+        # ours and kept here afterwards. A gain control that steps by a fixed
+        # number of dB spends most of its presses asking for a value
+        # librtlsdr rounds back to the one already in effect, so the view
+        # needs the list - and the device belongs to the reader thread from
+        # the moment it starts, which is why this is read rather than asked
+        # for later.
+        self.gains_db: tuple[float, ...] = ()
         self.last_error: str | None = None
 
         self.center_hz = 98_500_000
@@ -333,11 +342,26 @@ class Engine:
         self.rds_enabled = True
         self._rds: RdsReceiver | None = None
         # Pager traffic, on the same tap. On by default for the same reason
-        # RDS is: it costs 1.3% of a core, it only attaches on a two-way FM
-        # channel narrow enough to be one, and a beginner who tunes across a
-        # paging transmitter has no way of knowing to go and switch it on.
-        self.pocsag_enabled = True
-        self._pocsag: PocsagReceiver | None = None
+        # RDS is: it costs 2% of a core for POCSAG and FLEX together, it
+        # only attaches on a two-way FM channel narrow enough to be one, and
+        # a beginner who tunes across a paging transmitter has no way of
+        # knowing to go and switch it on.
+        self.pager_enabled = True
+        self._pager: PagerReceiver | None = None
+        # Whether the reader is streaming gaplessly for it. FLEX slices a
+        # 1.76 s frame from one anchor, and the gap between two block reads
+        # shifts every symbol after it: measured on 929.6125 MHz, block reads
+        # gave 2-4% of codewords intact and the stream gave 81-100%. Same
+        # mechanism as HD Radio, fenced the same way - every excursion that
+        # borrows the radio puts it back to block reads first. Asked for
+        # only once a frame has been read on the channel, because a stream
+        # restart is longer than the jitter buffer: a retune on the stream
+        # measured two audio underruns against none on block reads, and
+        # every walkie-talkie and weather channel would otherwise pay that
+        # for a decoder that finds nothing there. The sync hunter finds
+        # frames through the gaps - the first live run read two in ten
+        # seconds - so the stream arrives a frame or two late and not never.
+        self._pager_stream = False
         # Broadcast FM has been stereo since 1961 and the difference channel
         # is right there in the multiplex, so this is on by default too. It
         # costs nothing on any other mode, where no decoder is attached.
@@ -421,7 +445,7 @@ class Engine:
         self._wanted_mode = self.mode
         self._wanted_bandwidth_hz = self._demod.bandwidth_hz
         self._apply_rds()
-        self._apply_pocsag()
+        self._apply_pager()
         self._apply_stereo()
         self._mailbox: Mailbox[DisplayFrame] = Mailbox()
         self._scan_mailbox: Mailbox[ScanUpdate] = Mailbox()
@@ -541,6 +565,7 @@ class Engine:
         )
         # Before the reader starts, so the probe reads have the device to
         # themselves - afterwards only the reader thread may touch it.
+        self.gains_db = tuple(self.device.gains_db)
         self.gain = choose_gain(self.device)
 
         self.reader = Reader(
@@ -549,6 +574,9 @@ class Engine:
         self.reader.start()
         self.reader.wait_until_running()
         self.sink = AudioSink(rate=demod.AUDIO_RATE, device=self.audio_device).start()
+        # The demodulator was built before there was a reader to stream for
+        # it, so ask again now that there is one.
+        self._commands.put(self._apply_pager_stream)
 
         self._stop.clear()
         self._thread = threading.Thread(target=self._run, name="sdr-dsp", daemon=True)
@@ -621,7 +649,7 @@ class Engine:
         # A new frequency is a new station, and the old one's name lingering
         # on screen over somebody else's signal is worse than a blank.
         self._commands.put(self._reset_rds)
-        self._commands.put(self._reset_pocsag)
+        self._commands.put(self._reset_pager)
         self._commands.put(self._reset_stereo)
         # A new carrier needs a new decoder - nrsc5 cannot be moved to one -
         # and a station arrived at with the switch already on needs a session
@@ -806,10 +834,10 @@ class Engine:
         self.rds_enabled = bool(enabled)
         self._commands.put(self._apply_rds)
 
-    def set_pocsag(self, enabled: bool) -> None:
-        """Read the text messages on a pager channel."""
-        self.pocsag_enabled = bool(enabled)
-        self._commands.put(self._apply_pocsag)
+    def set_pager(self, enabled: bool) -> None:
+        """Read the text messages on a pager channel, POCSAG or FLEX."""
+        self.pager_enabled = bool(enabled)
+        self._commands.put(self._apply_pager)
 
     def set_hd(self, enabled: bool) -> None:
         """Listen to the digital programme instead of the analog one.
@@ -1274,6 +1302,7 @@ class Engine:
         # listening to, and the HD window is the least representative one the
         # app ever holds.
         self._end_hd()
+        self._end_pager_stream()
         self._resume_hz = self.center_hz
         self._resume_rate = self.sample_rate
         self._sweeper = sweeper
@@ -1432,6 +1461,10 @@ class Engine:
         # the retune above put on the queue - which would otherwise restart a
         # session started here a moment earlier and pay the acquisition twice.
         self._commands.put(self._apply_hd)
+        # After that, so an HD session started there is seen and the pager
+        # stream stays off; and after the retune and the probe above, so the
+        # stream starts on the channel being returned to.
+        self._commands.put(self._apply_pager_stream)
 
     def _scan_step(self) -> None:
         sweeper, source = self._sweeper, self._scan_source
@@ -1500,6 +1533,7 @@ class Engine:
         if self.reader is None:
             return
         self._end_hd()
+        self._end_pager_stream()
         self._monitor_resume_rate = self.sample_rate
         self._monitor = monitor
         self._monitor_source = _ReaderSource(self.reader)
@@ -1595,6 +1629,7 @@ class Engine:
             self.reader.tune(self.device_center_hz)
             self._probe_gain_directly("listening again")
         self._commands.put(self._apply_hd)
+        self._commands.put(self._apply_pager_stream)
 
     def _monitor_step(self) -> None:
         """One turn of the session: either a sweep step or a moment of audio."""
@@ -1856,6 +1891,7 @@ class Engine:
         # what comes back has to be the window that was being listened
         # through, not the one HD Radio was borrowing.
         self._end_hd()
+        self._end_pager_stream()
         self._adsb_resume_rate = self.sample_rate
         # ADS-B is 1 Mbit/s and the pulses are half a microsecond, so this is
         # the one feature in the app with a hard floor under the window width
@@ -1959,6 +1995,7 @@ class Engine:
             self._probe_gain_directly("listening again")
         # Queued for the same reason as in `_end_scan`.
         self._commands.put(self._apply_hd)
+        self._commands.put(self._apply_pager_stream)
 
     def _feed_adsb(self, iq: np.ndarray) -> None:
         """Hand one block to the receiver and republish the sky, slowly.
@@ -2089,7 +2126,7 @@ class Engine:
         # From here on several USB transfers stay in flight, because the
         # gap between one read and the next is the difference between this
         # decoding and not - see `core/reader.py`.
-        self.reader.set_gapless(True)
+        self.reader.set_gapless(True, GAPLESS_BYTES)
 
     def _start_hd_decoder(self) -> bool:
         """Launch nrsc5 for the current station and programme.
@@ -2170,6 +2207,10 @@ class Engine:
         if borrowed and self.reader is not None:
             self.reader.tune(self.device_center_hz)
             self._probe_gain_directly("listening again")
+        # The mode may have changed to a two-way channel while HD held the
+        # radio, in which case the pager decoder has been attached and waiting
+        # for the stream this session was using.
+        self._apply_pager_stream()
 
     def _feed_hd(self, raw: np.ndarray) -> np.ndarray:
         """Give the decoder a block and take back whatever it has finished.
@@ -2324,32 +2365,87 @@ class Engine:
         if self._rds is not None:
             self._rds.reset()
 
-    def _apply_pocsag(self) -> None:
+    def _apply_pager(self) -> None:
         """Attach or detach the pager decoder, on the DSP thread.
 
         The same shape as `_apply_rds` with the conditions turned round.
-        POCSAG is not a subcarrier riding above the audio, it *is* the
+        Pager data is not a subcarrier riding above the audio, it *is* the
         deviation - so what it needs is a two-way FM channel rather than a
         broadcast one. The upper bound on the bandwidth is what keeps it off
         broadcast FM, where it would find nothing and cost CPU for the whole
         time somebody was listening to music.
+
+        One decoder, and it runs both protocols: which of POCSAG and FLEX a
+        channel carries is not something the band plan can say, so
+        `decode/pager.py` lets each find its own sync word and reports
+        whichever did.
         """
         wanted = (
-            self.pocsag_enabled
+            self.pager_enabled
             and hasattr(self._demod, "data_sink")
-            and self._demod.if_rate >= POCSAG_MIN_IF_RATE_HZ
+            and self._demod.if_rate >= PAGER_MIN_IF_RATE_HZ
             and 10_000.0 <= self._demod.bandwidth_hz <= 50_000.0
         )
         if not wanted:
-            self._pocsag = None
-        elif self._pocsag is None or self._pocsag.if_rate != self._demod.if_rate:
-            self._pocsag = PocsagReceiver(self._demod.if_rate)
+            self._pager = None
+        elif self._pager is None or self._pager.if_rate != self._demod.if_rate:
+            self._pager = PagerReceiver(self._demod.if_rate)
         if hasattr(self._demod, "data_sink"):
-            self._demod.data_sink = self._pocsag
+            self._demod.data_sink = self._pager
+        self._apply_pager_stream()
 
-    def _reset_pocsag(self) -> None:
-        if self._pocsag is not None:
-            self._pocsag.reset()
+    def _reset_pager(self) -> None:
+        if self._pager is not None:
+            self._pager.reset()
+            # A new frequency is a channel that has not yet earned the stream.
+            self._apply_pager_stream()
+
+    def _pager_stream_wanted(self) -> bool:
+        """Whether the reader should be streaming for the pager decoder.
+
+        Only once the channel has been shown to carry FLEX, and only while
+        the radio is nobody else's: a sweep and a monitor session retune
+        constantly, and a stream that has to be torn down around every
+        command would make each step dearer; the aircraft screen and HD
+        Radio each hold the radio in a mode where the decoder is not
+        attached anyway, and HD runs a stream of its own.
+        """
+        return (
+            self._pager is not None
+            and self._pager.flex_heard
+            and self.reader is not None
+            and self._hd is None
+            and self._sweeper is None
+            and self._monitor is None
+            and self._adsb is None
+        )
+
+    def _apply_pager_stream(self) -> None:
+        """Bring the reader into line with `_pager_stream_wanted`, on the DSP thread.
+
+        Submits only on a change, because switching costs a stream restart
+        and this is asked on every block, on every rebuild and at the end of
+        every excursion.
+        """
+        wanted = self._pager_stream_wanted()
+        if wanted == self._pager_stream:
+            return
+        self._pager_stream = wanted
+        if self.reader is not None:
+            self.reader.set_gapless(wanted)
+
+    def _end_pager_stream(self) -> None:
+        """Back to block reads, before anything borrows the radio.
+
+        Called where `_end_hd` is, and for the same reason: everything an
+        excursion does next talks to the device, and a stream in flight turns
+        each of those into a teardown and a restart.
+        """
+        if not self._pager_stream:
+            return
+        self._pager_stream = False
+        if self.reader is not None:
+            self.reader.set_gapless(False)
 
     def _apply_stereo(self) -> None:
         """Attach or detach the stereo decoder, on the DSP thread.
@@ -2408,7 +2504,7 @@ class Engine:
         self._apply_deemphasis()
         self._apply_if_noise_reduction()
         self._apply_rds()
-        self._apply_pocsag()
+        self._apply_pager()
         self._apply_stereo()
 
     # -- recording, on the DSP thread --------------------------------------
@@ -2647,6 +2743,10 @@ class Engine:
                 audio = self.audio.output(body)
                 self._stereo_out = audio.ndim > 1 and audio.shape[1] > 1
                 sink.write(audio)
+                if self._pager is not None:
+                    # The block just demodulated may have been the frame
+                    # that proves this channel is FLEX.
+                    self._apply_pager_stream()
             self._service_recorders(raw, audio)
             self._service_repro(body)
 
@@ -2727,8 +2827,8 @@ class Engine:
                         else self._rds.snapshot()
                     ),
                     hd=None if self._hd is None else self._hd.snapshot(),
-                    pocsag=(
-                        None if self._pocsag is None else self._pocsag.snapshot()
+                    pager=(
+                        None if self._pager is None else self._pager.snapshot()
                     ),
                     stereo=self._stereo_out,
                     stereo_blend=(

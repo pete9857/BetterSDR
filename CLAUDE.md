@@ -25,15 +25,20 @@ manual hardware checklist are in docs/PLAN.md.
 | **1** Listen (demod, audio, spectrum/waterfall) | Verified on hardware |
 | **2** Discovery (sweep, detect, classify) | Verified on hardware |
 | **3** SDR# parity | Verified on hardware; small gaps listed in docs/PLAN.md |
-| **4** Decoders and UI | RDS, FM stereo, ADS-B with map, HD Radio, POCSAG, favourites and history, stereo blend, channel names, zoom/pan/click-to-tune, the Learn tab (72 articles), Monitor mode and voice detection, the whole dial at Expert |
+| **4** Decoders and UI | RDS, FM stereo, ADS-B with map, HD Radio, POCSAG and FLEX pagers, favourites and history, stereo blend, channel names, zoom/pan/click-to-tune, the Learn tab (80 articles), Monitor mode and voice detection, the whole dial at Expert |
 | **5** Packaging | Clone-and-run via `BetterSDR.cmd`, reshaped around Zadig; the frozen build ships but is unverified |
 | **6** Repro-Radio | Squelch-gated MP3 recording, and songs cut out of a broadcast by RDS; verified on air |
 
 **What has shipped but has never met real air.** Say so rather than implying these
 are proven:
 
-- **POCSAG** — synthetic transmissions only. Check: tune to a busy channel in
-  929–932 MHz and watch the panel.
+- **FLEX in three of its four modes** — 6400/4 is verified on 929.6125 MHz, a
+  plant alarm and a 480-character mail read whole; 1600, 3200/2 and 3200/4 are
+  synthetic only, though 3200/4 has been *seen* on 931.8625 MHz. POCSAG has met
+  real air too, on 152.007394 MHz. The engine's own path has read FLEX live —
+  21 messages at 100% in twelve seconds through the frame the screen reads —
+  but the pager log has shown a FLEX page only offscreen. Check: open the app,
+  tune to 929.6125 MHz, and within a burst or two the panel should say FLEX.
 - **Monitor mode and voice detection** — synthetic air only. Check: monitor the
   walkie-talkie band or Marine VHF for ten minutes and see whether the channels it
   stops on are the ones somebody is actually talking on.
@@ -237,6 +242,20 @@ rule applies: don't re-derive it. The headlines, so you know when to go and look
   slicer; all three baud rates run at once rather than one being detected; frame
   sync is stateless; one bit of error correction, not two; the bottom three bits of
   a capcode are never transmitted.
+- **FLEX** — the 929–932 MHz band is FLEX, not POCSAG, and POCSAG's slicer finds
+  nothing there. FLEX is synchronous, so a frame is decoded whole from one anchor
+  and the anchor is *refined* by correlating the known sync bits, because the
+  hunt clock is only good to a 1600 bps bit and that is two symbols at 3200. The
+  inner/outer level of a four-level frame is measured on the sync word, never on
+  the data. Fields are numbered from the first bit transmitted — the opposite end
+  from POCSAG. De-interleaving is a reshape. Do not conclude a mode from one
+  frame. Both pager decoders run at once on the one tap (`decode/pager.py`),
+  because neither finds anything in the other's traffic and each idles at 1%.
+  FLEX needs the gapless stream — 2–4% of codewords through `read_sync` against
+  81–100% streaming — and the stream is earned by the first frame heard, not
+  granted on attach. This network keys in bursts of two or three frames and is
+  silent between them: judge the decoder by codewords inside the frames it reads,
+  never by frames per second.
 - **Monitor and voice detection** — a power spectrum cannot tell a conversation from
   a pager, so `scan/voice.py` reads the *audio*, through the mode the classifier
   already chose. Pitch **wander** is the one measurement that separates a bit stream
@@ -255,11 +274,17 @@ rule applies: don't re-derive it. The headlines, so you know when to go and look
   does not help. Hence clone-and-run. Setup must be safe to run again, may import
   only the standard library, and the install must be editable.
 - **Repro-Radio** — RadioText is only worth reading once all of it has arrived
-  (`RdsState.text_steady`); a change of text is not a change of song; a slogan is
-  told from a title by its *lifetime*, not by any rule about the string; the dial
-  position in a field identifies the station for free; speech share, not music
-  share, is what catches an advertisement; the encoder must never be handed anything
-  above 15 kHz.
+  (`RdsState.text_steady`); a change of text is not a change of song, and neither
+  is the *absence* of one: 96.5 MHz hides its own title for a minute in the middle
+  of every record while a sponsor's advertisement runs over the text field, so
+  `TAG_GAP_S` is set from that and not from patience. A slogan is told from a title
+  by its *lifetime*, not by any rule about the string; the dial position in a field
+  identifies the station for free. **Music readings place a boundary and never
+  decide there should be one** — this station's music goes unread for seventeen
+  seconds at a time. What ends a song early is somebody *talking*, as a run and not
+  a share, because the shares overlap. The encoder must never be handed anything
+  above 15 kHz. What it writes is the user's choice — MP3 or WAV — and the format is
+  fixed when a file is opened, never read back when it closes.
 - **HF and sample rate** — a 2.4 MHz window on the AM band is the bug, not the
   antenna: the SA612 leaks its oscillator at 0 Hz on the dial, 65 dB above the noise
   floor. The cure is a narrower window (`frontend.safe_sample_rate`) and it is worth
@@ -289,7 +314,13 @@ rule applies: don't re-derive it. The headlines, so you know when to go and look
   and not just a phase; an early-late timing detector does not work on biphase; a
   station's eight-character name is not necessarily its name, so frames are accepted
   whole; the PI code needs confirming too. `_FmBase.mpx_sink` is the tap, and it is
-  the only place the multiplex exists.
+  the only place the multiplex exists. RadioText is a 64-character *buffer*, so a
+  new message blanks it rather than only resetting the tally — a shorter message
+  over a longer one otherwise wears the old tail and is never called steady, which
+  is how a slogan-alternating station stopped Repro-Radio naming any song at all.
+  The run of segments must reach *past* the last character and not merely to it:
+  15% of blocks arrive corrupt, and a pass that loses the segment a message ends in
+  otherwise reads as whole — `Green Da` is what that filed Green Day under.
 - **FM stereo** — the 38 kHz subcarrier is suppressed, so a phase error deletes the
   difference channel silently rather than distorting it; the sign of the squared
   analytic pilot decides whether every broadcast plays with its channels swapped;
@@ -377,6 +408,14 @@ bettersdr/
     pocsag.py     pager text off a two-way FM channel: an interpolating bit
                   clock at 512/1200/2400 bps at once, stateless frame sync,
                   BCH(31,21), capcodes and both readings of the message
+    flex.py       the other pager protocol, and the one the 929 MHz band
+                  actually runs: a synchronous frame found by its sync word,
+                  anchored by correlation, sliced whole at two or four
+                  levels, de-interleaved by a reshape, then addressed and
+                  vectored to its messages, which may span frames
+    pager.py      both of them on the demodulator's one data slot. Neither
+                  is chosen; each hunts for its own sync word and whichever
+                  finds it answers. One merged list of pages out
     songtag.py    reading a song out of RadioText, and knowing when it is the
                   station talking instead. Two questions, kept apart because
                   they fail differently: one is a pure function over a string
@@ -479,7 +518,8 @@ tools/
                   at runtime parses a shapefile or downloads anything
 tests/
   synth.py        synthetic IQ generator — most tests need no hardware
-  synth_adsb.py   Mode S bursts; synth_pocsag.py  pager transmissions
+  synth_adsb.py   Mode S bursts; synth_pocsag.py  pager transmissions;
+                  synth_flex.py  a FLEX frame in any of the four modes
   synth_audio.py  what a demodulator hands over: speech with a syllable
                   rhythm and a wandering pitch, sustained music, a tone, an
                   FSK bit stream, static and a dead carrier. Also what a
@@ -550,17 +590,27 @@ Device control calls are serialised through a command queue consumed by the read
   `AudioChain` return the block they were handed — the same object — when nothing is
   enabled, so the whole Phase 3 feature set is free on a default install. Anything
   added there must keep that property.
-- **A decoder that taps the demodulator gets a slot of its own.** RDS and POCSAG
-  both want the point between the discriminator and the de-emphasis, and their
-  attach conditions happen to be mutually exclusive — so one shared slot would work
-  right up until it didn't, and the failure would be a feature that silently stopped
-  working. `mpx_sink` and `data_sink` are separate for that reason and no other.
-- **A block-at-a-time reader is not a continuous one, and one decoder cares.** Every
+- **A decoder that taps the demodulator gets a slot of its own.** RDS and the
+  pager decoder both want the point between the discriminator and the
+  de-emphasis, and their attach conditions happen to be mutually exclusive — so
+  one shared slot would work right up until it didn't, and the failure would be a
+  feature that silently stopped working. `mpx_sink` and `data_sink` are separate
+  for that reason and no other. **Two decoders that are wanted at once are one
+  listener, not two.** POCSAG and FLEX attach on the same channels, and which
+  one a channel carries is not something the band plan can say — so
+  `decode/pager.py` runs both behind one `process` and the slot still has
+  exactly one occupant. The fan-out lives in `decode/`, not in the engine,
+  because the engine's job is to attach one thing to one slot.
+- **A block-at-a-time reader is not a continuous one, and two decoders care.** Every
   analog mode, the scanner and ADS-B start each block fresh. An OFDM receiver tracks
-  a frame across blocks, so what matters to it is how *often* the stream is
-  discontinuous, not how much is missing — and the capture percentage cannot see the
-  difference. Anything that has to follow a signal across block boundaries needs
-  `Reader.set_gapless`.
+  a frame across blocks, and a FLEX frame is sliced whole from one anchor, so what
+  matters to them is how *often* the stream is discontinuous, not how much is
+  missing — and the capture percentage cannot see the difference. Anything that has
+  to follow a signal across block boundaries needs `Reader.set_gapless`. **And a
+  stream restart is longer than the jitter buffer** — two underruns per retune
+  against none on block reads — so the pager decoder earns the stream by reading a
+  frame rather than being given it on attach, and every excursion that borrows the
+  radio takes it back first, where `_end_hd` is called.
 
 ### The radio as a shared resource
 
@@ -621,7 +671,15 @@ Device control calls are serialised through a command queue consumed by the read
   writes `AudioChain.process`, volume and all. Repro-Radio writes `AudioChain.body`
   — after the AGC, before volume and mute — because a folder of files recorded at
   whatever the slider happened to be at is unusable, and muting the speakers must
-  not produce hours of zeros. **Only the unattended one has a button now**: a
+  not produce hours of zeros. **The format is the user's, and it is one decision.**
+  `ReproSettings.file_format` picks between `encode.Mp3Recorder` and
+  `record.AudioRecorder`, which share `record._Recorder`, so the caps, the disk
+  guard and the renaming are one implementation either way; the bit rate, the
+  15 kHz band limit and whether a saved song can carry ID3 tags all follow from
+  that one answer rather than being offered as four more rows. A recording keeps
+  the format it was opened in, because the drop-down can be moved while a file is
+  running and a `.wav` name over a stream of MP3 frames is a file nothing will
+  play. **Only the unattended one has a button now**: a
   Record audio button beside Repro-Radio was the same feature offered twice and
   worse the second time, so the listening screen drives `record.py` for raw IQ
   only and Repro-Radio is how the app records sound.
@@ -759,6 +817,33 @@ Device control calls are serialised through a command queue consumed by the read
   down) and carries a step button either side. The step is the band's channel raster
   where it has one, and otherwise the largest fixed step that still fits inside the
   channel being listened through.
+- **And no control may be changed by a wheel that was only passing over it.** The
+  control column is forty rows deep, so the wheel is how it is read, and Qt gives
+  the turn to whatever is under the pointer — which was a demodulation mode changed
+  on the way past, with nothing said and the control off screen before the effect
+  is heard. `panel.guard_wheel` fits every field with a filter: a spin box or a
+  slider takes the wheel only once it has been clicked, and a closed drop-down
+  never does, because a drop-down is scrolled by opening it and the open list is a
+  window of its own. A refused turn is handed to the column rather than dropped —
+  swallowing it stops the scroll dead wherever the pointer happens to be.
+- **A press of an arrow has to move something the user can tell moved, and there are
+  four ways it does not.** The arrows can be somewhere else — the moment a
+  stylesheet touches a spin box Qt takes over laying its buttons out, and the
+  Windows 11 style puts them *side by side*, up to the left of down, with four dead
+  pixels above and below, so aiming at the top right corner steps the wrong way.
+  The step can be too small to see: 1 kHz of a bandwidth box that runs to 2500 is
+  two hundred presses to double 200 kHz, so `proportional_step` makes it about a
+  twentieth of the value, on a 1-2-5 ladder. The step can be finer than the hardware:
+  a tuner's gain is chosen from a list of 29, not given as a number, so librtlsdr
+  rounds 44.9 back to the 44.5 already in effect and the box then shows a gain the
+  receiver is not running at — `next_gain_db` steps along `Engine.gains_db` instead.
+  And the control can be one nothing is listening to: a threshold beside an unticked
+  check box, or a floor pushed above its own ceiling. Each of those is greyed, which
+  is the app saying so.
+- **A typed number is one setting, not four.** Qt reports a spin box on every
+  keystroke, so 1250 kHz entered by hand is 1, 12, 125 and 1250 — four demodulators
+  rebuilt, or four retunes. `fit_to_column` turns keyboard tracking off for every
+  field in the column, so what is reported is the number the user finished typing.
 - **A name on the ribbon is measured, never estimated, and the one being listened to
   always wins.** Whether a label fits is a question about a font and a number of
   pixels, so it is answered with `QFontMetrics` and the view box's width. Names are

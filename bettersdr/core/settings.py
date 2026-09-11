@@ -67,11 +67,11 @@ DEFAULTS: dict[str, Any] = {
     # default is on; it is remembered because somebody who turned it
     # off did so for a reason.
     "rds": True,
-    # The same bargain on a two-way channel: 1.3% of a core, and it only
-    # attaches on a channel narrow enough to be a pager one in the first
-    # place. Somebody who tunes across a paging transmitter has no way of
-    # knowing there was a switch to go and find.
-    "pocsag": True,
+    # The same bargain on a two-way channel: 2% of a core for POCSAG and
+    # FLEX together, and it only attaches on a channel narrow enough to be
+    # a pager one in the first place. Somebody who tunes across a paging
+    # transmitter has no way of knowing there was a switch to go and find.
+    "pager": True,
     "stereo": True,
     # Fading a fringe station towards mono is a judgement about how
     # much hiss is worth how much separation, so it is remembered
@@ -143,6 +143,10 @@ DEFAULTS: dict[str, Any] = {
     # is a set of preferences somebody tuned to their own band and would
     # otherwise have to find again every time.
     "repro_songs": False,
+    # `mp3` or `wav`. MP3 by default because the feature is an unattended one
+    # and five times the disk for a night of radio is not the right default,
+    # however much better the WAV is for anything anybody wants to measure.
+    "repro_format": "mp3",
     "repro_hang_s": 3.0,
     "repro_max_clip_minutes": 60,
     "repro_max_session_minutes": 240,

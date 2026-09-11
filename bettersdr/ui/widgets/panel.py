@@ -36,6 +36,32 @@ ever be, which is a number that cannot drift when a caption is reworded.
 The panel is then a splitter pane rather than a fixed one: the minimum is
 what keeps it honest, and the user is free to give it more.
 
+**And the wheel scrolls the column rather than editing it.** Forty rows do
+not fit on a laptop, so the way to the bottom of this panel is the wheel -
+and Qt gives a wheel turn to whatever is under the pointer, which on the way
+past is a combo box that has just changed the demodulation mode. Nothing
+announces that, and the control is off screen before the effect is heard. So
+a field takes the wheel only once it has been asked for: `guard_wheel` gives
+every field a filter, a spin box or a slider has to be clicked first, and a
+closed drop-down never takes it at all - a drop-down is scrolled by opening
+it, and the open list is a window of its own that the filter never sees.
+Every refused turn is handed to the column, because swallowing it stops the
+scroll dead wherever the pointer happens to be, which reads as a stuck panel.
+
+**And a spin box's arrows are stacked, and the whole of them is live.** The
+moment a stylesheet touches a `QSpinBox`, Qt lays the up and down buttons out
+itself - and the Windows 11 style puts them *side by side*, up to the left of
+down, with four dead pixels of frame above and below each. Aiming at the top
+right corner for "up" therefore hits either nothing or the down button, which
+is the one wrong answer a stepper can give. The buttons are positioned here
+instead: `subcontrol-origin: border` and top right over bottom right, so up
+is above down and every pixel from the top border to the bottom one belongs
+to one of them. The arrows are Qt's own `arrow-up-16.png` and
+`arrow-down-16.png` out of the style library's resources, because a styled
+button draws no arrow at all unless it is given an image, and a picture
+carried inside Qt is one this app does not have to ship, collect into a
+bundle or find a path to at runtime.
+
 **A row can say what it means.** Passing `topic=` makes the caption a link
 into the Learn tab - see `widgets/help.py` - and the panel gathers every one
 of them onto a single `helpRequested`, so the listening screen connects once
@@ -66,11 +92,14 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterable, Sequence
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtCore import Signal as QtSignal
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
+    QAbstractScrollArea,
+    QAbstractSlider,
     QAbstractSpinBox,
+    QApplication,
     QComboBox,
     QFormLayout,
     QHBoxLayout,
@@ -139,6 +168,44 @@ QComboBox, QDoubleSpinBox, QSpinBox, QLineEdit {
 }
 QComboBox:disabled, QDoubleSpinBox:disabled, QSpinBox:disabled {
     color: #5a6672; border-color: #1d232b;
+}
+QDoubleSpinBox::up-button, QSpinBox::up-button,
+QDoubleSpinBox::down-button, QSpinBox::down-button {
+    subcontrol-origin: border;
+    width: 18px;
+    background: #1e2632;
+    border-left: 1px solid #2b323b;
+}
+QDoubleSpinBox::up-button, QSpinBox::up-button {
+    subcontrol-position: top right;
+    border-top-right-radius: 3px;
+    border-bottom: 1px solid #2b323b;
+}
+QDoubleSpinBox::down-button, QSpinBox::down-button {
+    subcontrol-position: bottom right;
+    border-bottom-right-radius: 3px;
+}
+QDoubleSpinBox::up-button:hover, QSpinBox::up-button:hover,
+QDoubleSpinBox::down-button:hover, QSpinBox::down-button:hover {
+    background: #26303d;
+}
+QDoubleSpinBox::up-button:pressed, QSpinBox::up-button:pressed,
+QDoubleSpinBox::down-button:pressed, QSpinBox::down-button:pressed {
+    background: #5ad1ff;
+}
+QDoubleSpinBox::up-button:off, QSpinBox::up-button:off,
+QDoubleSpinBox::down-button:off, QSpinBox::down-button:off,
+QDoubleSpinBox::up-button:disabled, QSpinBox::up-button:disabled,
+QDoubleSpinBox::down-button:disabled, QSpinBox::down-button:disabled {
+    background: #141a22; border-left-color: #1d232b;
+}
+QDoubleSpinBox::up-arrow, QSpinBox::up-arrow {
+    image: url(:/qt-project.org/styles/commonstyle/images/arrow-up-16.png);
+    width: 9px; height: 9px;
+}
+QDoubleSpinBox::down-arrow, QSpinBox::down-arrow {
+    image: url(:/qt-project.org/styles/commonstyle/images/arrow-down-16.png);
+    width: 9px; height: 9px;
 }
 QPushButton#panelButton {
     background: #1b222c; color: #cbd5e0;
@@ -249,6 +316,80 @@ def _panel_of(row: QWidget) -> ControlPanel | None:
     return None
 
 
+def wheel_wanted(dropdown: bool, focused: bool) -> bool:
+    """Whether a wheel turn over a field should change what it says.
+
+    A column of forty controls is scrolled with the wheel, so the wheel
+    passes over every control in it on the way past - and Qt hands the turn
+    to whatever is under the pointer, which changes the demodulation mode of
+    a radio somebody was only scrolling past. A setting altered that way is
+    worse than a slow scroll: nothing announces it, and the control is off
+    screen by the time the effect is heard.
+
+    So a field has to have been asked for first. A spin box or a slider is
+    asked for by clicking it, which gives it the keyboard focus; a drop-down
+    is asked for by opening it, and the open list is a window of its own that
+    this never sees - so a closed combo box never takes the wheel at all, not
+    even the one it has focus from having been used a moment ago. Everything
+    a turn is refused goes to the column instead, which is what the user was
+    doing with it.
+    """
+    return focused and not dropdown
+
+
+class _WheelGuard(QObject):
+    """Refuses the wheel on a field and gives the turn to the column.
+
+    One object filtering for every field rather than a subclass per widget
+    type: the call sites build ordinary `QComboBox`es and `QSpinBox`es, and a
+    rule that only holds for the ones that remembered to say so is the kind
+    that stops holding the first time somebody adds a row.
+
+    The refused event is forwarded rather than dropped. Swallowing it stops
+    the scroll dead the moment the pointer crosses a control, which reads as
+    a stuck panel - and the pointer is over a control most of the way down
+    this column.
+    """
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
+        if event.type() != QEvent.Type.Wheel:
+            return False
+        focused = bool(watched.hasFocus())
+        if wheel_wanted(isinstance(watched, QComboBox), focused):
+            return False
+        _scroll_the_column(watched, event)
+        return True
+
+
+# One filter for the whole application. It is stateless, and a QObject per
+# field would be forty objects whose only job is to outlive nothing.
+_GUARD = _WheelGuard()
+
+
+def _scroll_the_column(widget: QWidget, event: QEvent) -> None:
+    """Hand a refused wheel turn to the scrolling area the field sits in."""
+    node = widget.parentWidget()
+    while node is not None:
+        if isinstance(node, QAbstractScrollArea):
+            QApplication.sendEvent(node.viewport(), event)
+            return
+        node = node.parentWidget()
+
+
+def guard_wheel(widget: QWidget) -> QWidget:
+    """Make a field ignore the wheel until it has been asked for.
+
+    The focus policy goes with it: a combo box and a spin box both take the
+    focus on a wheel turn by default, so scrolling past one would leave it
+    lit up as the control the keyboard is now pointed at.
+    """
+    if not isinstance(widget, QComboBox | QAbstractSpinBox | QAbstractSlider):
+        return widget
+    widget.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+    widget.installEventFilter(_GUARD)
+    return widget
+
+
 def fit_to_column(widget: QWidget) -> QWidget:
     """Stop one field from setting the width of the whole column.
 
@@ -260,7 +401,24 @@ def fit_to_column(widget: QWidget) -> QWidget:
     Every field is then told to expand, so they all end at the same place. A
     column of boxes each sized to its own contents has a ragged right edge
     that reads as carelessness even when nobody can say what is wrong with it.
+
+    Every field passes through here on its way into a row, which is why the
+    wheel guard is fitted here too: a rule about what the wheel does that a
+    call site has to remember is a rule that stops holding the first time
+    somebody adds a control.
+
+    And why a spin box stops reporting every keystroke. Qt's default is to
+    emit `valueChanged` on each character typed, so a bandwidth of 1250 kHz
+    entered by hand is four settings - 1, 12, 125, 1250 - and every one of
+    them is a demodulator rebuilt, or in the correction box a retune. What
+    the user meant is the number they finished typing, which is what
+    `keyboardTracking(False)` reports: on Enter, or on the focus leaving.
+    The arrows and the wheel are unaffected, because a step is finished the
+    moment it happens.
     """
+    guard_wheel(widget)
+    if isinstance(widget, QAbstractSpinBox):
+        widget.setKeyboardTracking(False)
     if isinstance(widget, QComboBox):
         widget.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
@@ -664,8 +822,10 @@ __all__ = [
     "Section",
     "SectionHeader",
     "fit_to_column",
+    "guard_wheel",
     "on_change",
     "row_states",
     "section_key",
     "set_row_visible",
+    "wheel_wanted",
 ]

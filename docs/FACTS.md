@@ -330,14 +330,133 @@ see the note at the end. Full reasoning in **Amendment 11** of docs/PLAN.md.
   at a 96 kHz IF, 12.9 / 13.6 ms at 240 kHz. 1.2–1.4% of a core either way,
   against RDS's 2.4%. It is dearer on noise than on traffic because the
   expensive part is the three timing loops, which run whatever is there.
-- **Not yet heard off air.** Twenty-eight tests cover all three rates, six
-  arrival phases, inverted deviation, a quarter of full deviation of tuning
-  error, 100 ppm of clock error, noise, four block sizes and the whole path
-  through the NFM demodulator at 2.4 MS/s — and none of that is a real
-  transmitter. ADS-B was in exactly this position on 2026-08-27 and its
-  surface-versus-airborne CPR fault was invisible to every synthetic test.
-  The check is one line: tune to a busy channel in 929–932 MHz and watch
-  the panel.
+- **Heard off air on 2026-09-10, on 152.007394 MHz — and not on 929–932
+  MHz, which was the wrong place to look.** Twenty-eight tests cover all
+  three rates, six arrival phases, inverted deviation, a quarter of full
+  deviation of tuning error, 100 ppm of clock error, noise, four block
+  sizes and the whole path through the NFM demodulator at 2.4 MS/s, and
+  the first real transmitter read cleanly. But the band this document
+  originally pointed at is not POCSAG: every busy channel between 929 and
+  932 MHz on this machine is FLEX, and the slicer found 0 sync words in
+  four seconds of solid traffic there because there were none to find.
+  That is what `decode/flex.py` is for — see the next section.
+
+## FLEX facts
+
+Measured on this machine on 2026-09-10 and 2026-09-11, off air on 929.6125
+MHz and 931.8625 MHz and against `tests/synth_flex.py`. The reasoning is in
+the module docstring of `decode/flex.py` and in **Amendment 23** of
+docs/PLAN.md. Same rule: don't re-derive them.
+
+- **The 929–932 MHz band is FLEX.** 929.6125, 929.6625 and 931.8625 MHz all
+  carry it; none carries POCSAG. FLEX is a different protocol at different
+  symbol rates, and a POCSAG decoder pointed at it reads nothing at all.
+- **FLEX is synchronous, and that shapes everything.** A frame is 1.875 s,
+  128 of them to a four-minute cycle, and once one sync word is found the
+  position of every bit in the next 1.76 s is arithmetic. So the receiver
+  buffers a whole frame — 1.4 MB at a 96 kHz IF — and slices it in eleven
+  vectorised passes rather than running a symbol clock across it.
+- **The mode is read from the sync word, not detected.** Four modes — 1600,
+  3200/2, 3200/4 and 6400/4, bits per second over levels — and the value of
+  the A word says which. The *symbol* rate never exceeds 3200; 6400 is two
+  bits a symbol.
+- **The anchor has to be refined, and a whole-symbol error is invisible to
+  the block search.** The hunt runs at 1600 bps because Sync1 does, so it
+  is only good to a fraction of one of *its* bits — up to two whole symbols
+  at 3200 — and every whole-symbol offset opens the eye exactly as wide as
+  the right one. `_refine` correlates the eighty known bits of Sync1 against
+  the signal and takes the peak. On 929.6125 MHz that moved the anchor a
+  consistent 0.58 of a symbol, which is why the first draft read one phase
+  in four.
+- **The inner/outer level of a four-level frame is measured on the sync
+  word, never on the data.** Idle filler is nearly all outer levels, so a
+  threshold taken from the block being sliced rides up until nothing is
+  inner: 37% of codewords read where 76% were there. Sync1 is two-level at
+  full deviation whatever the frame carries. The line sits at 0.56 of that
+  deviation — theory says two thirds, and the curve is flat from 0.55 to
+  0.58 — because a data symbol does not reach as far as a run of dotting.
+- **Fields are numbered from the first bit transmitted, the opposite end
+  from POCSAG.** `_fields` reverses the 21 information bits once and every
+  documented offset becomes a plain shift. Getting this backwards does not
+  fail loudly; it produces plausible-looking capcodes.
+- **De-interleaving is a reshape.** Eight codewords a block, sent a column
+  at a time, with the phases interleaved into the same columns: `(32, 8,
+  phases)`. That interleaving is why one bit of BCH correction is enough —
+  a 10 ms fade puts two errors in each of eight words instead of sixteen in
+  one.
+- **A message is found by being pointed at, twice.** Block information word
+  → address field → vector word → message codewords. Nothing is scanned
+  for, so a lost block information word costs the whole phase and there is
+  no repair: a guessed vector points at somebody else's message.
+- **A four-level frame whose other phase is all-ones filler has no inner
+  symbols at all.** Its deviation histogram is a clean two-level one and
+  every measurement says two-level. The frame before it had all four. Two
+  hours went into that. Do not conclude a mode from one frame.
+- **What has met real air: 6400/4 only.** On 929.6125 MHz the sync word
+  matches at zero bit errors, the frame numbers step 51, 52, 53, 55 exactly
+  1.875 s apart, the frame information checksum passes on all four, 76% of
+  the codewords that were not filler pass their checkwords, and the messages
+  are real — a plant alarm read whole and a 480-character mail reassembled
+  from four frames with one three-character hole in it. That verifies the
+  four-level mapping, the interleaving, the message-field tiling and the
+  fragment table, because a wrong answer in any of them does not produce
+  English. 3200/4 has been *seen* on 931.8625 MHz — sync at zero errors,
+  cycle 14 frame 126 — and 1600 and 3200/2 are synthetic only.
+- **Both pager decoders run at once on the one tap, and the cost of that
+  was measured before it was allowed.** Against the NFM demodulator's 96 kHz
+  output in 27 ms blocks: FLEX idles at **1.0%** of a core on noise and runs
+  at **3.3–3.9%** while decoding a continuous frame stream in any mode;
+  POCSAG idles at 1.0% either way. Forty seconds of solid FLEX in every mode
+  gave POCSAG **0 batches**; POCSAG at 512, 1200 and 2400 bps gave FLEX **0
+  frames**. So `decode/pager.py` fans one block out to both and reports
+  whichever found its sync word — the same bargain POCSAG makes with its
+  three baud rates, for the same reason: the band plan cannot say which
+  protocol a channel runs, and a decoder chosen from it would be wrong on
+  the day a network moved.
+- **FLEX cannot be read through `rtlsdr_read_sync`, and the capture
+  percentage cannot see why.** Measured on 929.6125 MHz through the engine's
+  own path on 2026-09-11: one block at a time read **2-4%** of the codewords
+  in a frame; the gapless stream read **81-100%** and 18 messages in twelve
+  seconds, on the same channel at the same gain. A frame is 1.76 s sliced
+  whole from one anchor, so the gap between two reads shifts every symbol
+  after it. Same fault as HD Radio's, same cure - `Reader.set_gapless` -
+  and the sync *hunter* survives the gaps (it found two frames in ten
+  seconds of block reads), which is what lets the stream be earned rather
+  than assumed.
+- **The stream is earned by a frame, not by the channel, because a stream
+  restart is longer than the jitter buffer.** Two retunes on the stream
+  measured **4 audio underruns**; the same two on block reads measured
+  none. Every walkie-talkie, marine and weather channel attaches the pager
+  decoder, and none of them should pay an audible blip per retune for a
+  protocol that is not there. So `Engine._pager_stream_wanted` asks for the
+  stream only once `PagerReceiver.flex_heard` is true, and the retune that
+  resets the receiver takes it away again. Steady state on the stream: 36.7
+  blocks a second, which is 2.4 MS/s exactly, zero underruns, zero ring
+  overruns.
+- **The gapless transfer has to be sized from the rate, like a block read.**
+  HD Radio's 128 KB was measured at 1,488,375 S/s, where it is 44 ms; at a
+  240 kS/s window the same transfer is 273 ms, longer than the audio jitter
+  buffer. `set_gapless` therefore takes a transfer size, HD passes the pair
+  it was measured with, and the pager stream leaves it to `read_bytes_for`.
+- **This network keys for bursts and is silent between them, so frames per
+  second is not a measure of the decoder.** Sixty seconds of the channel,
+  read by a matched filter for the 80 known sync bits rather than by the
+  receiver: **10 sync words on air where a continuous transmitter would
+  have sent 32**, in bursts of two or three frames - 6.3, 8.2, 9.8 s; 17.3;
+  22.9, 24.8, 26.7; 34.2, 36.1, 37.9 - then twenty-two seconds of nothing.
+  Keyed, the discriminator reads 1.8 rms with no sample beyond twice the
+  sync level; unkeyed, 3.3 rms with 15% of samples out there, which is an
+  empty channel. The hunter found 9 of the 10; the one it missed correlated
+  at 0.89 of full scale against 1.14 for the rest. Last session's frame
+  numbers stepping 51, 52, 53, 55 was the network skipping 54, not the
+  receiver dropping it. Judge the decoder by codewords intact inside the
+  frames it reads, and by whether a burst's frames all arrive.
+- **Not yet done on air: the window itself.** The engine's own path has
+  read real frames live - the `DisplayFrame` the screen reads carried
+  `FLEX 6400 bps   21 messages   100% of codewords intact` - and the pager
+  log has shown a FLEX page only offscreen. One check: open the app, tune
+  to 929.6125 MHz at Standard, and within a burst or two the panel should
+  appear and say FLEX.
 
 ## Monitor and voice-detection facts
 
@@ -748,7 +867,7 @@ Full reasoning in **Amendment 19** of docs/PLAN.md.
   but eight-second fragments, all below the minimum song length, so the
   feature runs and never saves anything. A song is identified by its *tag* -
   the segment stays open while the same tag keeps returning, and closes when a
-  different one arrives or the title has been gone for `TAG_GAP_S` (20 s).
+  different one arrives or the title has been gone for `TAG_GAP_S`.
 - **Telling a slogan from a title cannot be done one string at a time, and two
   plausible rules are wrong.** "Seen three times before" refuses the third
   play of a real song, which is the copy the five-copies rule promised.
@@ -795,6 +914,81 @@ Full reasoning in **Amendment 19** of docs/PLAN.md.
   slogan has outlived a song there is no evidence separating them.
   `test_the_station_is_only_learnt_after_a_song_has_gone_by` asserts it.
 
+Measured off 96.5 MHz on 2026-09-10, prompted by "Repro-Radio still doesn't
+seem to be detecting songs very well. The RDS data seems to work pretty
+well." It did: RDS was not the fault this time and the numbers below are why.
+Twenty minutes of the station logged a second at a time - what the audio
+sounded like beside what the station said it was playing - plus two runs of
+the live feature.
+
+- **A station hides its own title for a minute in the middle of every record,
+  and `TAG_GAP_S` has to be set from that.** Every one of the five songs
+  logged went title, slogan, *a sponsor's advertisement across the text
+  field*, slogan, title again - `Accident? Boohoff Law. Better Off With
+  Boohoff!` is not only a break, it runs over the top of a record that is
+  still playing. The title was absent for **54, 54, 55, 60 and 54 seconds**
+  each time. At 20 s this cut every song in two and saved both halves, so one
+  play of `Rihanna - Diamonds` was written as copy 1 and copy 2 of the five
+  that song is ever allowed. 90 s is half again the worst measured.
+- **That is what the rolling buffer is sized by, and it costs 25 MB.** The
+  boundary that ends a song goes where the title was last seen, so the writer
+  must not have run past it - `WRITE_LAG_S` is `MAX_BACKUP_S` is `TAG_GAP_S`,
+  and the buffer is that plus the lazy-open wait. 110 s of stereo float is
+  42 MB against the old 45 s and 17 MB, and it is only allocated while song
+  capture is on.
+- **"The music has stopped" cannot end a song, and it was the other half of
+  the same bug.** The old rule closed after 20 s *if* no music had been heard
+  for 8 s. Over the same twenty minutes there were two stretches of **17
+  seconds with no music reading at all** in the middle of records that never
+  stopped playing, because `scan/voice.py` calls a lot of this station's
+  output `data`. Music readings are now used to *place* a boundary and never
+  to decide there should be one.
+- **What ends a song early is somebody talking, and it needs a run rather
+  than a share.** Speech share over a whole segment no longer separates the
+  two: measured over whole song spans, `Ginuwine - Pony` read as speech
+  **0.13** and a real break read **0.18**. But the gaps where a record was
+  still playing measured 0.00, 0.00, 0.00, 0.02 and 0.13, so requiring **half
+  the readings in the gap** to be speech puts a factor of three between them
+  where the shares alone put 1.4.
+- **`MAX_SPEECH_SHARE` at 0.10 was refusing real songs.** The 2026-08-31
+  sample said songs read as speech 0.00-0.05 and breaks 0.18-0.25, with no
+  overlap. Fresh air disagrees: `Green Day - Brain Stew` was thrown away on
+  air at 0.11, and `Ginuwine - Pony` measured 0.13 over its whole span. 0.15
+  is where it sits now, between 0.13 and 0.18, and **that is a floor and not
+  a separator** - the text is what actually keeps advertisements out.
+- **Whole-span shares, measured 2026-09-10:**
+
+      Marcy Playground - Sex And Candy   music 0.78   voice 0.01
+      Ginuwine - Pony                    music 0.31   voice 0.13
+      West End Girls - Pet Shop Boys     music 0.42   voice 0.00
+      Bullet With Butterfly Wings        music 0.71   voice 0.00
+      Give Me One Reason                 music 0.53   voice 0.01
+      a break, nothing named             music 0.34   voice 0.18
+
+  `MIN_MUSIC_SHARE` at 0.25 clears all five with room; the break clears it
+  too, which is the point of calling it a floor.
+- **A song ends where its title stopped, not where the session did.** Closing
+  a segment with no explicit boundary used to end it at *now*. With a
+  ninety-second gap that can be ninety seconds of advertisement appended to
+  the file - and it was enough to push a song over the speech threshold and
+  have it deleted. `_ended_now` ends it at the last moment the title was up.
+- **The result, on air.** Before: nine minutes, two songs saved - and one of
+  those two was the *same play* written as copy 1 and copy 2 - with a real
+  song refused for sounding 11% like talking. After: **fifteen minutes, five
+  songs announced, four saved, one file each**, every one closed at the
+  moment the next was announced. The two not kept were the record already
+  playing when the probe started and the one still playing when it stopped,
+  both correctly short of `MIN_SONG_S`.
+- **The station writes about one record in four backwards**, and nothing in
+  the string says which. `Slogan - Title - Artist` is the template - `Let Her
+  Go - Passenger`, `Ready Or Not - Fugees`, `Eye Of The Tiger - Survivor`,
+  `Wrong Way - Sublime` - but `Justin Timberlake / T.I. - My Love`, `Marcy
+  Playground - Sex And Candy` and `Ginuwine - Pony` came the other way round
+  out of the same playout on the same afternoon. 9 of 12 one way, 3 the
+  other. `TextTracker`'s artist learner corrects it once an artist turns up
+  with a second song and cannot before. This is a naming fault, not a
+  segmentation one, and it is stated rather than guessed at.
+
 Measured off air on 96.5 MHz on 2026-08-31, prompted by "the radio repo
 feature doesn't seem to be separating songs". It does now: three songs in
 seven minutes, one file each, no advertisement kept, against zero songs in
@@ -831,6 +1025,18 @@ them.
   everything outside the printable range into a space, carriage return
   included, so searching the decoded string never matched. It had been dead
   code in `snapshot` since RDS shipped, with `.rstrip()` covering for it.
+- **Reaching the last character has to be reaching *past* it, and that is
+  what a lost block costs.** Measured off 96.5 MHz on 2026-09-10, where
+  **15.2% of blocks arrive corrupt** (4422 ok, 792 bad over two minutes) and
+  8% of RadioText groups lose one: `96.5 Jack FM - Brain Stew - Green Day` is
+  37 characters, so it ends in segment 9, and the pass that lost segment 9
+  left an unbroken run of exactly nine segments covering exactly the 36
+  characters that had arrived. Every rule above said the message was whole,
+  it was called steady for 2.2 s, and the song was filed under an artist
+  called `Green Da`. A station sending no carriage return pads to the end of
+  the field, so the segment a message ends in carries a space with it unless
+  the message fills all 64 - which `run == 16` has already answered. So the
+  run must cover *more* than the last character, not merely reach it.
 - **Every occurrence of the separator splits, not just the first.** Splitting
   once gives an artist called `96.5 Jack FM` playing `The Real Slim Shady -
   Eminem` - a well-formed answer that is wrong about every song the station
@@ -1228,6 +1434,22 @@ docs/PLAN.md.
 - **The multiplex only exists between the discriminator and the de-emphasis.**
   `_FmBase.mpx_sink` is the tap. Anywhere later, the audio filter has already
   removed everything above 15 kHz, subcarriers included.
+- **RadioText is a 64-character buffer, so a new message has to blank it and
+  not only reset the tally.** Found on 2026-09-10 from a report that
+  Repro-Radio stopped naming songs after the first one. A station alternating
+  a slogan with its titles writes the shorter message over the longer one and
+  leaves the old tail behind: `Playing What We Want on 96.5 Jack FM` followed
+  by `Beck - Loser` read as `Beck - Loser We Want on 96.5 Jack FM`.
+  `_settled` measures the run of segments that has arrived against the last
+  character anybody wrote, so that tail makes every shorter message look
+  permanently half-built - never steady, never handed to the song segmenter.
+  Where the slogan is the longer of the two, which is usual, **no song is ever
+  recognised at all**. `RdsDecoder._replacing` blanks everything outside the
+  segment that carried the news, which fixes the displayed text as well.
+  Nothing caught it because the decoder's own tests fed whole 16-segment
+  messages, which pad the tail away, and `audio/repro.py`'s tests were handed
+  RadioText as a string - the join between the two was the only place the
+  fault could live. `tests/test_repro.py`'s `Transmitter` now covers it.
 
 ## FM stereo facts
 
