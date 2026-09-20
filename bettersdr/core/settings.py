@@ -135,14 +135,16 @@ DEFAULTS: dict[str, Any] = {
     # heard talking on. Off by default: a list that starts empty because a
     # filter is on is the one failure this screen cannot afford.
     "monitor_voice_only": False,
-    # Repro-Radio. There is deliberately no key for whether it was *running*:
-    # it writes files unattended, and an app that starts recording on its own
-    # because of something somebody did last week is the kind of surprise
-    # this one has spent a phase avoiding - the same reasoning as the bias
-    # tee. What is remembered is how it should behave once switched on, which
-    # is a set of preferences somebody tuned to their own band and would
-    # otherwise have to find again every time.
-    "repro_songs": False,
+    # Unattended recording. There is deliberately no key for whether it was
+    # *running*: it writes files unattended, and an app that starts recording
+    # on its own because of something somebody did last week is the kind of
+    # surprise this one has spent a phase avoiding - the same reasoning as
+    # the bias tee. What is remembered is how it should behave once switched
+    # on, which is a set of preferences somebody tuned to their own band and
+    # would otherwise have to find again every time. Settings files in the
+    # wild also carry a `repro_songs` key from when songs were cut out live;
+    # the loader ignores what it does not know, which is the behaviour to
+    # rely on rather than to add a migration for.
     # `mp3` or `wav`. MP3 by default because the feature is an unattended one
     # and five times the disk for a night of radio is not the right default,
     # however much better the WAV is for anything anybody wants to measure.

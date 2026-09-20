@@ -1,14 +1,16 @@
-"""Repro-Radio: the gate, the caps, and songs cut out of a broadcast.
+"""Unattended recording: the gate, the caps, and the notes beside every file.
 
 All of it runs against a clock the test moves by hand and synthetic audio from
-`tests/synth_audio.py`, so a four-hour session cap and a three-minute song are
-both a few milliseconds - the same bargain `tests/test_monitor.py` made, and
-for the same reason: every rule here is a statement about elapsed time.
+`tests/synth_audio.py`, so a four-hour session cap is a few milliseconds - the
+same bargain `tests/test_monitor.py` made, and for the same reason: every
+rule here is a statement about elapsed time.
 
-What none of this is, is a radio station. The boundaries between songs, the
-lag in a station's RadioText and whether an advertisement break really does
-sound like speech are all questions about real air, and are listed as such in
-docs/PLAN.md.
+The songs are not here any more. They are cut out of a finished recording by
+`audio/extract.py`, from the notes this recorder writes, and
+`tests/test_extract.py` is where every script that used to be played at the
+live segmenter is played now. What is left to check of the recorder is that
+the notes say what happened, at the right frame, and survive everything that
+can happen to a session.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ import pytest
 
 from bettersdr.audio import encode
 from bettersdr.audio import repro as rr
-from bettersdr.audio.library import MAX_COPIES
+from bettersdr.audio import sessionlog as sl
 from bettersdr.decode.rds import RdsDecoder
 from tests import synth_audio as sa
 
@@ -38,6 +40,7 @@ pytestmark = pytest.mark.skipif(
 MUSIC = sa.music(12.0, seed=1).astype(np.float32)
 SPEECH = sa.speech(12.0, seed=2).astype(np.float32)
 QUIET = np.zeros(int(12.0 * RATE), dtype=np.float32)
+SLOGAN = "The Mix 94.9"
 
 
 class Clock:
@@ -69,8 +72,11 @@ class Station:
         station: str = "KUOW",
         stereo: bool = False,
         block_s: float = BLOCK_S,
+        song: tuple[str, str, str] = ("", "", ""),
+        named_by: str = "",
     ) -> None:
         frames = int(block_s * RATE)
+        artist, title, album = song
         for _ in range(int(round(seconds / block_s))):
             index = np.arange(self.at, self.at + frames) % source.size
             block = source[index]
@@ -84,6 +90,10 @@ class Station:
                 station=station,
                 radio_text=text,
                 genre="Rock",
+                artist=artist,
+                title=title,
+                album=album,
+                source=named_by,
             )
             self.clock.now += block_s
 
@@ -108,15 +118,9 @@ def clips(folder):
     return sorted(p.name for p in folder.glob("RR-*.mp3"))
 
 
-def songs(folder):
-    return sorted(p.name for p in (folder / "Songs").glob("*.mp3"))
-
-
 def seconds_of(path):
-    """How long an MP3 is, from its size. CBR is what makes this possible."""
-    rate = encode.STEREO_BITRATE_KBPS if "Songs" in str(path) else None
-    kbps = rate or encode.MONO_BITRATE_KBPS
-    return path.stat().st_size / (kbps * 1000 / 8)
+    """How long a mono MP3 is, from its size. CBR is what makes this possible."""
+    return path.stat().st_size / (encode.MONO_BITRATE_KBPS * 1000 / 8)
 
 
 # -- naming ------------------------------------------------------------------
@@ -146,47 +150,31 @@ def test_a_recording_in_progress_says_so_in_its_name():
     assert rr.clip_name(162.55e6, start).endswith("-recording.mp3")
 
 
-# -- the rolling buffer ------------------------------------------------------
+# -- the audio held for the verdict ------------------------------------------
 
 
-def test_the_buffer_hands_back_the_stretch_asked_for():
-    """The arithmetic the whole backwards step rests on."""
-    buffer = rr._Preroll(seconds=10.0, rate=1000)
-    for value in range(10):
-        # A block is timestamped where it *ends*, so block 1 covers 1.0 to 2.0.
-        buffer.push(np.full(1000, float(value), dtype=np.float32), now=value + 1.0)
-    span = buffer.span(start=1.0, end=2.0)
-    assert span.shape == (1000, 2)
-    assert np.allclose(span, 1.0)
-    assert np.allclose(buffer.tail(1.0), 9.0)
-
-
-def test_the_buffer_answers_against_its_own_newest_sample():
-    """A sweep stops the audio without stopping the clock. Asking for the
-    last two seconds afterwards must give the last two seconds of audio, not
-    a window shifted into a silence that was never recorded."""
-    buffer = rr._Preroll(seconds=10.0, rate=1000)
-    for value in range(5):
-        buffer.push(np.full(1000, float(value), dtype=np.float32), now=value + 1.0)
-    # The caller's clock has moved on four seconds; the buffer has not, and
-    # the end it is asked for is past everything it holds.
-    span = buffer.span(start=3.0, end=9.0)
-    assert span.shape == (2000, 2)
-    # The newest audio, not a window shifted into the silence.
-    assert np.allclose(span[-1000:], 4.0)
-
-
-def test_the_buffer_is_always_two_channels():
-    buffer = rr._Preroll(seconds=2.0, rate=1000)
+def test_the_recent_audio_is_always_two_channels():
+    buffer = rr._Recent(seconds=2.0, rate=1000)
     buffer.push(np.ones(1000, dtype=np.float32))
     buffer.push(np.ones((1000, 2), dtype=np.float32))
     assert buffer.tail(2.0).shape == (2000, 2)
 
 
 def test_asking_for_more_than_is_held_gives_what_there_is():
-    buffer = rr._Preroll(seconds=2.0, rate=1000)
+    buffer = rr._Recent(seconds=2.0, rate=1000)
     buffer.push(np.ones(1000, dtype=np.float32))
     assert buffer.tail(30.0).shape == (1000, 2)
+
+
+def test_the_recent_audio_holds_no_more_than_it_needs():
+    """It used to be the rolling buffer a song could start in the past from,
+    42 MB of it. Now it is the verdict window and a little slack, and it must
+    not quietly grow back."""
+    buffer = rr._Recent(rate=RATE)
+    for _ in range(20):
+        buffer.push(np.zeros((RATE, 2), dtype=np.float32))
+    assert buffer.seconds <= rr.RECENT_S + 1.0
+
 
 
 # -- clips -------------------------------------------------------------------
@@ -264,9 +252,11 @@ def test_a_recording_nothing_was_ever_written_to_closes_cleanly(station):
     and pressing the button and changing your mind is not a corner case."""
     play, radio, folder = station()
     play.play(1.0, SPEECH, squelch=True)
-    radio._close_clip()
+    radio._close_clip("stopped")
     # Open one and close it without a single block going through.
-    radio._open_clip(94.9e6, np.zeros(0, dtype=np.float32))
+    radio._open_clip(
+        94.9e6, np.zeros(0, dtype=np.float32), rr._Heard(True, "", None, "", ""), "", 0.0
+    )
     radio.stop()
     assert radio.status.message is None or "reached" not in radio.status.message
 
@@ -352,53 +342,7 @@ def test_a_stereo_station_is_recorded_in_stereo(station):
     assert written.stat().st_size > 80_000
 
 
-# -- songs -------------------------------------------------------------------
-
-
-def test_a_song_is_saved_named_and_tagged(station):
-    play, radio, folder = station(songs=True)
-    play.play(20.0, SPEECH, text="The Mix 94.9")
-    play.play(90.0, MUSIC, text="Fleetwood Mac - Dreams")
-    play.play(40.0, SPEECH, text="The Mix 94.9")
-    radio.stop()
-
-    assert songs(folder) == ["Fleetwood Mac - Dreams.mp3"]
-    tags = encode.read_tags(folder / "Songs" / "Fleetwood Mac - Dreams.mp3")
-    assert tags.artist == "Fleetwood Mac"
-    assert tags.title == "Dreams"
-    assert "94.9" in tags.album
-    assert tags.genre == "Rock"
-    assert "94.900 MHz" in tags.comment
-
-
-def test_the_song_starts_before_the_station_says_so(station):
-    """RadioText is late, so the boundary steps back to where the sound
-    changed. Without it the intro of every song is missing."""
-    play, radio, folder = station(songs=True)
-    play.play(30.0, SPEECH, text="The Mix 94.9")
-    # The music starts here, but the station does not say so for ten seconds.
-    play.play(10.0, MUSIC, text="The Mix 94.9")
-    play.play(80.0, MUSIC, text="Fleetwood Mac - Dreams")
-    play.play(40.0, SPEECH, text="The Mix 94.9")
-    radio.stop()
-
-    saved = folder / "Songs" / "Fleetwood Mac - Dreams.mp3"
-    assert saved.exists()
-    # 90 seconds of music, not the 80 the station admitted to.
-    assert seconds_of(saved) > 85.0
-
-
-def test_an_advertisement_is_not_saved_even_when_it_parses(station):
-    """Two independent checks, and the advertisement fails both. This one is
-    given a title so that only the audio can reject it."""
-    play, radio, folder = station(songs=True)
-    play.play(20.0, MUSIC, text="The Mix 94.9")
-    play.play(90.0, SPEECH, text="Bobs Motors - Best Deals In Town")
-    play.play(40.0, MUSIC, text="The Mix 94.9")
-    radio.stop()
-
-    assert songs(folder) == []
-    assert "did not sound like music" in radio.status.message
+# -- the encoder ------------------------------------------------------------
 
 
 def test_the_encoder_is_handed_nothing_above_the_broadcast_limit():
@@ -427,204 +371,11 @@ def test_the_encoder_is_handed_nothing_above_the_broadcast_limit():
     assert level(out, 19_000, 24_000) < level(noise, 19_000, 24_000) - 40
 
 
-def test_the_thresholds_sit_between_what_was_measured_off_air():
-    """The readings the two thresholds were set from, written down.
-
-    Five real songs and two real breaks off 96.5 MHz. The point of keeping
-    them here is that the music shares *overlap* - a rap record read as music
-    less often than a news bulletin did - so anybody raising
-    `MIN_MUSIC_SHARE` to catch a break will find they have thrown away songs,
-    and will find out from this rather than from an empty folder a week
-    later. The speech shares do not overlap at all.
-    """
-    songs = ((0.30, 0.05), (0.53, 0.00), (0.67, 0.03), (0.53, 0.00), (0.46, 0.04))
-    breaks = ((0.14, 0.18), (0.37, 0.25))
-    for music, speech in songs:
-        assert music >= rr.MIN_MUSIC_SHARE
-        assert speech <= rr.MAX_SPEECH_SHARE
-    for music, speech in breaks:
-        assert music < rr.MIN_MUSIC_SHARE or speech > rr.MAX_SPEECH_SHARE
-
-
-def test_a_jingle_is_too_short_to_be_a_song(station):
-    """...and what ends it is the music stopping, not the title going away.
-
-    A jingle is followed by somebody talking, which is why the segment closes
-    where it does. Uninterrupted music after it would be a station that had
-    simply stopped naming what it was playing, and running on is the right
-    answer to that - see `test_a_title_that_goes_away_mid_record`.
-    """
-    play, radio, folder = station(songs=True)
-    play.play(20.0, MUSIC, text="The Mix 94.9")
-    play.play(30.0, MUSIC, text="Somebody - A Jingle")
-    play.play(40.0, SPEECH, text="The Mix 94.9")
-    radio.stop()
-    assert songs(folder) == []
-
-
-def test_a_title_that_goes_away_mid_record_does_not_split_the_song(station):
-    """The shape of every record 96.5 MHz played in twenty minutes of air.
-
-    Logged on 2026-09-10: the title, then the slogan, then a sponsor's
-    advertisement across the text field, then the slogan, then the title
-    again - with the title absent for 54, 54, 55, 60 and 54 seconds while the
-    record went on playing underneath all of it. Closing on that gap made two
-    files out of one play, so one play of `Rihanna - Diamonds` arrived as
-    copy 1 and copy 2 of the five that song is ever allowed.
-
-    A second copy would be saved as `... (2).mp3`, so one name is the
-    assertion.
-    """
-    play, radio, folder = station(songs=True)
-    play.play(60.0, MUSIC, text="Wheatus - Teenage Dirtbag")
-    play.play(10.0, MUSIC, text="Playing What We Want")
-    play.play(30.0, MUSIC, text="Accident? Boohoff Law. Better Off With Boohoff!")
-    play.play(20.0, MUSIC, text="Playing What We Want")
-    play.play(60.0, MUSIC, text="Wheatus - Teenage Dirtbag")
-    play.play(40.0, SPEECH, text="Playing What We Want")
-    radio.stop()
-    assert songs(folder) == ["Wheatus - Teenage Dirtbag.mp3"]
-
-
-def test_somebody_talking_ends_the_song_without_waiting_for_the_backstop(station):
-    """The title going away is not evidence. Somebody talking over it is.
-
-    Ninety seconds is how long 96.5 MHz hides its own title while a record
-    plays, so that is how long the backstop has to wait - and an advertisement
-    break must not have to be waited out for a minute and a half. It announces
-    itself: half the readings in the gap being speech puts a factor of three
-    between it and the gaps measured over a record that never stopped, which
-    read as talking 0.13 of the time at worst.
-    """
-    talking, closed, _ = station(songs=True)
-    talking.play(120.0, MUSIC, text="Wheatus - Teenage Dirtbag")
-    talking.play(30.0, SPEECH, text="Playing What We Want")
-    assert closed.status.song_title == ""
-
-    playing, still_open, _ = station(songs=True)
-    playing.play(120.0, MUSIC, text="Wheatus - Teenage Dirtbag")
-    playing.play(30.0, MUSIC, text="Playing What We Want")
-    assert still_open.status.song_title == "Wheatus - Teenage Dirtbag"
-
-
-def test_a_station_that_stops_naming_anything_still_closes_the_song(station):
-    """The backstop. Without it a segue-heavy hour is one file named after
-    whatever was on when the titles dried up."""
-    play, radio, folder = station(songs=True)
-    play.play(60.0, MUSIC, text="Wheatus - Teenage Dirtbag")
-    play.play(90.0, MUSIC, text="Playing What We Want")
-    assert radio.status.song_title == ""
-    radio.stop()
-    assert songs(folder) == ["Wheatus - Teenage Dirtbag.mp3"]
-
-
-def test_a_station_that_alternates_its_slogan_still_yields_a_song(station):
-    """The failure nobody would report: a great many stations flip between
-    their slogan and the title every few seconds, and treating each flip as a
-    boundary produces nothing but eight-second fragments."""
-    play, radio, folder = station(songs=True)
-    play.play(20.0, SPEECH, text="The Mix 94.9")
-    for _ in range(10):
-        play.play(5.0, MUSIC, text="Fleetwood Mac - Dreams")
-        play.play(5.0, MUSIC, text="The Mix 94.9")
-    play.play(40.0, SPEECH, text="The Mix 94.9")
-    radio.stop()
-
-    assert songs(folder) == ["Fleetwood Mac - Dreams.mp3"]
-    assert seconds_of(folder / "Songs" / "Fleetwood Mac - Dreams.mp3") > 80.0
-
-
-def test_five_copies_and_then_no_more(station):
-    play, radio, folder = station(songs=True)
-    for number in range(MAX_COPIES + 2):
-        # Far enough apart that the tracker never mistakes it for a slogan.
-        play.play(60.0, MUSIC, text=f"Somebody {number} - Song {number}")
-        play.play(60.0, MUSIC, text="Rush - Tom Sawyer")
-    radio.stop()
-
-    kept = [name for name in songs(folder) if "Tom Sawyer" in name]
-    assert len(kept) == MAX_COPIES
-    assert "Rush - Tom Sawyer (5).mp3" in kept
-    assert radio.status.songs_skipped >= 2
-    assert "Already have 5" in radio.status.message
-
-
-def test_a_fragmenting_station_writes_nothing_at_all(station):
-    """The lazy open. A segment that never lasts long enough to be a song
-    must not create and delete a file every few seconds."""
-    play, radio, folder = station(songs=True)
-    for number in range(20):
-        play.play(5.0, MUSIC, text=f"Artist {number} - Song {number}")
-    radio.stop()
-    assert songs(folder) == []
-    assert not list((folder / "Songs").glob(".*")) or all(
-        path.name.endswith(".json")
-        for path in (folder / "Songs").glob(".*")
-    )
-
-
-def test_radiotext_that_has_stopped_moving_records_one_song_only(
-    station, monkeypatch
-):
-    """A stuck title is closed and kept at the cap, and must not then start
-    itself over. The claim stays, marked refused, until the title changes."""
-    monkeypatch.setattr(rr, "MAX_SONG_S", 60.0)
-    play, radio, folder = station(songs=True)
-    play.play(20.0, SPEECH, text="The Mix 94.9")
-    play.play(240.0, MUSIC, text="Fleetwood Mac - Dreams")
-    radio.stop()
-    kept = [name for name in songs(folder) if "Dreams" in name]
-    assert kept == ["Fleetwood Mac - Dreams.mp3"]
-
-
-def test_a_station_with_no_song_information_is_just_recorded(station):
-    """The answer for AM, and for FM without RadioText: no songs, and the
-    frequency still recorded exactly as any other."""
-    play, radio, folder = station(songs=True)
-    play.play(120.0, MUSIC, text="")
-    radio.stop()
-    assert songs(folder) == []
-    assert len(clips(folder)) == 1
-    assert radio.status.songs_saved == 0
-
-
-def test_songs_are_off_unless_asked_for(station):
-    play, radio, folder = station(songs=False)
-    play.play(120.0, MUSIC, text="Fleetwood Mac - Dreams")
-    radio.stop()
-    assert not (folder / "Songs").exists() or songs(folder) == []
-    assert len(clips(folder)) == 1
-
-
-def test_a_retune_mid_song_keeps_what_it_had(station):
-    """What was recorded before the retune really was that song."""
-    play, radio, folder = station(songs=True)
-    play.play(20.0, SPEECH, text="The Mix 94.9")
-    play.play(90.0, MUSIC, text="Fleetwood Mac - Dreams")
-    play.play(5.0, MUSIC, text="Fleetwood Mac - Dreams", center_hz=98.1e6)
-    radio.stop()
-    assert songs(folder) == ["Fleetwood Mac - Dreams.mp3"]
-
-
-def test_the_status_reports_the_song_being_recorded(station):
-    play, radio, folder = station(songs=True)
-    play.play(20.0, SPEECH, text="The Mix 94.9")
-    play.play(60.0, MUSIC, text="Fleetwood Mac - Dreams")
-    status = radio.status
-    assert status.song_title == "Fleetwood Mac - Dreams"
-    assert status.song_seconds > 55.0
-    assert status.songs_enabled
-
-
 # -- what it is written as ---------------------------------------------------
 
 
 def clips_of(folder, extension):
     return sorted(p.name for p in folder.glob(f"RR-*.{extension}"))
-
-
-def songs_of(folder, extension):
-    return sorted(p.name for p in (folder / "Songs").glob(f"*.{extension}"))
 
 
 def test_raw_recordings_are_wav_and_playable(station):
@@ -640,18 +391,6 @@ def test_raw_recordings_are_wav_and_playable(station):
         assert handle.getsampwidth() == 2
         # Four seconds of signal plus the hang, and nothing lost off the end.
         assert handle.getnframes() / RATE > 6.0
-
-
-def test_a_raw_song_is_saved_under_its_own_name(station):
-    """No ID3 in a WAV, so the filename is the whole of what it says."""
-    play, radio, folder = station(songs=True, file_format="wav")
-    play.play(20.0, SPEECH, text="The Mix 94.9")
-    play.play(90.0, MUSIC, text="Fleetwood Mac - Dreams")
-    play.play(40.0, SPEECH, text="The Mix 94.9")
-    radio.stop()
-
-    assert songs_of(folder, "wav") == ["Fleetwood Mac - Dreams.wav"]
-    assert songs_of(folder, "mp3") == []
 
 
 def test_a_recording_keeps_the_format_it_was_opened_in(station):
@@ -674,17 +413,20 @@ def test_an_unreadable_format_is_read_as_the_default():
     assert rr.ReproSettings(file_format=".WAV").format == rr.FORMAT_WAV
 
 
+# -- the status line ---------------------------------------------------------
+
+
 def test_the_status_says_what_the_station_is_sending(station):
-    """"No song information yet" and "this station only sends its slogan" are
-    two different answers, and the screen has to be able to tell them apart."""
-    play, radio, folder = station(songs=True)
-    play.play(30.0, SPEECH, text="The Mix 94.9")
-    status = radio.status
-    assert status.song_title == ""
-    assert status.radio_text == "The Mix 94.9"
+    """What the station says it is playing is shown while it is recorded -
+    which is also the visible sign that the notes have something in them."""
+    play, radio, folder = station()
+    play.play(30.0, SPEECH, text=SLOGAN)
+    assert radio.status.radio_text == SLOGAN
+    play.play(3.0, SPEECH, text="")
+    assert radio.status.radio_text == ""
 
 
-# -- the join between the decoder and the segmenter ---------------------------
+# -- the join between the decoder and the notes ------------------------------
 
 
 class Transmitter:
@@ -698,7 +440,9 @@ class Transmitter:
     join itself had none, and the fault lived exactly there: a message shorter
     than the one it replaced was never called steady, so a station that
     alternates its slogan with the song produced one recognised song per
-    session and then nothing.
+    session and then nothing. The notes are what read the text now, and
+    `tests/test_extract.py` plays the same programme through this into them
+    and then asks the extractor what it finds.
     """
 
     # RadioText gets a few groups a second in a normal group mix.
@@ -733,31 +477,231 @@ class Transmitter:
         return state.text if state.text_steady else ""
 
 
-def test_a_station_that_alternates_its_slogan_is_read_off_the_air(station):
-    """The fault the user reported, from the subcarrier rather than from a
-    string handed straight in: songs after the first were never recognised."""
-    play, radio, folder = station(songs=True)
-    air = Transmitter()
-    slogan = "Playing What We Want on 94.9 The Mix"
-    programme = [
-        (SPEECH, slogan, 20.0),
-        (MUSIC, "Fleetwood Mac - Dreams", 80.0),
-        (SPEECH, slogan, 30.0),
-        (MUSIC, "Beck - Loser", 80.0),
-        (SPEECH, slogan, 30.0),
-        (MUSIC, "Rush - Tom Sawyer", 80.0),
-        (SPEECH, slogan, 40.0),
-    ]
-    for source, message, seconds in programme:
-        for _ in range(int(seconds / 5.0)):
-            # Five seconds of radio at a time, with the text re-read from the
-            # decoder each time round - which is what the engine does on every
-            # block, and what the report suspected it was not doing.
-            play.play(5.0, source, text=air.send(message, 5.0))
-    radio.stop()
+# -- the notes beside every recording ----------------------------------------
 
-    assert songs(folder) == [
-        "Beck - Loser.mp3",
-        "Fleetwood Mac - Dreams.mp3",
-        "Rush - Tom Sawyer.mp3",
+
+def logs(folder):
+    return sorted(p.name for p in folder.glob("RR-*.rrlog"))
+
+
+def log_of(folder, index=0):
+    return sl.read(sorted(folder.glob("RR-*.rrlog"))[index])
+
+
+def test_every_recording_has_notes_beside_it_with_the_same_name(station):
+    play, radio, folder = station()
+    play.play(5.0, SPEECH, squelch=True)
+    radio.stop()
+    (clip,) = clips(folder)
+    (log,) = logs(folder)
+    assert log == clip.replace(".mp3", ".rrlog")
+    assert "-recording." not in log
+
+
+def test_the_notes_say_what_was_being_recorded(station):
+    play, radio, folder = station(hang_s=1.0)
+    play.play(5.0, MUSIC, squelch=None, center_hz=96.5e6, station="JACK", stereo=True)
+    radio.stop()
+    log = log_of(folder)
+    assert log.meta["center_hz"] == 96.5e6
+    assert log.meta["channels"] == 2
+    assert log.meta["rate"] == RATE
+    assert log.meta["format"] == "mp3"
+    assert log.meta["station"] == "JACK"
+    assert log.meta["settings"]["hang_s"] == 1.0
+    assert log.meta["started"].startswith("2025")
+    assert log.ended.get("reason") == sl.ENDED_STOPPED
+    assert log.ended.t == pytest.approx(5.0)
+
+
+def test_a_recording_too_short_to_keep_takes_its_notes_with_it(station):
+    play, radio, folder = station()
+    play.play(0.2, SPEECH, squelch=True, block_s=0.1)
+    play.play(5.0, QUIET, squelch=False)
+    assert clips(folder) == []
+    assert logs(folder) == []
+
+
+def test_the_squelch_is_noted_at_its_edges_and_at_the_start(station):
+    play, radio, folder = station(hang_s=10.0)
+    play.play(3.0, SPEECH, squelch=True)
+    play.play(2.0, QUIET, squelch=False)
+    play.play(3.0, SPEECH, squelch=True)
+    radio.stop()
+    edges = [(e.t, e.get("open")) for e in log_of(folder).of(sl.SQUELCH)]
+    assert edges == [(0.0, True), (3.0, False), (5.0, True)]
+
+
+def test_no_squelch_is_noted_as_none_rather_than_as_open(station):
+    """An extractor deciding what was dead air needs to know the gate was
+    never measuring anything, not be told it was open the whole time."""
+    play, radio, folder = station()
+    play.play(3.0, MUSIC, squelch=None)
+    radio.stop()
+    edges = [(e.t, e.get("open")) for e in log_of(folder).of(sl.SQUELCH)]
+    assert edges == [(0.0, None)]
+
+
+def test_the_text_is_noted_when_it_changes_and_when_it_goes(station):
+    play, radio, folder = station()
+    play.play(2.0, MUSIC, text="")
+    play.play(3.0, MUSIC, text="Beck - Loser")
+    play.play(2.0, MUSIC, text="")
+    play.play(3.0, MUSIC, text="Beck - Loser")
+    radio.stop()
+    seen = [(e.t, e.get("text")) for e in log_of(folder).of(sl.TEXT)]
+    assert seen == [(2.0, "Beck - Loser"), (5.0, ""), (7.0, "Beck - Loser")]
+
+
+def test_the_station_naming_itself_is_noted(station):
+    play, radio, folder = station()
+    play.play(2.0, MUSIC, station="")
+    play.play(2.0, MUSIC, station="KUOW")
+    radio.stop()
+    log = log_of(folder)
+    assert log.meta["station"] == ""
+    (named,) = log.of(sl.STATION)
+    assert (named.t, named.get("station")) == (2.0, "KUOW")
+
+
+def test_a_song_the_station_tagged_is_noted_in_its_own_fields(station):
+    """HD Radio names the song in labelled fields rather than a line of text,
+    and the notes keep them apart - a reader should not have to re-split
+    what arrived already split. The blank is written like the blank text."""
+    play, radio, folder = station()
+    dreams = ("Fleetwood Mac", "Dreams", "Rumours")
+    play.play(2.0, MUSIC, station="KCZC", named_by=sl.SOURCE_HD)
+    play.play(3.0, MUSIC, station="KCZC", named_by=sl.SOURCE_HD, song=dreams)
+    play.play(2.0, MUSIC, station="KCZC", named_by=sl.SOURCE_HD)
+    radio.stop()
+    log = log_of(folder)
+    assert log.meta["source"] == sl.SOURCE_HD
+    assert list(log.of(sl.TEXT)) == []
+    seen = [
+        (e.t, e.get("artist"), e.get("title"), e.get("album")) for e in log.of(sl.SONG)
     ]
+    assert seen == [(2.0, *dreams), (5.0, "", "", "")]
+
+
+def test_which_signal_named_the_station_is_noted_with_the_name(station):
+    """An HD session ending hands the naming back to RDS; the notes say so,
+    because a reader's word for where a name came from should be right."""
+    play, radio, folder = station()
+    play.play(2.0, MUSIC, station="KCZC", named_by=sl.SOURCE_HD)
+    play.play(2.0, MUSIC, station="KCZC", named_by=sl.SOURCE_RDS)
+    radio.stop()
+    log = log_of(folder)
+    assert log.meta["source"] == sl.SOURCE_HD
+    (named,) = log.of(sl.STATION)
+    assert (named.t, named.get("station"), named.get("source")) == (2.0, "KCZC", "rds")
+
+
+def test_the_status_line_shows_a_tagged_song_as_one_line(station):
+    play, radio, folder = station()
+    play.play(1.0, MUSIC, song=("Beck", "Loser", ""), named_by=sl.SOURCE_HD)
+    assert radio.status.radio_text == "Beck - Loser"
+    play.play(1.0, MUSIC, text="Beck - Loser")
+    assert radio.status.radio_text == "Beck - Loser"
+    play.play(1.0, MUSIC)
+    assert radio.status.radio_text == ""
+
+
+def test_what_the_audio_sounded_like_is_noted_once_a_second(station):
+    """The notes are what songs will be cut from later, so the readings have
+    to be in them."""
+    play, radio, folder = station()
+    play.play(6.0, MUSIC, squelch=None)
+    radio.stop()
+    verdicts = list(log_of(folder).of(sl.VERDICT))
+    assert 4 <= len(verdicts) <= 6
+    assert all(v.get("kind") for v in verdicts)
+    assert all(isinstance(v.get("db"), float) for v in verdicts)
+    assert all(0.0 <= v.get("conf") <= 1.0 for v in verdicts)
+    # A reading is taken at the end of its window, so none is at zero.
+    assert verdicts[0].t > 0.0
+    assert verdicts[-1].t <= 6.0
+
+
+def test_time_in_the_notes_is_frames_into_the_file_not_the_clock(station):
+    """A gain probe stalls the clock 340 ms and the file not at all."""
+    play, radio, folder = station()
+    play.play(2.0, MUSIC, text="")
+    play.clock.now += 0.4
+    play.play(2.0, MUSIC, text="Beck - Loser")
+    radio.stop()
+    (text,) = log_of(folder).of(sl.TEXT)
+    assert text.t == pytest.approx(2.0)
+
+
+def test_the_notes_say_why_a_recording_ended(station):
+    play, radio, folder = station(hang_s=1.0, max_clip_s=10.0)
+    play.play(4.0, SPEECH, squelch=True)
+    play.play(3.0, QUIET, squelch=False)
+    play.play(25.0, SPEECH, squelch=True)
+    play.play(5.0, SPEECH, squelch=True, center_hz=162.55e6)
+    play.clock.now += 5.0
+    play.play(5.0, SPEECH, squelch=True, center_hz=162.55e6)
+    radio.stop()
+    reasons = [log_of(folder, i).ended.get("reason") for i in range(len(logs(folder)))]
+    assert sorted(reasons) == sorted(
+        [
+            sl.ENDED_SQUELCH,
+            sl.ENDED_CLIP_LIMIT,
+            sl.ENDED_CLIP_LIMIT,
+            sl.ENDED_RETUNED,
+            sl.ENDED_INTERRUPTED,
+            sl.ENDED_STOPPED,
+        ]
+    )
+
+
+def test_an_interruption_is_noted_with_how_long_it_lasted(station):
+    play, radio, folder = station()
+    play.play(5.0, SPEECH)
+    play.clock.now += 5.0
+    play.play(5.0, SPEECH)
+    radio.stop()
+    first, second = (log_of(folder, i) for i in range(2))
+    (gap,) = first.of(sl.GAP)
+    assert gap.t == pytest.approx(5.0)
+    assert gap.get("seconds") == pytest.approx(6.0)
+    assert list(second.of(sl.GAP)) == []
+
+
+def test_the_session_limit_is_noted_as_the_reason(station):
+    play, radio, folder = station(max_session_s=20.0)
+    play.play(40.0, SPEECH, squelch=True)
+    assert log_of(folder).ended.get("reason") == sl.ENDED_SESSION_LIMIT
+
+
+def test_a_recording_that_rolls_over_starts_its_notes_afresh(station):
+    """The text up when the cap rolled the file is the text at the start of
+    the next one, at zero, so a song across the boundary can be found."""
+    play, radio, folder = station(max_clip_s=10.0)
+    play.play(25.0, MUSIC, text="Beck - Loser")
+    radio.stop()
+    second = log_of(folder, 1)
+    assert [(e.t, e.get("text")) for e in second.of(sl.TEXT)] == [(0.0, "Beck - Loser")]
+    assert [(e.t, e.get("open")) for e in second.of(sl.SQUELCH)] == [(0.0, None)]
+
+
+def test_raw_recordings_get_notes_too(station):
+    play, radio, folder = station(file_format="wav")
+    play.play(3.0, SPEECH, squelch=True)
+    radio.stop()
+    (log,) = logs(folder)
+    (clip,) = clips_of(folder, "wav")
+    assert log == clip.replace(".wav", ".rrlog")
+    assert log_of(folder).meta["format"] == "wav"
+
+
+def test_notes_that_cannot_be_written_do_not_stop_the_recording(station, monkeypatch):
+    play, radio, folder = station()
+    monkeypatch.setattr(
+        sl.SessionLog, "start", lambda self, meta: setattr(self, "failed", "no") or self
+    )
+    play.play(5.0, SPEECH, squelch=True)
+    radio.stop()
+    assert len(clips(folder)) == 1
+    assert logs(folder) == []
+    assert "notes" in radio.status.message

@@ -419,10 +419,13 @@ class Squelch:
 
     def update(self, level_dbfs: float) -> bool:
         """Re-evaluate the gate against this block's channel power."""
+        # A plain bool, never numpy's: `level_dbfs` arrives as a np.float64
+        # and the comparison would otherwise be a np.bool_, which json.dumps
+        # refuses - and the recording notes write this gate down.
         if self._open:
-            self._open = level_dbfs > self.threshold_dbfs
+            self._open = bool(level_dbfs > self.threshold_dbfs)
         else:
-            self._open = level_dbfs > self.threshold_dbfs + self.hysteresis_db
+            self._open = bool(level_dbfs > self.threshold_dbfs + self.hysteresis_db)
         return self._open
 
     def process(self, audio: np.ndarray) -> np.ndarray:

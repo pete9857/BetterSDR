@@ -57,6 +57,23 @@ REQUIRED_QT = (
     "_internal/PySide6/Qt6Gui.dll",
     "_internal/PySide6/Qt6Widgets.dll",
     "_internal/PySide6/plugins/platforms/qwindows.dll",
+    # The Songs window plays a recording back so a boundary can be set by
+    # ear. The module is not enough on its own: a media backend plugin is
+    # what actually decodes, it is loaded by name at runtime, and without it
+    # `QMediaPlayer` is constructed happily and then plays nothing. That is
+    # a feature quietly missing from a bundle that starts, which is exactly
+    # what this list is for.
+    "_internal/PySide6/Qt6Multimedia.dll",
+)
+
+# One of these has to be there, rather than all of them: Qt ships the ffmpeg
+# backend on Windows and can fall back to the Windows Media Foundation one,
+# and which of them a given PySide6 wheel carries is the wheel's business.
+REQUIRED_QT_ANY = (
+    (
+        "_internal/PySide6/plugins/multimedia/ffmpegmediaplugin.dll",
+        "_internal/PySide6/plugins/multimedia/windowsmediaplugin.dll",
+    ),
 )
 
 
@@ -142,6 +159,13 @@ def check_manifest() -> list[str]:
         else:
             print(f"  MISSING {relative}")
             missing.append(relative)
+    for choices in REQUIRED_QT_ANY:
+        found = next((name for name in choices if (BUNDLE / name).is_file()), "")
+        if found:
+            print(f"  ok      {found}")
+        else:
+            print(f"  MISSING one of {', '.join(choices)}")
+            missing.append(choices[0])
     return missing
 
 

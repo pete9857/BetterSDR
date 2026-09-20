@@ -248,6 +248,79 @@ def build_environment(recreate: bool) -> int | None:
     return None
 
 
+# What Windows says when code integrity refuses to map a file. Through
+# ctypes it arrives as WinError 4551, which is what `core/native.py` matches
+# on; an import refused the same way carries only the sentence, so both
+# readings are looked for here.
+_BLOCKED_MARKERS = ("application control policy", "winerror 4551")
+
+# The warm-path probe, and the one that is only ever run once something has
+# already gone wrong. The cheap one deliberately stops at `scipy`: reaching
+# `scipy.signal` would pull `scipy.stats` in behind it and cost about half a
+# second on every single launch, to catch something that happens rarely and
+# then clears itself. The cost is paid on the failure path instead.
+_READY_PROBE = "import bettersdr, numpy, scipy, PySide6"
+_APP_PROBE = "import bettersdr.app"
+
+
+def probe(code: str) -> subprocess.CompletedProcess:
+    """Run one import in the environment and keep what it said."""
+    return subprocess.run(
+        [str(venv_python()), "-c", code],
+        capture_output=True,
+        text=True,
+        errors="replace",
+    )
+
+
+def blocked_file(output: str) -> str | None:
+    """The name Windows refused, if a refusal is what this output is.
+
+    Smart App Control turns away files it has no reputation for, and the
+    dependencies are full of unsigned ones - every compiled extension in
+    NumPy, SciPy and Qt is one. The refusal arrives as an ordinary
+    `ImportError`, so a probe that only asks whether the import worked
+    concludes the package is not installed and reinstalls it over the top,
+    which cannot help and throws away the one line that said what happened.
+    """
+    if not any(marker in output.lower() for marker in _BLOCKED_MARKERS):
+        return None
+    marker = "while importing "
+    if marker in output:
+        return output.split(marker, 1)[1].split(":", 1)[0].strip()
+    return "one of the installed files"
+
+
+def blocked_dependency(code: str) -> str | None:
+    """Ask whether Windows is what refused this import. Failure path only."""
+    if not venv_python().is_file():
+        return None
+    attempt = probe(code)
+    if attempt.returncode == 0:
+        return None
+    return blocked_file(attempt.stdout + attempt.stderr)
+
+
+def report_blocked(name: str) -> int:
+    """Windows blocked a dependency: say so, rather than reinstalling it."""
+    return fail(
+        f"Windows blocked {name}, which is part of NumPy, SciPy or Qt.",
+        "This is Windows' own Smart App Control, not a fault in BetterSDR\n"
+        "and not a broken install. It turns away files it has not seen\n"
+        "before, and the maths and interface libraries are full of them.\n"
+        "\n"
+        "It clears on its own. Run BetterSDR.cmd again, once or twice:\n"
+        "Windows finishes checking the file in the background and then\n"
+        "stops objecting to it. If it is still happening, leave it a\n"
+        "minute and try once more, with the internet connected - files\n"
+        "Windows does not recognise are checked against its own online\n"
+        "service, and that is what lets it finish.\n"
+        "\n"
+        "Nothing here needs repairing, reinstalling or turning off, and\n"
+        "running this as an administrator does not help.",
+    )
+
+
 def already_installed() -> bool:
     """Is the package importable in the environment as it stands?
 
@@ -255,11 +328,7 @@ def already_installed() -> bool:
     import rather than a check for a marker file: a half-finished install
     leaves the marker and not the package.
     """
-    probe = subprocess.run(
-        [str(venv_python()), "-c", "import bettersdr, numpy, scipy, PySide6"],
-        capture_output=True,
-    )
-    return probe.returncode == 0
+    return probe(_READY_PROBE).returncode == 0
 
 
 def install(dev: bool) -> int | None:
@@ -287,7 +356,19 @@ def check_radio() -> int:
 
 
 def launch() -> int:
-    return run([str(venv_python()), "-m", "bettersdr.app"], quiet=True)
+    """Start the app, and read a refusal back if it would not start.
+
+    The app prints its own traceback straight to the console, and the line
+    that matters is the last of forty. Asking again - only once it has
+    already failed, so the warm path pays nothing for this - is what turns
+    that into a remedy.
+    """
+    code = run([str(venv_python()), "-m", "bettersdr.app"], quiet=True)
+    if code != 0:
+        name = blocked_dependency(_APP_PROBE)
+        if name is not None:
+            return report_blocked(name)
+    return code
 
 
 def installed_and_ready() -> bool:
@@ -343,6 +424,14 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         say("Starting BetterSDR - close its window to come back here.")
         return launch()
+
+    # The warm path said no. Before concluding that means "not installed"
+    # and reinstalling over the top, find out whether Windows simply
+    # refused to load one of the files that is already sitting there.
+    if not rebuilding:
+        name = blocked_dependency(_READY_PROBE)
+        if name is not None:
+            return report_blocked(name)
 
     say(f"{BAR}\nBetterSDR setup\n{ROOT}\n{BAR}")
 

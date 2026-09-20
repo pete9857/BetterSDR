@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from bettersdr.audio import sessionlog
 from bettersdr.audio.repro import ReproSettings
 from bettersdr.core import engine as engine_module
 from bettersdr.core.device import MAX_TUNE_HZ, MIN_TUNE_HZ
@@ -439,13 +440,14 @@ def test_repro_reports_nothing_when_it_is_off():
     assert status.clip_path is None
 
 
-def test_repro_writes_into_a_folder_of_its_own(tmp_path):
-    """An unattended session produces far more files than the two buttons do,
-    and mixing them into one folder buries the deliberate recording."""
+def test_repro_writes_into_the_recordings_folder(tmp_path):
+    """At the root, beside the IQ captures - the two carry different prefixes
+    and sort apart. It used to have a subfolder of its own; what gets one now
+    is what is *derived* from a recording. See Amendment 24."""
     engine = Engine()
     engine.recording_dir = tmp_path
     engine.tune(94_900_000)
-    engine.set_repro_settings(ReproSettings(songs=False))
+    engine.set_repro_settings(ReproSettings())
     engine.start_repro()
     _drain(engine)
     assert engine.repro.enabled
@@ -453,7 +455,7 @@ def test_repro_writes_into_a_folder_of_its_own(tmp_path):
     engine._service_repro(np.zeros((4_800, 2), dtype=np.float32))
     status = engine.repro
     assert status.recording
-    assert "Repro-Radio" in (status.clip_path or "")
+    assert Path(status.clip_path or "").parent == tmp_path
     assert Path(status.clip_path or "").name.startswith("RR-94.900MHz-")
 
     engine.stop_repro()
@@ -467,18 +469,58 @@ def test_repro_is_fed_nothing_while_it_is_off():
     assert not engine.repro.recording
 
 
+def test_an_hd_session_names_the_recording_from_its_own_signal(hd, tmp_path):
+    """A half hour of 96.5 MHz recorded through HD once went into its notes
+    with no station in it at all, because the recorder was only ever handed
+    RDS and RDS is not running during an HD session. The digital signal
+    names the station and tags the song itself, and that is what goes in."""
+    engine = _running_hd(96_500_000)
+    engine.recording_dir = tmp_path
+    engine.set_repro_settings(ReproSettings())
+    engine.start_repro()
+    _drain(engine)
+    assert engine._hd is not None
+    engine._hd.snapshot = lambda: HdState(
+        running=True,
+        synced=True,
+        station="KCZC",
+        genre="Adult Hits",
+        artist="Fleetwood Mac",
+        title="Dreams",
+        album="Rumours",
+    )
+
+    for _ in range(50):
+        engine._service_repro(np.zeros((4_800, 2), dtype=np.float32))
+    assert engine.repro.radio_text == "Fleetwood Mac - Dreams"
+    engine.stop_repro()
+    _drain(engine)
+
+    (notes,) = tmp_path.glob("RR-*.rrlog")
+    log = sessionlog.read(notes)
+    assert log.meta["station"] == "KCZC"
+    assert log.meta["genre"] == "Adult Hits"
+    assert log.meta["source"] == sessionlog.SOURCE_HD
+    (song,) = log.of(sessionlog.SONG)
+    assert (song.get("artist"), song.get("title"), song.get("album")) == (
+        "Fleetwood Mac",
+        "Dreams",
+        "Rumours",
+    )
+    assert list(log.of(sessionlog.TEXT)) == []
+
+
 def test_changing_the_caps_does_not_restart_the_session(tmp_path):
     """Starting resets the session clock, and a change of hang time must not."""
     engine = Engine()
     engine.recording_dir = tmp_path
     engine.start_repro()
     _drain(engine)
-    engine.set_repro_settings(ReproSettings(hang_s=9.0, songs=True))
+    engine.set_repro_settings(ReproSettings(hang_s=9.0))
     _drain(engine)
     assert engine.repro.enabled
     assert engine._repro is not None
     assert engine._repro.settings.hang_s == 9.0
-    assert engine._repro.settings.songs
     engine.stop_repro()
     _drain(engine)
 
@@ -495,7 +537,7 @@ def test_stopping_the_engine_closes_a_repro_recording(tmp_path):
         engine._service_repro(np.full((48_000, 2), 0.2, dtype=np.float32))
     engine.stop()
 
-    written = list((tmp_path / "Repro-Radio").glob("*.mp3"))
+    written = list(tmp_path.glob("*.mp3"))
     assert len(written) == 1
     assert "-recording.mp3" not in written[0].name
     assert written[0].name.startswith("RR-162.550MHz-")
@@ -1655,3 +1697,25 @@ def test_an_empty_selection_starts_nothing():
     assert not engine.scanning
     engine.start_monitor(ranges=[])
     assert not engine.monitoring
+
+
+def test_repro_notes_carry_what_only_the_engine_knows(tmp_path):
+    """Mode and bandwidth are the receiver's, not the recorder's, and the
+    notes beside a recording are where they are written down."""
+    engine = Engine()
+    engine.recording_dir = tmp_path
+    engine.tune(94_900_000)
+    engine.set_repro_settings(ReproSettings())
+    engine.start_repro()
+    _drain(engine)
+    # Longer than `MIN_SIGNAL_S`, or the clip and its notes are thrown away.
+    engine._service_repro(np.zeros((48_000, 2), dtype=np.float32))
+    clip = Path(engine.repro.clip_path or "")
+    log = sessionlog.read(sessionlog.log_path(clip))
+    assert log.meta["mode"] == engine.mode
+    assert log.meta["bandwidth_hz"] == engine._demod.bandwidth_hz
+    assert log.meta["center_hz"] == 94_900_000.0
+    engine.stop_repro()
+    _drain(engine)
+    assert not sessionlog.log_path(clip).exists()
+    assert len(list(tmp_path.glob("*.rrlog"))) == 1

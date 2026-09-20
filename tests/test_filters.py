@@ -211,6 +211,11 @@ def test_squelch_opens_on_signal_and_closes_on_noise():
     # Hysteresis: -39 is above the threshold but not above threshold+3.
     assert squelch.update(-39.0) is False
     assert squelch.update(-30.0) is True
+    # A level measured by numpy must still give a Python bool: the recording
+    # notes write the gate down as JSON, and json.dumps refuses np.bool_.
+    assert squelch.update(np.float64(-20.0)) is True
+    assert squelch.is_open is True
+    assert squelch.update(np.float64(-60.0)) is False
 
 
 def test_squelch_ramps_rather_than_switching():

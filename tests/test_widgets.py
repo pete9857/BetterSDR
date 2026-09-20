@@ -22,7 +22,7 @@ from bettersdr.decode.rds import RdsState
 from bettersdr.dsp.stereo import BLEND_MONO_FLOOR
 from bettersdr.scan import bandplan, monitor, voice
 from bettersdr.scan.classifier import Signal, Strength
-from bettersdr.ui import learn, results
+from bettersdr.ui import learn, recordings, results, songreview
 from bettersdr.ui.levels import Level
 from bettersdr.ui.listen_view import (
     band_headline,
@@ -409,6 +409,7 @@ def test_a_section_key_survives_the_punctuation_in_a_heading():
         "additional-broadcast-options"
     )
     assert panel.section_key("Repro-Radio") == "repro-radio"
+    assert panel.section_key("Recording") == "recording"
     # Two headings that differ only in case or spacing are the same section,
     # which is what stops a reworded caption folding a different one.
     assert panel.section_key("Sound and tuning") == panel.section_key(
@@ -1734,3 +1735,270 @@ def test_the_badges_are_forgotten_when_the_station_is():
     hold.update([stationpanel.stereo_badge(True)], now=0.0)
     hold.clear()
     assert hold.update([], now=0.0) == ()
+
+
+# -- the Recordings window ----------------------------------------------------
+
+
+def _row(
+    seconds: float,
+    songs: int = 0,
+    dead: float = 0.0,
+    problem: str = "",
+    transmissions: int = 1,
+):
+    from bettersdr.audio.extract import Row
+
+    return Row(
+        None, (), 94.9e6, None, seconds, "", songs, transmissions, dead, problem
+    )
+
+
+def test_a_length_reads_the_way_a_player_writes_it():
+    assert recordings.format_length(0) == "0:00"
+    assert recordings.format_length(65) == "1:05"
+    assert recordings.format_length(3723.4) == "1:02:03"
+    assert recordings.format_length(-1) == "0:00"
+
+
+def test_the_status_line_sums_what_is_selected_and_skips_what_cannot_be_used():
+    assert recordings.describe_selection([]).startswith("Select one or more")
+    assert recordings.describe_selection([_row(10, problem="no notes")]).startswith(
+        "Select one or more"
+    )
+    line = recordings.describe_selection([_row(600, songs=3, dead=0.5), _row(600)])
+    assert line.startswith("2 recordings selected, 20:00 in all.")
+    assert "3 songs" in line
+    assert "about 25% of it is dead air" in line
+    line = recordings.describe_selection([_row(90)])
+    assert "1 recording selected" in line
+    assert "1 transmission" in line and "none of it is dead air" in line
+
+
+def test_a_recording_nobody_named_a_song_in_is_described_by_what_it_holds():
+    """An hour of a marine channel names no songs, and the line must not
+    lead with that: it is the transmissions and the sound between them."""
+    line = recordings.describe_selection([_row(3600, dead=0.9, transmissions=14)])
+    assert "14 transmissions, 6:00 of sound" in line
+    assert "about 90% of it is dead air" in line
+    assert "song" not in line
+    line = recordings.describe_selection([_row(600, dead=1.0, transmissions=0)])
+    assert "nothing was heard" in line
+
+
+def test_the_tab_follows_what_the_selection_holds():
+    assert recordings.tab_for([]) == recordings.SILENCE_TAB
+    assert recordings.tab_for([_row(600, transmissions=14)]) == recordings.SILENCE_TAB
+    assert recordings.tab_for([_row(600, songs=2)]) == recordings.SONGS_TAB
+    assert recordings.tab_for([_row(600), _row(600, songs=1)]) == recordings.SONGS_TAB
+    # A row that cannot be worked on has no say.
+    assert (
+        recordings.tab_for([_row(600, songs=2, problem="no notes")])
+        == recordings.SILENCE_TAB
+    )
+
+
+def test_the_list_sorts_on_the_measurement_and_not_on_the_words():
+    """`1:02:03` is longer than `4:05` and 162.55 MHz is above 94.9 MHz,
+    which a sort on the text gets wrong both times; and a recording with
+    no start time is the oldest rather than an error."""
+    from datetime import UTC, datetime
+
+    from bettersdr.audio.extract import Row
+
+    def row(hz, started, seconds, station="", problem=""):
+        return Row(None, (), hz, started, seconds, station, 0, 1, 0.0, problem)
+
+    earlier = datetime(2026, 9, 16, 9, 0, tzinfo=UTC)
+    later = datetime(2026, 9, 16, 21, 0, tzinfo=UTC)
+    long = row(94.9e6, earlier, 3723.0, "kuow")
+    short = row(162.55e6, later, 245.0, "NOAA")
+    orphan = row(0.0, None, 0.0, problem="No notes beside it.")
+    by = [recordings.sort_keys(r) for r in (long, short, orphan)]
+    frequency, when, length, station = (
+        [keys[column] for keys in by] for column in range(4)
+    )
+    assert frequency[0] < frequency[1] and frequency[2] == 0.0
+    assert when[0] < when[1] and when[2] < when[0]
+    assert length[0] > length[1] > length[2]
+    assert station == ["kuow", "noaa", ""]
+    assert len(recordings.sort_keys(long)) == len(recordings.COLUMNS)
+
+
+def test_a_row_is_named_by_the_file_it_is_in_the_folder():
+    """One clip is its name; a session the cap split is the first clip's
+    name and how many more there are, so it can be found in the folder."""
+    from pathlib import Path
+
+    from bettersdr.audio.extract import Row
+
+    def row(*names):
+        paths = tuple(Path("C:/r") / name for name in names)
+        return Row(None, paths, 94.9e6, None, 60.0, "", 0, 1, 0.0)
+
+    assert recordings.format_file(row()) == ""
+    assert recordings.format_file(row("RR-a.mp3")) == "RR-a.mp3"
+    assert recordings.format_file(row("RR-a.mp3", "RR-b.mp3", "RR-c.mp3")) == (
+        "RR-a.mp3  (+2 more)"
+    )
+    assert recordings.sort_keys(row("RR-B.mp3"))[recordings.FILE_COLUMN] == "rr-b"
+
+
+def test_the_silence_report_says_how_much_shorter_and_passes_on_the_rest():
+    from pathlib import Path
+
+    from bettersdr.audio.cut import Written
+    from bettersdr.audio.extract import Recut
+
+    written = Written(Path("a.mp3"), "mp3", 10.0, 1, ())
+    result = Recut((), (written,), 125.0, ("b: nothing was written.",))
+    line = recordings.silence_report(result, Path("x/Re-Cut audio"))
+    assert line.startswith("Wrote 1 file to Re-Cut audio, 2:05 of silence")
+    assert line.endswith("b: nothing was written.")
+    assert recordings.silence_report(Recut(()), Path("y")) == "Nothing was written."
+
+
+# -- the Songs pane -----------------------------------------------------------
+#
+# Where somebody has the last word on what is a song. The rule kept three of
+# eight records on a half hour of real air, so what can be checked without a
+# window is the arithmetic the corrections are made with.
+
+
+def _segment(
+    start: float = 60.0,
+    end: float = 240.0,
+    music: float = 0.46,
+    speech: float = 0.02,
+    refused: str = "",
+    by_hand: bool = False,
+    reasons: tuple = (),
+):
+    from bettersdr.audio.extract import Segment
+    from bettersdr.decode.songtag import SongTag
+
+    return Segment(
+        SongTag("Beck", "Loser", ()),
+        start,
+        end,
+        music,
+        speech,
+        refused=refused,
+        by_hand=by_hand,
+        reasons=reasons,
+    )
+
+
+def _choice(**kw):
+    keep = kw.pop("keep", True)
+    segment = _segment(**kw)
+    return songreview.Choice(None, None, segment, keep, segment, keep)
+
+
+def test_a_time_in_a_recording_reads_and_types_back_the_same():
+    assert songreview.format_clock(0) == "0:00.0"
+    assert songreview.format_clock(1499.6) == "24:59.6"
+    assert songreview.format_clock(-5) == "0:00.0"
+    assert songreview.parse_clock("24:59.6") == pytest.approx(1499.6)
+    assert songreview.parse_clock("3:45") == pytest.approx(225.0)
+    assert songreview.parse_clock("1:02:03") == pytest.approx(3723.0)
+    assert songreview.parse_clock(" 90 ") == pytest.approx(90.0)
+    # Not a time: the box says so rather than moving a boundary to zero.
+    assert songreview.parse_clock("half past") is None
+    assert songreview.parse_clock("") is None
+    assert songreview.parse_clock("1:2:3:4") is None
+
+
+def test_a_row_says_what_the_rule_thought_even_after_it_was_overruled():
+    kept_by_hand = _choice(refused="Beck - Loser did not sound like music.")
+    assert kept_by_hand.why.startswith("Kept by hand.")
+    assert "did not sound like music" in kept_by_hand.why
+
+    left_alone = _choice(keep=False, refused="Beck - Loser lasted 7 s.")
+    assert left_alone.why == "Beck - Loser lasted 7 s."
+
+    from bettersdr.audio.extract import Segment
+    from bettersdr.decode.songtag import SongTag
+
+    unnamed = songreview.Choice(
+        None, None, Segment(SongTag("", "", ()), 0, 90, 1, 0), True, None, True
+    )
+    assert not unnamed.named
+    assert "artist and a title" in unnamed.why
+
+
+def test_the_plan_line_says_what_the_button_will_do():
+    assert songreview.plan_line([]).startswith("No station named a song")
+    assert songreview.plan_line([_choice(keep=False)]).startswith("Nothing is ticked")
+    line = songreview.plan_line([_choice(), _choice(by_hand=True), _choice(keep=False)])
+    assert line.startswith("2 of 3 ticked, 6:00.0 of audio.")
+    assert "1 decided by hand." in line
+
+
+def test_the_songs_pane_reports_what_it_wrote():
+    from pathlib import Path
+
+    from bettersdr.audio.extract import Extracted, Saved
+
+    saved = Saved(_segment(), Path("Beck - Loser.mp3"), None)
+    refused = _segment(refused="Could not write Beck - Loser: the audio is gone.")
+    line = songreview.report([Extracted(None, (saved,), (refused,))], Path("x/Songs"))
+    assert line.startswith("Saved 1 song to Songs: Beck - Loser.")
+    assert "1 could not be written: Could not write" in line
+    assert songreview.report([Extracted(None)], Path("Songs")).startswith("Nothing")
+
+
+def test_the_two_numbers_the_rule_judges_on_are_on_every_row():
+    assert songreview.sounded_like(_segment(music=0.46, speech=0.02)) == (
+        "46% music, 2% talk"
+    )
+
+
+SMOOTH_COLUMNS = 6  # how far the smoothing may carry a boundary, in columns
+
+
+def test_the_strip_runs_the_verdicts_together_rather_than_drawing_each_second():
+    from bettersdr.audio.extract import Verdicts
+    from bettersdr.audio.sessionlog import VERDICT, Event
+
+    events = [
+        Event(VERDICT, float(at), {"kind": voice.MUSIC if at < 60 else voice.VOICE})
+        for at in range(120)
+    ]
+    verdicts = Verdicts(events)
+    runs = songreview.bands(verdicts, 120.0, 120, smooth_s=0.0)
+    assert runs == [(0, 60, voice.MUSIC), (60, 60, voice.VOICE)]
+    # Every column is accounted for at any width, so the strip has no gaps.
+    for width in (1, 7, 300):
+        assert sum(span for _, span, _ in songreview.bands(verdicts, 120.0, width)) == (
+            width
+        )
+    assert songreview.bands(verdicts, 120.0, 0) == []
+    assert songreview.bands(Verdicts([]), 120.0, 100) == []
+
+
+def test_the_strip_smooths_the_flicker_without_moving_a_real_boundary():
+    """Half an hour of 96.5 MHz reads music, data, unclear, music from one
+    second to the next in the middle of a record. Drawn raw that is a
+    barcode; smoothed it is the run of music the boundary has to be found
+    in, and a boundary that is really there stays where it is."""
+    from bettersdr.audio.extract import Verdicts
+    from bettersdr.audio.sessionlog import VERDICT, Event
+
+    flicker = (voice.MUSIC, voice.DATA, voice.MUSIC, voice.UNCLEAR, voice.MUSIC)
+    events = [
+        Event(
+            VERDICT,
+            float(at),
+            {"kind": flicker[at % len(flicker)] if at < 120 else voice.VOICE},
+        )
+        for at in range(240)
+    ]
+    verdicts = Verdicts(events)
+    raw = songreview.bands(verdicts, 240.0, 240, smooth_s=0.0)
+    smooth = songreview.bands(verdicts, 240.0, 240)
+    assert len(raw) > 80
+    assert len(smooth) == 2
+    (_, first, kind), (edge, _, after) = smooth
+    assert (kind, after) == (voice.MUSIC, voice.VOICE)
+    assert edge == pytest.approx(120, abs=SMOOTH_COLUMNS)

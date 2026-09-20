@@ -1630,17 +1630,18 @@ categories:
       - slug: audio-recording
         title: Recording audio
         summary: >
-          Saving the sound of a station, which the app does through
-          Repro-Radio.
-        where: The Repro-Radio section of the control column, from Standard
+          Saving the sound of a station, which the app does through the
+          Recording section.
+        where: The Recording section of the control column, from Standard
           upwards.
         body:
           - >
             There is one way to record what a frequency is playing and it is
-            [[repro-radio|Repro-Radio]]. Switch it on and it records; there is
-            no separate button for taping the station you happen to be sitting
-            in front of, because a recorder that only runs while somebody is
-            watching it is the less useful half of the same feature.
+            the [[recording|Recording]] section. Switch it on and it records;
+            there is no separate button for taping the station you happen to
+            be sitting in front of, because a recorder that only runs while
+            somebody is watching it is the less useful half of the same
+            feature.
           - >
             Files go to a BetterSDR Recordings folder in your home directory:
             one per transmission on a channel where the [[squelch]] closes
@@ -1653,7 +1654,7 @@ categories:
             of the [[volume]] control, so turning the sound down, or muting it
             entirely, changes what you hear and not what is saved. For the
             untouched radio instead, see [[iq-recording]].
-        see: [repro-radio, iq-recording, audio-device, volume]
+        see: [recording, iq-recording, audio-device, volume]
 
       - slug: iq-recording
         title: Recording IQ
@@ -1676,13 +1677,14 @@ categories:
             size limit and checks free space before starting.
         see: [iq, audio-recording, sample-rate]
 
-      - slug: repro-radio
-        title: Repro-Radio
+      - slug: recording
+        title: Recording
         summary: >
-          Leaves the radio recording a frequency on its own, and stops when
-          you told it to.
-        also: [unattended recording, automatic recording, timeshift]
-        where: The Repro-Radio section of the control column, from Standard
+          Leaves the radio recording a frequency on its own, with notes
+          beside each file, and stops when you told it to.
+        also: [unattended recording, automatic recording, Repro-Radio,
+          timeshift]
+        where: The Recording section of the control column, from Standard
           upwards.
         body:
           - >
@@ -1702,15 +1704,27 @@ categories:
             sorts into order by itself and every one says what stretch of the
             afternoon it is.
           - >
+            **Every recording has notes beside it**, in a small file with the
+            same name and the ending `.rrlog`. They say what the station was
+            calling itself, what its [[rds|RDS]] text said and when it
+            changed - or, on [[hd-radio|HD Radio]], the artist, title and
+            album it sent - what the sound was like from second to second - music,
+            talking, a tone, static - and when the squelch opened and shut.
+            That is what lets songs, or the dead air between transmissions,
+            be cut out of a recording afterwards with the whole of it known,
+            rather than guessed at while it is still being made. Songs are
+            not saved as the session runs.
+          - >
             **Save as** is the one real choice about what comes out.
             *Compressed* writes MP3s - about 70 MB an hour in stereo, so a
             night of it is a few hundred megabytes rather than the 17 GB an
-            hour [[iq-recording|raw IQ]] would cost, and a saved song carries
-            the artist and title inside the file where a music player will
-            find them. *Raw* writes WAVs of exactly what the radio produced,
-            about five times the size, with nothing thrown away and nothing
-            written inside the file - which is what you want if you are going
-            to measure a recording rather than listen to it.
+            hour [[iq-recording|raw IQ]] would cost, and a song cut out of
+            one later carries the artist and title inside the file where a
+            music player will find them. *Raw* writes WAVs of exactly what
+            the radio produced, about five times the size, with nothing
+            thrown away and nothing written inside the file - which is what
+            you want if you are going to measure a recording rather than
+            listen to it.
           - >
             Two limits stop it running away. **Maximum recording time** is how
             long one file may get before the next is started; a single
@@ -1722,64 +1736,167 @@ categories:
             The recording is taken before the [[volume]] control, so turning
             the sound down - or muting it entirely - changes what you hear and
             not what is saved.
-          - >
-            If the station sends song information, see [[repro-songs]].
-        see: [repro-songs, audio-recording, squelch, iq-recording]
+        see: [audio-recording, squelch, rds, iq-recording]
 
-      - slug: repro-songs
-        title: Saving songs
+      - slug: recordings
+        title: Songs and silence out of a recording
         summary: >
-          Pulls individual songs out of an FM station and files them under the
-          artist and title the station transmitted.
-        also: [song recording, taping songs, music capture]
-        where: The Repro-Radio section of the control column, from Standard
-          upwards.
+          The Recordings screen cuts the songs out of a finished recording,
+          or writes it again with the silence and static taken out.
+        also: [Recordings screen, Recordings tab, extract songs, remove
+          silence, dead air, compacted, per transmission, Songs folder,
+          Re-Cut audio, transmissions, gap between transmissions, pause
+          between transmissions]
+        where: The Recordings tab at the top of the window, between Aircraft
+          and Learn, at every level; also the Extract songs or remove silence
+          button in the Recording section of the control column, which goes
+          there.
         body:
           - >
-            Most FM music stations transmit the name of what they are playing,
-            as [[rds|RDS]] RadioText. That is enough to cut the broadcast into
-            songs, name each one, and put the artist and title inside the file
-            where a music player will find them.
+            A [[recording|recording]] is what came out of the radio, start to
+            finish. Two things can be made from it afterwards, and this
+            screen is where you ask for either. The top half lists every
+            recording in the folder, read from the notes beside each one, so
+            a folder holding hours of audio lists in an instant - the
+            frequency, when it began, how long it ran, what the station
+            called itself, how many songs the notes name, how many
+            transmissions it holds, how much of it is dead air, and the name
+            of the file, so it can be found in the folder. Newest first;
+            click a column heading to sort by that column instead, and again
+            to turn the order round.
           - >
-            Songs land in a Songs folder beside the ordinary recordings, named
-            `Artist - Title.mp3` - or `.wav`, whichever Save as is set to.
-            Everything else the station broadcast is still in the ordinary
-            recordings; the songs are pulled out as well, not instead.
-          - >
-            **Advertisements are not saved.** What keeps them out is mostly
-            the text: an advertisement break does not name an artist and a
-            song, so there is nothing to open a recording for. The app also
-            [[voice-detection|listens]], the same way the scanner does, and
-            throws away a stretch that was mostly somebody talking - but real
-            records have talking in them too, so that is a backstop rather
-            than the main test.
-          - >
-            **A song can take a minute to appear.** Stations put other things
-            on the RadioText while a record is playing - the station slogan, a
-            sponsor's advertisement - and the app waits to see whether the
-            title comes back rather than cutting the song in half. So a song
-            is filed when the next one is announced, not the moment the text
-            changes.
-          - >
-            **You get up to five copies of a song.** That is on purpose. The
-            presenter talks over the end of one, the news cuts into another,
-            and the third is clean - nobody can tell which is the good one at
-            the moment it is recorded, so a few are kept and you throw away
-            the rest. The extras are numbered, `Dreams (2).mp3` and so on.
-            After five, the song is not recorded again. Delete some and it
-            will record more.
-          - >
-            A station has to be sending song information for any of this to
-            happen. On an AM station, or an FM station that sends none, the
-            frequency is still recorded normally - there is just nothing to
-            cut it up by.
-          - >
-            The song starts a few seconds before the station says so, because
-            stations update the title slightly late. The app holds the last
-            few seconds of audio and steps the start backwards to where the
-            sound actually changed, so you get the intro rather than losing
+            There are two kinds of recording and the list is honest about
+            both. A broadcast station names its songs, so a recording of one
+            has a number in the Songs column. A marine channel, a
+            walkie-talkie band or the airband names nothing, so a recording
+            of one has no songs - and is not empty: it is a run of
+            transmissions with dead air between them, and that is what the
+            Transmissions and Dead air columns count. The tab under the
+            list follows what you select - Songs for a recording a station
+            named songs in, Remove silence for everything else - until you
+            click a tab yourself, and from then on it stays where you put
             it.
-        see: [repro-radio, rds, voice-detection, stereo]
+          - >
+            The radio is muted while this screen is showing, so a recording
+            played here is the only thing you hear. The Mute box on the
+            listening screen shows it, and it is unticked again when you go
+            to another screen - unless it was ticked before.
+          - >
+            Select one or more recordings and the bottom half is what can be
+            done with them, on two tabs. **Songs** - the [[song-review|Songs
+            tab]] - lists every song the station named in the recordings
+            you selected, with where each one starts and stops. You tick what
+            is really a song and press one button, and the ticked ones are cut
+            into a Songs folder, one file each, named for the artist and
+            title. The app works from what the station said - over [[rds|RDS]],
+            or the artist and title an [[hd-radio|HD Radio]] station sends
+            alongside its sound, which is the surer of the two - and from what
+            the sound was like, and it ticks a song only where the two agree:
+            the station named it *and* the audio sounded like music. It knows
+            the whole recording before it names anything, which is why it can
+            tell a station's slogan from a song title and why the first song
+            of a session is no longer lost to learning the station. What it
+            has not got right you correct in that tab; a station that sends
+            no song information names none, and you can still add one by hand.
+            What you decide about a recording stays decided while you look at
+            another, or at another screen, and comes back with it.
+          - >
+            **Remove silence** writes the recordings again without their
+            silence and static, into a Re-Cut audio folder. It keeps a
+            stretch where the [[squelch]] was open or where the sound was
+            anything other than silence or static, and it drops the rest -
+            which makes it useful on a recording taken with no squelch set at
+            all, where the gate never had a say. *One file* joins everything
+            kept into one, with the pauses inside a conversation left in so
+            it still breathes, and a pause of your choosing between one
+            transmission and the next - *Leave between transmissions*, from
+            Standard - because transmissions butted straight together talk
+            over each other's tails and are hard to follow. That pause is
+            the recording's own quiet, kept rather than cut, so it sounds
+            like the channel and not like a hole; it can be no shorter than
+            the little kept either side of a transmission to protect its
+            first and last syllable, and where the recording had less quiet
+            than you asked for you get what there was. *One file per
+            transmission* writes each one separately, timestamped, the way
+            a scanner log reads, and the pause makes no difference to it.
+            Selecting a whole afternoon of a channel and choosing one file
+            is how those two hundred short clips become something you can
+            listen to.
+          - >
+            Nothing here changes a recording. Both write new files, and the
+            originals stay where they were - a derived file that destroyed
+            its source would be the one place in the app where a second
+            opinion became impossible. Both also work without decoding the
+            audio: a compressed recording is cut on the frame, byte for byte,
+            so what comes out is exactly what went in and no quality is
+            lost.
+          - >
+            A recording the window cannot work on is listed anyway, greyed,
+            with the reason on its row: one made before the notes existed,
+            a raw [[iq-recording|IQ capture]], or one that is still being
+            written.
+        see: [recording, audio-recording, song-review, rds, squelch]
+
+      - slug: song-review
+        title: The Songs tab
+        summary: >
+          Where you have the last word on what is a song and where it starts
+          and stops, before anything is cut.
+        also: [Songs tab, Songs window, song review, edit songs, song
+          boundaries, start and stop, tick songs, add a song, tagged as]
+        where: The Songs tab of the [[recordings|Recordings screen]], under
+          the list of recordings, at every level.
+        body:
+          - >
+            The app decides where the songs in a recording are from two weak
+            pieces of evidence - what the station said it was playing, and
+            what the sound was like second by second - and neither is
+            trustworthy on its own. It gets most of them right. It does not
+            get all of them right, and the ways it goes wrong are not ones a
+            setting can fix: a station that puts its slogan back in the title
+            field a second after announcing a record, a record the sound
+            classifier reads as data rather than music, an advertisement break
+            that reads as more musical than the song before it.
+          - >
+            So nothing is cut until you say so. Select a recording in the
+            list above and every song its notes name is listed here at once,
+            including the ones the app would have thrown away, with the
+            reason beside each - and the ones it is confident about arrive
+            already ticked. If you agree with all of it, press **Save ticked
+            songs** and you are done. Select several recordings and their
+            songs are listed together, with a column saying which is which.
+          - >
+            **The strip** under the list is the whole recording drawn as a
+            line. The colours are what the sound was like: green for music,
+            amber for somebody talking, purple for a tone, and grey for
+            static, silence and anything the app could not name. The blue
+            blocks along the bottom are the songs, solid where they are
+            ticked. Click anywhere on it to move the yellow line, which is
+            where **Play** starts from.
+          - >
+            **Setting where a song starts and stops.** Listen until you hear
+            the right moment, then press *Set from where I am listening* on
+            the row for that end. The two small buttons beside each time move
+            it a second either way, and you can type a time as minutes and
+            seconds - `3:45` - if you already know it. *Play the end* jumps to
+            the last few seconds, which is the quick way to check that a song
+            does not run into the next one.
+          - >
+            **Tagged as** is the artist and title, exactly as they will be
+            written into the file and its name. Stations get these wrong,
+            swap them round, or put the wrong thing in one of them; correct
+            either and the row follows.
+          - >
+            **Add a song** cuts a stretch the station never named at all -
+            useful where a recording has no song information in it, or where
+            a record was playing before the recording began. It starts where
+            you are listening; give it an artist and a title, then set the two
+            ends. **Reset** puts every row back to what the app decided.
+          - >
+            Nothing here changes the recording. The songs are copied out of
+            it on frame boundaries without being decoded and re-encoded, so
+            no quality is lost, and the original stays where it was.
+        see: [recordings, recording, rds, hd-radio]
 
       - slug: bookmarks
         title: Saved frequencies

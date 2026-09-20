@@ -19,6 +19,37 @@ The measurements behind every design decision: **[docs/FACTS.md](docs/FACTS.md)*
 Phases 0–6 are all complete. Phase-by-phase detail, the remaining gaps and the
 manual hardware checklist are in docs/PLAN.md.
 
+**Just built, untested on air: Amendment 24** in docs/PLAN.md — songs stopped
+being identified live and are extracted from a finished recording and a
+companion log instead, a "remove silence/static" feature comes off the same
+machine, both are driven from a new Recordings screen, and the control panel's
+Repro-Radio section went back to being called Recording. Read the amendment
+before touching `audio/repro.py` or `audio/extract.py`. **All six steps are
+built** (2026-09-15/16): every clip has a `.rrlog` beside it
+(`audio/sessionlog.py`), `audio/cut.py` slices and joins recordings byte for
+byte without a decoder, `audio/extract.py` reads the notes back and cuts songs
+*and* dead air out of a finished session, the live song path is gone from
+`audio/repro.py`, and `ui/recordings.py` is the screen that drives both.
+**The extractor was reported working on a real recording** (2026-09-18) and
+the window was reshaped the same day: the songs are a tab of the Recordings
+window rather than a third window, the radio is muted while the window is
+open, and the list sorts by column. **Then the window became the fifth page**
+(2026-09-20): a list, two tabs, a strip, a player and an editor was too much
+for one pop-up, so *Recordings* is a nav button between Aircraft and Learn,
+`RecordingsView` has the same `start`/`stop`/`set_level` protocol as the
+other pages, and the mute is done by `MainWindow._show_page` through
+`ListenView.hold_mute`. The Recording section's button now goes to the page.
+Both reshapings have been driven offscreen only.
+**The first real recording (2026-09-16, a half hour of 96.5 through HD Radio)
+found the first hole**: an HD session has no RDS, and nothing handed the
+recorder the digital signal's own metadata, so the notes named nothing and
+the extractor found nothing. Fixed the same day — the notes now carry a
+`song` event with the artist, title and album HD Radio tags, and a `source`
+saying which signal named the station — but the fix has only been run on
+synthetic notes; see the Progress note at the end of the amendment. The
+dead-air numbers (`DeadAirRule`) are reasoned from the recorder's own, not
+measured — see the step 5 progress note.
+
 | Phase | State |
 |---|---|
 | **0** Device layer + Driver Doctor | Verified on hardware |
@@ -27,7 +58,7 @@ manual hardware checklist are in docs/PLAN.md.
 | **3** SDR# parity | Verified on hardware; small gaps listed in docs/PLAN.md |
 | **4** Decoders and UI | RDS, FM stereo, ADS-B with map, HD Radio, POCSAG and FLEX pagers, favourites and history, stereo blend, channel names, zoom/pan/click-to-tune, the Learn tab (80 articles), Monitor mode and voice detection, the whole dial at Expert |
 | **5** Packaging | Clone-and-run via `BetterSDR.cmd`, reshaped around Zadig; the frozen build ships but is unverified |
-| **6** Repro-Radio | Squelch-gated MP3 recording, and songs cut out of a broadcast by RDS; verified on air |
+| **6** Recording | Squelch-gated MP3/WAV recording with notes beside every file (verified on air), and songs or dead air cut out of a finished recording from the Recordings screen (Amendment 24; never run on a real recording) |
 
 **What has shipped but has never met real air.** Say so rather than implying these
 are proven:
@@ -46,6 +77,35 @@ are proven:
   AM Radio and FM Radio together and scan; both lists should be as good as scanning
   each alone.
 - **Stereo blend** — never heard on a fringe station.
+- **The recording notes** (`.rrlog`) — real runs on 96.5 through the analog
+  path show `text` and `station` lines as designed; the HD path has only
+  ever written blank ones, before the fix. Check: with HD Radio *on*, record
+  96.5 MHz for twenty minutes, then open the `.rrlog` beside the clip; it
+  should show `song` lines with the artist and title the station panel
+  showed, at the right seconds into the file, `"source": "hd"` on the first
+  line, and about one `v` line a second.
+- **The song extractor and the Recordings screen** — the extractor has met
+  air and was reported working; the screen as reshaped on 2026-09-20 (a
+  fifth page with a Songs tab and a Remove silence tab, muted radio, sortable
+  list) has only been driven offscreen. Check: on that same recording, press
+  *Recordings* on the nav bar, or *Extract songs or remove silence...* in
+  the Recording section; the Mute box on the listening screen should tick
+  itself and the speakers go quiet. Select the recording and its songs
+  should list in the Songs tab at once; tick, play, *Save ticked songs*, and
+  every song should land in `Songs/`, one file each, playable, tagged with
+  the album the station named. Click *When* and the list should turn round.
+  Go back to Listen and Mute should untick itself and the playback stop;
+  come back and the selection and the ticks should still be there. Then the
+  same with HD off, on the analog path.
+- **Remove silence** — never met air in any form, and its numbers are
+  reasoned rather than measured. Check: record a marine or walkie-talkie
+  channel for ten minutes with *no* squelch set; on the Recordings screen it
+  should list with a transmission count and a dead-air share and no songs,
+  and selecting it should land on the Remove silence tab. Compact it; the
+  file should be the transmissions with the first syllables intact and two
+  seconds of the channel's own quiet between them, not a hard splice - and
+  *Leave between transmissions* at 5 s should make that five. Then the same
+  with squelch set, per transmission.
 - **Zoom, panning, click-to-tune and the Learn tab** — driven through the real
   widgets offscreen; never with a dongle attached, never read by a beginner.
 - **The PyInstaller build** — Smart App Control blocks the unsigned executable
@@ -126,9 +186,10 @@ is report whether it worked.
 ```
 
 Settings and bookmarks live in `%APPDATA%/BetterSDR/`; recordings go to
-`~/BetterSDR Recordings` as WAV, with Repro-Radio's own MP3s under
-`~/BetterSDR Recordings/Repro-Radio/` and the songs it pulled out of them in
-`.../Repro-Radio/Songs/`, audio as 16-bit mono at 48 kHz and IQ as the two-channel
+`~/BetterSDR Recordings` — the recorder's `RR-*.mp3`/`.wav` clips with their
+`.rrlog` notes beside the IQ captures — with what is *derived* from them one
+level down: `Songs/` for what the song extractor wrote and `Re-Cut audio/` for
+what the silence remover wrote. Audio is 16-bit at 48 kHz and IQ the two-channel
 8-bit file SDR#, HDSDR and GNU Radio all read back.
 
 `listen.py` is the Phase 1 acceptance test in runnable form and has no Qt in it, so
@@ -272,19 +333,29 @@ rule applies: don't re-derive it. The headlines, so you know when to go and look
   `DriverBlockedError`). The Mark of the Web is usually the difference between a
   machine where the driver loads and one where it does not; running as administrator
   does not help. Hence clone-and-run. Setup must be safe to run again, may import
-  only the standard library, and the install must be editable.
+  only the standard library, and the install must be editable. It blocks the
+  **dependencies** too — NumPy, SciPy and Qt are full of unsigned extensions — one
+  file at a time, transiently, as a plain `ImportError` carrying no WinError; that
+  is not a broken install and reinstalling cannot fix it, so `setup.blocked_file`
+  recognises it on the failure path rather than slowing every launch to catch it.
 - **Repro-Radio** — RadioText is only worth reading once all of it has arrived
   (`RdsState.text_steady`); a change of text is not a change of song, and neither
   is the *absence* of one: 96.5 MHz hides its own title for a minute in the middle
   of every record while a sponsor's advertisement runs over the text field, so
   `TAG_GAP_S` is set from that and not from patience. A slogan is told from a title
   by its *lifetime*, not by any rule about the string; the dial position in a field
-  identifies the station for free. **Music readings place a boundary and never
+  identifies the station for free. **An HD session has no RDS at all** — no
+  demodulator runs — so the recorder is handed the digital signal's own tagged
+  artist, title and album instead, which want none of that learning; the one
+  thing they want is a settle window, because nrsc5 prints the two fields on
+  separate lines. **Music readings place a boundary and never
   decide there should be one** — this station's music goes unread for seventeen
   seconds at a time. What ends a song early is somebody *talking*, as a run and not
   a share, because the shares overlap. The encoder must never be handed anything
   above 15 kHz. What it writes is the user's choice — MP3 or WAV — and the format is
-  fixed when a file is opened, never read back when it closes.
+  fixed when a file is opened, never read back when it closes. A recording is cut
+  without a decoder, on frame boundaries, and **the bit reservoir reaches two
+  frames back, not one** — so every cut begins two frames early.
 - **HF and sample rate** — a 2.4 MHz window on the AM band is the bug, not the
   antenna: the SA612 leaks its oscillator at 0 Hz on the dial, 65 dB above the noise
   floor. The cure is a narrower window (`frontend.safe_sample_rate`) and it is worth
@@ -419,7 +490,9 @@ bettersdr/
     songtag.py    reading a song out of RadioText, and knowing when it is the
                   station talking instead. Two questions, kept apart because
                   they fail differently: one is a pure function over a string
-                  and the other can only be answered from elapsed time
+                  and the other can only be answered from elapsed time. Also
+                  the smaller question HD Radio's labelled fields leave -
+                  whether they hold a song at all
 vendor/nrsc5/     the NRSC-5 decoder itself - a separate GPL-3 program,
                   bundled and spoken to over pipes, never linked
   audio/
@@ -433,13 +506,39 @@ vendor/nrsc5/     the NRSC-5 decoder itself - a separate GPL-3 program,
     library.py    the saved songs: what to call a file, and when to stop
                   making more. Five copies, counted from the folder rather
                   than from the index, because pruning it is the point
-    repro.py      Repro-Radio: the squelch gate and its hang, the two time
-                  caps, and the song segmenter - a rolling buffer, a boundary
-                  placed backwards from a station's late RadioText, and two
-                  independent reasons to refuse an advertisement
+    repro.py      the unattended recorder: the squelch gate and its hang, the
+                  two time caps, the disk guard, and what goes in the notes
+                  beside each recording - the settled RadioText or the song
+                  HD Radio tagged, the station naming itself, the squelch
+                  edges, and a verdict a second off a two-second buffer. It
+                  decides nothing about songs
+    sessionlog.py the notes: one JSON line per event beside every clip, same
+                  stem, `.rrlog` - what the station said, in RadioText or in
+                  the tagged fields HD Radio sends, which signal said it,
+                  what the audio sounded like, when the squelch moved, why it
+                  ended. Times are frames into the file, never the wall
+                  clock; every line is flushed; read forgivingly. Amendment
+                  24's foundation
+    cut.py        cutting and joining recordings without decoding them: an
+                  MP3 is a run of frames, so a cut is the bytes between two
+                  frame boundaries, begun two frames early because that is
+                  how far the bit reservoir reaches. WAV is the same on a
+                  sample. What the extractors write with
+    extract.py    what a finished recording and its notes yield: the
+                  folder's clips grouped into sessions on one clock, the
+                  song rule run over each session's events with the whole
+                  of it known first and what it finds cut into the song
+                  library, the dead-air rule (squelch open, or the sound not
+                  silence or static) run over the same events and written
+                  out compacted - with a chosen pause of the recording's
+                  own dead air between transmissions, never synthesised -
+                  or per transmission, and the folder listing the
+                  Recordings screen draws, which counts transmissions as
+                  well as songs because most recordings name none. Where
+                  every threshold lives
   ui/
     app shell     main_window.py, levels.py, listen_view.py, discover_view.py,
-                  aircraft_view.py, learn_view.py
+                  aircraft_view.py, recordings.py, learn_view.py
     results.py    ordering and filtering the Discover list: the sort orders,
                   the per-type chips and their counts, and the step from one
                   found signal to the next. No Qt
@@ -451,6 +550,21 @@ vendor/nrsc5/     the NRSC-5 decoder itself - a separate GPL-3 program,
                   the aircraft map draws on - filled areas, not an outline.
                   Data, like the band plan; a second region is a second file
     freq_manager.py  the bookmark window
+    recordings.py    the Recordings screen, the fifth page: the folder's
+                  sessions off their notes in a sortable list, multi-select,
+                  and under it two tabs - the Songs pane and Remove silence -
+                  with one status line saying what was written and what was
+                  refused. Every decision is in audio/extract.py. The main
+                  window mutes the radio while it is the page showing,
+                  through the listening screen's own Mute box, and leaving
+                  it stops the player
+    songreview.py    the Songs pane: what the rule found in the selected
+                  recordings, ticked as it left them, with the recording
+                  drawn as a strip of verdicts, a player, and the two
+                  boundaries set from where you are listening. The one place
+                  the app decodes audio (QtMultimedia), to listen and never
+                  to cut. Edits are kept per recording across a change of
+                  selection and a Refresh
     widgets/      spectrum.py, waterfall.py, meter.py,
                   frequency.py (the digit readout, and three ways to move
                   it: the wheel, a click on the top or bottom half of a
@@ -914,6 +1028,16 @@ Device control calls are serialised through a command queue consumed by the read
   runs a signed interpreter, which installs nothing but ordinary packages. Anything
   added to the setup path must keep that property: the moment it writes a new binary
   and runs it, it is back to being blocked.
+- **Smart App Control stays on, and nothing the app prints ever suggests otherwise.**
+  The reader is a beginner, and talking one of them out of a Windows security
+  feature - one Windows will not let them switch back on without reinstalling it -
+  is not a remedy this project is entitled to offer, however well it would work.
+  Every block that can actually be hit has an honest alternative: the Mark of the
+  Web, which `Unblock-File` clears, or a reputation lookup that has not caught up,
+  which clears by itself and wants *try it again* rather than a setting changed.
+  Where there is no fix, the remedy says so and says what to report. This is also
+  the standing answer to the frozen build: signing is the way past it, not the
+  user's security settings. `tests/test_setup.py` reads every remedy and checks.
 - **The driver comes before the software, and the instructions for it are a text
   file in the checkout.** Zadig is step 3 of four in `Getting Started.txt`, done
   before setup ever runs, because a beginner whose first experience of the app is a

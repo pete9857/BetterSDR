@@ -32,6 +32,7 @@ from .discover_view import DiscoverView
 from .learn_view import LearnView
 from .levels import Level
 from .listen_view import ListenView
+from .recordings import RecordingsView
 
 WINDOW_STYLE = """
 QMainWindow, QWidget#root { background: #0b0e13; }
@@ -84,8 +85,8 @@ class MainWindow(QMainWindow):
     # numbered at the call sites: adding Learn made a literal `1` meaning the
     # listening screen the sort of thing that is right until it silently is
     # not.
-    PAGES = ("Discover", "Listen", "Aircraft", "Learn")
-    DISCOVER, LISTEN, AIRCRAFT, LEARN = range(len(PAGES))
+    PAGES = ("Discover", "Listen", "Aircraft", "Recordings", "Learn")
+    DISCOVER, LISTEN, AIRCRAFT, RECORDINGS, LEARN = range(len(PAGES))
 
     def __init__(
         self,
@@ -120,6 +121,7 @@ class MainWindow(QMainWindow):
         self.view: ListenView | None = None
         self.discover: DiscoverView | None = None
         self.aircraft: AircraftView | None = None
+        self.recordings: RecordingsView | None = None
         self.learn = LearnView(level=level)
         self._stack: QStackedWidget | None = None
         # Which page a reader on an article should be returned to.
@@ -162,7 +164,14 @@ class MainWindow(QMainWindow):
                 history=self.history,
             )
             self.aircraft = AircraftView(engine, level=level)
+            self.recordings = RecordingsView(engine.recording_dir, level=level)
             self.discover.listenRequested.connect(self._listen_to)
+            # The Recording section of the control column offers the way to
+            # the Recordings screen beside the folder the recordings land
+            # in; the listening screen asks and does not know where it goes.
+            self.view.recordingsRequested.connect(
+                lambda: self._show_page(self.RECORDINGS)
+            )
             # A saved frequency chosen from the Discover screen's copy of the
             # list window goes the same way a card does: to the listening
             # screen, with what it was saved with.
@@ -180,11 +189,13 @@ class MainWindow(QMainWindow):
             # crossing: a control's own name is the route to what it means.
             self.discover.helpRequested.connect(self._explain)
             self.view.helpRequested.connect(self._explain)
+            self.recordings.helpRequested.connect(self._explain)
             self.learn.backRequested.connect(self._leave_learn)
             self._stack = QStackedWidget()
             self._stack.addWidget(self.discover)
             self._stack.addWidget(self.view)
             self._stack.addWidget(self.aircraft)
+            self._stack.addWidget(self.recordings)
             self._stack.addWidget(self.learn)
             layout.addWidget(self._stack, 1)
 
@@ -308,6 +319,13 @@ class MainWindow(QMainWindow):
             # settings file rather than by them. Audio carries on afterwards
             # wherever they go; this is about the launch, not about the page.
             self.engine.start_audio()
+        if self.view is not None:
+            # The Recordings screen plays recordings, and the air playing
+            # under one is two things at once. Muted through the listening
+            # screen's own Mute box, so that screen goes on saying what the
+            # speakers are doing, and this is the crossing: neither view
+            # knows the other exists.
+            self.view.hold_mute(index == self.RECORDINGS)
         if arriving is not None:
             arriving.start()
         self._stack.setCurrentIndex(index)
@@ -318,7 +336,7 @@ class MainWindow(QMainWindow):
     @property
     def _pages(self) -> tuple:
         """Every page, in nav order. `None` where the radio never started."""
-        return (self.discover, self.view, self.aircraft, self.learn)
+        return (self.discover, self.view, self.aircraft, self.recordings, self.learn)
 
     def _nav_clicked(self, index: int) -> None:
         """A nav button, as opposed to the app switching pages on its own.

@@ -21,6 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..audio import sessionlog
 from ..audio.output import AudioSink
 from ..audio.record import (
     AudioRecorder,
@@ -425,10 +426,13 @@ class Engine:
         self._audio_recorder: AudioRecorder | None = None
         self._iq_recorder: IqRecorder | None = None
         self._recording_message: str | None = None
-        # Repro-Radio owns its own folder under the recordings directory: an
-        # unattended session produces far more files than the two the buttons
-        # make, and mixing them into one folder would bury the recording
-        # somebody took deliberately.
+        # Unattended recordings go in the recordings directory itself, beside
+        # the raw IQ captures the button makes. They used to have a folder of
+        # their own, from when a manual audio recording lived at the root and
+        # would have been buried among them; now the two kinds of file carry
+        # different prefixes and sort into two blocks, and what is *derived*
+        # from a recording - the songs, the re-cut audio - is what gets a
+        # folder each. See Amendment 24 in docs/PLAN.md.
         self.repro_settings = ReproSettings()
         self._repro: ReproRadio | None = None
         self._capture: _Capture | None = None
@@ -589,9 +593,9 @@ class Engine:
         # tidy up. A truncated header makes the file unplayable, which would
         # lose the whole recording rather than its last block.
         self._end_recording(audio=True, iq=True)
-        # Same reasoning, and one more: Repro-Radio has a file open under a
-        # name that says "recording", and closing it here is what gives it
-        # the end time in its name.
+        # Same reasoning, and one more: the unattended recorder has a file
+        # open under a name that says "recording", and closing it here is
+        # what gives it the end time in its name.
         self._end_repro()
         self._stop.set()
         if self._thread is not None:
@@ -1003,7 +1007,7 @@ class Engine:
 
     @property
     def repro(self) -> ReproStatus:
-        """What Repro-Radio is doing, or a blank status when it is off.
+        """What the unattended recorder is doing, or a blank status when off.
 
         The object is kept after a session ends rather than dropped, so the
         reason it ended - the session limit, a full disk - survives to be
@@ -2535,7 +2539,7 @@ class Engine:
     def _begin_repro(self) -> None:
         if self._repro is None:
             self._repro = ReproRadio(
-                self.recording_dir / "Repro-Radio",
+                self.recording_dir,
                 self.repro_settings,
                 self.recording_limits,
                 rate=demod.AUDIO_RATE,
@@ -2561,31 +2565,44 @@ class Engine:
         )
 
     def _service_repro(self, audio: np.ndarray) -> None:
-        """Hand Repro-Radio the block, with what the station says about it.
+        """Hand the recorder the block, with what the station says about it.
 
         Fed the audio from *before* the volume and the limiter - see
         `AudioChain.body` - because an unattended recording that carries the
         volume the listener happened to leave the app at is a folder of files
         nobody can use.
 
-        The RDS snapshot is taken only when song capture is on, and never
-        during an HD session: the analog path is not running then, so what
-        the receiver last decoded is minutes old and belongs to whatever was
-        being listened to before.
+        What the station says about itself goes into the notes written
+        beside every recording, and which signal is asked depends on which
+        one is being listened to. During an HD session it is the digital
+        signal's Program Service Data - the station's name, and the artist,
+        title and album as labelled fields - and never RDS: the analog path
+        is not running then, so what the receiver last decoded is minutes
+        old and belongs to whatever was being listened to before. A half-hour
+        recording of 96.5 MHz through HD once went into its notes with no
+        station in it at all, because this only ever asked RDS.
 
         Only *settled* RadioText is handed over. The screen is welcome to
-        watch a message fill in a few characters at a time; a segmenter that
-        did would read `96.5 Jack FM - The R` as a song, and then read the
-        next four characters of the same message as a different one.
+        watch a message fill in a few characters at a time; the notes are
+        read later as data, and an extractor fed the buffer as it stood would
+        read `96.5 Jack FM - The R` as a song, and then read the next four
+        characters of the same message as a different one.
         """
         repro = self._repro
         if repro is None or not repro.settings.enabled:
             return
-        station = text = genre = ""
-        if repro.settings.songs and self._rds is not None and self._hd is None:
+        station = text = genre = artist = title = album = source = ""
+        pi = None
+        if self._hd is not None:
+            hd = self._hd.snapshot()
+            station, genre = hd.name, hd.genre
+            artist, title, album = hd.artist, hd.title, hd.album
+            source = sessionlog.SOURCE_HD
+        elif self._rds is not None:
             rds = self._rds.snapshot()
-            station, genre = rds.name, rds.pty_name
+            station, genre, pi = rds.name, rds.pty_name, rds.pi
             text = rds.text if rds.text_steady else ""
+            source = sessionlog.SOURCE_RDS
         squelch = self._demod.squelch
         repro.feed(
             audio,
@@ -2594,6 +2611,13 @@ class Engine:
             station=station,
             radio_text=text,
             genre=genre,
+            pi=pi,
+            mode=self.mode,
+            bandwidth_hz=float(self._demod.bandwidth_hz),
+            artist=artist,
+            title=title,
+            album=album,
+            source=source,
         )
 
     def _end_recording(self, audio: bool, iq: bool) -> None:

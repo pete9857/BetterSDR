@@ -345,3 +345,123 @@ def test_the_environment_cannot_be_deleted_by_the_python_inside_it(
     assert setup.remove_environment() == 1
     assert sandbox.exists()
     assert "inside the environment" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------
+# A dependency Windows will not load
+# --------------------------------------------------------------------------
+#
+# The driver is not the only unsigned thing on the machine. Every compiled
+# extension in NumPy, SciPy and Qt is unsigned too, and Smart App Control
+# judges those the same way - by reputation, one file at a time, with a
+# verdict it is free to change. Observed on this machine on 2026-09-15:
+# `cython_lapack` refused on one run and `_qmc_cy` on the next, a minute
+# apart, then both loading perfectly afterwards.
+#
+# The failure matters because of where it lands. It arrives as a plain
+# `ImportError`, so the warm-path probe reads it as "not installed" and the
+# script reinstalls a package that was never missing - printing four steps
+# of progress and throwing away the one sentence that said what happened.
+
+BLOCKED_IMPORT = (
+    "Traceback (most recent call last):\n"
+    '  File "<string>", line 1, in <module>\n'
+    "ImportError: DLL load failed while importing _qmc_cy: "
+    "An Application Control policy has blocked this file."
+)
+
+
+def _refused(output: str = BLOCKED_IMPORT, code: int = 1):
+    """What `probe` gives back when the interpreter would not import."""
+    return subprocess.CompletedProcess(args=[], returncode=code, stdout="", stderr=output)
+
+
+def test_windows_refusing_a_dependency_is_told_from_a_missing_one():
+    """The sentence Windows uses is the only thing that distinguishes them."""
+    assert setup.blocked_file(BLOCKED_IMPORT) == "_qmc_cy"
+    assert setup.blocked_file("ModuleNotFoundError: No module named 'scipy'") is None
+
+
+def test_the_ctypes_spelling_of_the_same_refusal_is_recognised():
+    """`core/native.py` sees WinError 4551; an import sees only the words."""
+    assert setup.blocked_file("[WinError 4551] blocked") is not None
+
+
+def test_a_blocked_dependency_is_reported_instead_of_reinstalled(
+    sandbox, monkeypatch, capsys
+):
+    """Reinstalling cannot help, and doing it hides the reason it failed."""
+    _make_usable(sandbox)
+    monkeypatch.setattr(setup, "already_installed", lambda: False)
+    monkeypatch.setattr(setup, "probe", lambda code: _refused())
+
+    def refuse_to_install(dev):
+        raise AssertionError("reinstalled a package Windows had merely blocked")
+
+    monkeypatch.setattr(setup, "install", refuse_to_install)
+
+    assert setup.main([]) == 1
+    printed = capsys.readouterr().out
+    assert "_qmc_cy" in printed
+    assert "Smart App Control" in printed
+    assert "BetterSDR setup" not in printed
+
+
+def test_an_app_windows_would_not_start_explains_itself(sandbox, monkeypatch, capsys):
+    """The app's own traceback ends in the answer; nobody reads that far."""
+    _make_usable(sandbox)
+    monkeypatch.setattr(setup, "run", lambda command, quiet=False: 1)
+    monkeypatch.setattr(setup, "probe", lambda code: _refused())
+
+    assert setup.launch() == 1
+    assert "Run BetterSDR.cmd again" in capsys.readouterr().out
+
+
+def test_an_app_that_fails_for_its_own_reasons_is_left_alone(
+    sandbox, monkeypatch, capsys
+):
+    """Only a refusal gets a remedy. Everything else keeps its exit code."""
+    _make_usable(sandbox)
+    monkeypatch.setattr(setup, "run", lambda command, quiet=False: 3)
+    monkeypatch.setattr(setup, "probe", lambda code: _refused("KeyboardInterrupt"))
+
+    assert setup.launch() == 3
+    assert "Smart App Control" not in capsys.readouterr().out
+
+# --------------------------------------------------------------------------
+# What a remedy is allowed to say
+# --------------------------------------------------------------------------
+
+
+def test_no_remedy_tells_the_user_to_turn_smart_app_control_off(
+    monkeypatch, capsys
+):
+    """Two of these shipped saying it, and the advice does work.
+
+    That is what makes it tempting: switching Smart App Control off clears
+    every block in this file. It is still the wrong thing to print for this
+    audience - Windows will not let it be switched back on again without
+    reinstalling - so each remedy says *try it again* instead, and all four
+    places are read here rather than only the two that were wrong.
+    """
+    driver = native.driver_dir() / "rtlsdr.dll"
+
+    monkeypatch.setattr(native, "_marked_from_the_web", lambda _p: True)
+    downloaded = native._blocked_remedy(driver)
+    monkeypatch.setattr(native, "_marked_from_the_web", lambda _p: False)
+    cloned = native._blocked_remedy(driver)
+
+    setup.report_blocked("_qmc_cy")
+    dependency = capsys.readouterr().out
+
+    instructions = (ROOT / "Getting Started.txt").read_text(encoding="utf-8")
+
+    for remedy in (downloaded, cloned, dependency, instructions):
+        # Joined up first: every one of these is wrapped to a column, and
+        # the sentence was split across two lines in both of the originals.
+        spoken = " ".join(remedy.lower().split())
+        assert "turn it off" not in spoken
+        assert "turn smart app control off" not in spoken
+        assert "turn off smart app control" not in spoken
+        assert "smart app control settings" not in spoken
+

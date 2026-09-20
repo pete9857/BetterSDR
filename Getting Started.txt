@@ -171,9 +171,11 @@ Windows says an application control policy blocked a file
         Get-ChildItem -Recurse | Unblock-File
 
     then try again. If you cloned with git rather than downloading a
-    ZIP, the files carry no such mark and the cause is Smart App Control
-    itself; turn it off in Windows Security, under "App & browser
-    control", "Smart App Control settings".
+    ZIP, the files carry no such mark, and this is Smart App Control
+    being careful about a file it has not seen before. Leave it a
+    minute and run BetterSDR.cmd again, with the internet connected:
+    Windows checks files it does not recognise against its own online
+    service, and usually stops objecting once that has finished.
 
     Running the terminal as administrator does NOT help. This is
     enforced by Windows below the point at which being an administrator

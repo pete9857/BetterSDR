@@ -675,6 +675,37 @@ docs/PLAN.md.
   both load the driver as their first act. `native._open` now turns it into
   `DriverBlockedError`, a subclass of `DriverNotFoundError` so that every
   caller already handling an unusable driver gets the remedy for free.
+- **It blocks the dependencies too, one file at a time, and then changes its
+  mind.** Measured on this machine on 2026-09-15, and this one is not about
+  anything BetterSDR ships: every compiled extension in NumPy, SciPy and Qt
+  is unsigned as well, and Smart App Control judges each of them separately
+  on reputation. `cython_lapack.cp314-win_amd64.pyd` was refused at
+  10:00:09 and `scipy/stats/_qmc_cy.cp314-win_amd64.pyd` on the next run at
+  10:01:09 - each run reaching one file further into the import chain,
+  because the verdict on the previous one had settled in the meantime - and
+  by 10:05 the whole of `scipy.signal` imported perfectly. `rcont.pyd` had
+  done the same on 2026-08-30. **Nothing was reinstalled, nothing was
+  rebooted** (uptime 158 hours) **and nothing is misconfigured**: Defender
+  cloud protection is fully on (`MAPSReporting: 2`, block-at-first-seen
+  enabled), and none of these files carries a `Zone.Identifier` - pip wrote
+  them - so the Mark of the Web remedy above does not apply and there is
+  nothing for the user to unblock. It is the reputation cache going cold and
+  refilling. Waiting, or simply running it again, is the fix.
+- **A blocked dependency arrives as an ordinary `ImportError`, which is what
+  makes it dangerous.** There is no `WinError 4551` in it - only the
+  sentence *"An Application Control policy has blocked this file"* on the
+  end of `ImportError: DLL load failed while importing _qmc_cy` - so the
+  warm-path probe read it as "not installed" and would have reinstalled a
+  package that was never missing, printing four steps of progress over the
+  top of the one line that said what happened. `setup.blocked_file` matches
+  the sentence and the WinError spelling both. **The probe is not extended
+  to catch it earlier**: `import bettersdr, numpy, scipy, PySide6` never
+  reaches `scipy.signal`, which is exactly why it passed while the app
+  failed, but adding `scipy.signal` pulls `scipy.stats` in behind it and
+  costs **540 ms on every single launch** (162 ms against 700 ms, measured
+  three runs each) to catch something rare that clears itself. So
+  `blocked_dependency` runs only once something has already failed, and the
+  warm path still measures 230 ms.
 - **The difference between a machine where it loads and one where it does
   not is usually the Mark of the Web.** This machine enforces the policy
   (`VerifiedAndReputablePolicyState: 1`) and loads the same bytes without
@@ -682,7 +713,9 @@ docs/PLAN.md.
   `Zone.Identifier` stream; every file extracted from a downloaded ZIP does.
   So `native._marked_from_the_web` asks, and the remedy leads with
   `Get-ChildItem -Recurse | Unblock-File` when the answer is yes and with
-  turning Smart App Control off when it is no. **Running the terminal as
+  waiting and trying again when it is no. **No remedy this app prints
+  tells the user to turn Smart App Control off** - two of them did until
+  2026-09-15, and the audience is beginners. **Running the terminal as
   administrator does not help** - code integrity is enforced in the kernel
   against every user, elevated or not - and it is worth saying in the
   remedy, because it is the first thing anybody tries.
@@ -824,9 +857,21 @@ first and finding that everything else then simply worked. Same rule.
 ## Repro-Radio facts
 
 Measured on this machine on 2026-08-31, against synthetic stations. Same rule
-as the other fact sections: don't re-derive them. The feature ships and has
-**not yet been left running on a real station** - see the note at the end.
-Full reasoning in **Amendment 19** of docs/PLAN.md.
+as the other fact sections: don't re-derive them. Full reasoning in
+**Amendment 19** of docs/PLAN.md.
+
+**Where these facts live now (Amendment 24, 2026-09-16).** The song feature no
+longer decides anything while a song is playing. It reads songs out of a
+*finished* recording and the notes written beside it (`audio/extract.py`), so
+every threshold below still holds as a measurement but the *machine* it
+describes has moved: the segmentation rules (`TAG_GAP_S`, the two shares, the
+music-window placement) run over a recording's `.rrlog` in `extract.py`, and
+the live-writer facts - the rolling buffer, `WRITE_LAG_S`, the backwards clamp
+- are historical. There is no 42 MB buffer any more; the number that sized it
+is the number that now sizes how far back a boundary may reach in the notes.
+`audio/repro.py` keeps only the clip recorder, the caps and the verdict tick
+that fills the notes. Read those two sentences before treating anything below
+as a description of current code.
 
 - **MP3 has no header to fix at the end, and that is why the naming works.**
   A file is a run of frames, so a recording cut short by a crash is a playable
@@ -1114,10 +1159,57 @@ them.
   what they remember hearing. The year is in the file's own date. Two files
   landing on one name across a daylight-saving change are numbered by
   `_free_path`.
+- **A recording is cut without a decoder, and the bit reservoir reaches two
+  frames back, not one.** Measured 2026-09-15 on what `lameenc` writes at
+  these rates: `main_data_begin` averages 475 bytes of a possible 511 against
+  a main-data area of 444 bytes a frame in stereo and 267 in mono, so the
+  first frame after any cut needs the two before it, and a decoder given
+  neither mutes it. One frame in eight hundred reaches nowhere, so waiting for
+  one is no use. `audio/cut.py` therefore begins every cut `LEAD_FRAMES` (two,
+  48 ms) early, and the audio that was asked for decodes whole. A cut is
+  otherwise the source's bytes between two frame boundaries - 480 bytes a
+  frame in stereo and 288 in mono at 48 kHz, with no padding, so the tests
+  check it by multiplication rather than by trusting the index. Indexing runs
+  at about 2 ms per five thousand frames, a four-hour session in a quarter of
+  a second.
+- **`lameenc` writes no Xing or Info frame**, so a recording is frames from
+  its first byte; the `LAME` string found in the first kilobyte is ancillary
+  data inside a frame, not a header. The recorder's clock and the file's are
+  offset by LAME's stated delay, 576 samples of its own and 529 of the
+  decoder's, which nothing here can measure - that would take a decoder - and
+  being wrong about it costs one frame.
+- **An HD session has no RDS, and the notes were blank for a half hour
+  because of it.** Measured 2026-09-16 on the first real recording the
+  extractor was given: thirty minutes of 96.5 MHz, 1755 verdict lines, no
+  `text`, no `station`, no song found. The HD Radio switch was on in the
+  settings file, the station carries HD, and the 19-second clip taken just
+  before it shows the moment: RadioText, station name, PI and genre blank
+  in one instant at t=12.37 while the level stepped from -8.8 dB to
+  -13.9 dB - nrsc5's audio replacing the analog path. There is no
+  demodulator during an HD session (see the HD Radio facts), so there is no
+  multiplex to read RDS from, and `_service_repro` knew that and skipped
+  the RDS snapshot - but nothing gave it the digital signal's own metadata
+  instead. **The digital signal's Program Service Data is the better
+  source**, and is what the notes now carry (`song` events with `artist`,
+  `title`, `album`; `source` on every station line): the fields arrive
+  already apart and in order, so none of the field-order learning or the
+  slogan lifetime that RadioText needs applies to them. Two things about
+  them are reasoned, not measured, and are what the next HD recording
+  should check: nrsc5 prints `Title:` and `Artist:` on separate lines, so
+  the notes hold a title beside the previous song's artist for a moment
+  and `extract.SETTLE_S` (3 s) treats a claim corrected that soon as one
+  announcement; and a station with nothing playing may write its slogan
+  into the title field, which `songtag.tagged` catches only where the
+  station's name or dial position is in it, leaving the rest to the
+  music-share test as before. The recording's level through the HD path
+  also reads about 4-5 dB below the analog one in the `v` lines (-13 dB
+  against -9 dB over a half hour each), which is the step above and not a
+  fault.
 - **What has not been seen yet.** A station that writes `Artist - Title`
-  after its own slogan, which is the case the order learner exists for; and a
+  after its own slogan, which is the case the order learner exists for; a
   station whose slogan carries no dial position, where recognising it costs
-  two songs.
+  two songs; and any HD station's Program Service Data at all through the
+  recorder.
 
 ## HF and sample-rate facts
 

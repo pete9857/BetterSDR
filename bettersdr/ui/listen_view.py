@@ -366,7 +366,7 @@ def _spin(
     return box
 
 
-# What the two Repro-Radio caps offer, in minutes. Fixed choices rather than a
+# What the recorder's two caps offer, in minutes. Fixed choices rather than a
 # pair of hours-and-minutes spin boxes: two numbers per cap is four fields in a
 # 272 px column, and nobody has ever wanted a recording that runs for 1 h 47 m.
 _REPRO_CLIP_LIMITS: tuple[tuple[str, int], ...] = (
@@ -377,7 +377,7 @@ _REPRO_CLIP_LIMITS: tuple[tuple[str, int], ...] = (
     ("2 hours", 120),
     ("4 hours", 240),
 )
-# What Repro-Radio writes. Two entries and no more: the trade is size against
+# What the recorder writes. Two entries and no more: the trade is size against
 # fidelity and everything else - the bit rate, the band limit, the tags - is
 # decided from that one answer rather than offered as four more rows.
 _REPRO_FORMATS: tuple[tuple[str, str], ...] = (
@@ -433,6 +433,10 @@ class ListenView(QWidget):
     # this view has no idea the Learn screen exists, the same as it has no
     # idea the Discover screen does.
     helpRequested = QtSignal(str)
+    # Somebody pressed the button in the Recording section that goes to the
+    # Recordings screen. Same shape, for the same reason: what is made from
+    # a recording is a page of its own, and this view does not know which.
+    recordingsRequested = QtSignal()
 
     def __init__(
         self,
@@ -468,6 +472,11 @@ class ListenView(QWidget):
         # frequency can use it whichever decoder happened to find it.
         self._station_name = ""
         self._manager: FrequencyManager | None = None
+        # Whether the Mute box is ticked on the Recordings screen's behalf,
+        # and whether it was ticked before that - so only what was taken is
+        # given back.
+        self._mute_held = False
+        self._mute_before_hold = False
         # Whether this build has an HD Radio decoder at all. Asked once: it
         # is a look at the filesystem, and the answer cannot change while the
         # app is running.
@@ -995,15 +1004,20 @@ class ListenView(QWidget):
         section.add_wide(self.pager, Level.STANDARD, topic="pager")
 
     def _build_repro_section(self) -> None:
-        """Unattended recording, and songs off a broadcast station.
+        """Unattended recording of whatever comes out of this frequency.
 
-        A section of its own rather than two more rows under Recording,
-        because the two buttons there are things you press and let go of and
-        this is a thing you leave running. The caps come first and the switch
-        last, in the order somebody actually decides them: how long am I
-        leaving this, and then, right, go.
+        A section of its own rather than two more rows under the tuning
+        controls, because the IQ button there is a thing you press and let
+        go of and this is a thing you leave running. The caps come first and
+        the switch last, in the order somebody actually decides them: how
+        long am I leaving this, and then, right, go.
+
+        It was called Repro-Radio while it also cut songs out of the
+        broadcast as it ran. Songs are read out of a finished recording and
+        its notes now - see Amendment 24 in docs/PLAN.md - so what this
+        section does is record, and that is what it is called.
         """
-        section = self.panel.section("Repro-Radio", Level.STANDARD)
+        section = self.panel.section("Recording", Level.STANDARD)
 
         self.repro_clip_limit = QComboBox()
         for caption, minutes in _REPRO_CLIP_LIMITS:
@@ -1016,18 +1030,18 @@ class ListenView(QWidget):
         section.add(
             "Maximum recording time",
             self.repro_clip_limit,
-            topic="repro-radio",
+            topic="recording",
         )
 
         self.repro_session_limit = QComboBox()
         for caption, minutes in _REPRO_SESSION_LIMITS:
             self.repro_session_limit.addItem(caption, minutes)
         self.repro_session_limit.setToolTip(
-            "How long the whole session runs before Repro-Radio switches "
+            "How long the whole session runs before the recorder switches "
             "itself off."
         )
         self.repro_session_limit.activated.connect(self._repro_settings_changed)
-        section.add("Stop after", self.repro_session_limit, topic="repro-radio")
+        section.add("Stop after", self.repro_session_limit, topic="recording")
 
         self.repro_hang = QDoubleSpinBox()
         self.repro_hang.setRange(0.0, 30.0)
@@ -1040,40 +1054,59 @@ class ListenView(QWidget):
             "in a conversation does not end up as two files."
         )
         self.repro_hang.valueChanged.connect(self._repro_settings_changed)
-        section.add("Hang time", self.repro_hang, Level.EXPERT, topic="repro-radio")
+        section.add("Hang time", self.repro_hang, Level.EXPERT, topic="recording")
 
         self.repro_format = QComboBox()
         for caption, value in _REPRO_FORMATS:
             self.repro_format.addItem(caption, value)
         self.repro_format.setToolTip(
-            "Compressed files are about a fifth the size and carry the song "
-            "name inside them. Raw files are exactly what the radio produced, "
-            "which is what you want if you are going to measure them."
+            "Compressed files are about a fifth the size, and a song cut out "
+            "of one later carries its name inside it. Raw files are exactly "
+            "what the radio produced, which is what you want if you are going "
+            "to measure them."
         )
         self.repro_format.activated.connect(self._repro_settings_changed)
-        section.add("Save as", self.repro_format, topic="repro-radio")
-
-        self.repro_songs = QCheckBox("Save songs separately")
-        self.repro_songs.setToolTip(
-            "On an FM station that sends song information, save each song as "
-            "its own file, named and tagged from what the station transmits."
-        )
-        self.repro_songs.toggled.connect(self._repro_settings_changed)
-        section.add_wide(self.repro_songs, topic="repro-songs")
+        section.add("Save as", self.repro_format, topic="recording")
 
         self.repro_button = _button("Record everything on this frequency", True)
+        # What it does not do is said here, before it starts: a feature that
+        # runs unattended states its limits up front. Songs used to be saved
+        # as the session ran; now they are cut out of the finished recording,
+        # and somebody who leaves this running overnight expecting a folder
+        # of songs in the morning should have been told.
+        self.repro_button.setToolTip(
+            "Record this frequency until you stop it or it reaches its "
+            "limits, with notes beside each file saying what the station "
+            "said and when. Songs are cut out of a finished recording "
+            "afterwards, not while it runs."
+        )
         self.repro_button.toggled.connect(self._repro_toggled)
-        section.add_wide(self.repro_button, topic="repro-radio")
+        section.add_wide(self.repro_button, topic="recording")
 
         # Above the status line rather than below it, because that line comes
         # and goes with the session and a button that moves out from under the
         # pointer is worse than one a row higher.
         self.repro_open = _button("Open recording folder")
         self.repro_open.setToolTip(
-            "Show the files Repro-Radio has written, in a folder window."
+            "Show the recordings and their notes, in a folder window."
         )
         self.repro_open.clicked.connect(self._open_repro_folder)
-        section.add_wide(self.repro_open, topic="repro-radio")
+        section.add_wide(self.repro_open, topic="recording")
+
+        # What can be made from a recording is a screen of its own, and the
+        # way there is offered beside the folder as well as on the nav bar,
+        # because this section is where the recordings are made: showing
+        # somebody the files and offering to work on them are different
+        # requests. At every level, because it is a file operation and not
+        # a radio control.
+        self.repro_work = _button("Extract songs or remove silence...")
+        self.repro_work.setToolTip(
+            "Go to the Recordings screen: pick recordings and cut the songs "
+            "out of them, or write them again without their silence and static. "
+            "The radio is muted while that screen is showing."
+        )
+        self.repro_work.clicked.connect(self.recordingsRequested.emit)
+        section.add_wide(self.repro_work, Level.SIMPLE, topic="recordings")
 
         self.repro_status = QLabel("")
         self.repro_status.setWordWrap(True)
@@ -1358,10 +1391,9 @@ class ListenView(QWidget):
         self.stereo.setChecked(bool(settings["stereo"]))
         self.stereo_blend.setChecked(bool(settings["stereo_blend"]))
         self.hd.setChecked(bool(settings["hd"]) and self._hd_available)
-        # Repro-Radio's own switch is deliberately absent: see `settings.py`.
+        # The recorder's own switch is deliberately absent: see `settings.py`.
         # What it should do once it is switched on is remembered; whether it
         # is running is not.
-        self.repro_songs.setChecked(bool(settings["repro_songs"]))
         self.repro_hang.setValue(float(settings["repro_hang_s"]))
         wanted = self.repro_format.findData(str(settings["repro_format"]))
         self.repro_format.setCurrentIndex(max(0, wanted))
@@ -1398,7 +1430,6 @@ class ListenView(QWidget):
             stereo=self.stereo.isChecked(),
             stereo_blend=self.stereo_blend.isChecked(),
             hd=self.hd.isChecked(),
-            repro_songs=self.repro_songs.isChecked(),
             repro_format=self.repro_format.currentData(),
             repro_hang_s=self.repro_hang.value(),
             repro_max_clip_minutes=self.repro_clip_limit.currentData(),
@@ -1972,7 +2003,6 @@ class ListenView(QWidget):
         """What the controls currently say, as the engine's own settings."""
         return repro.ReproSettings(
             enabled=self.repro_button.isChecked(),
-            songs=self.repro_songs.isChecked(),
             file_format=str(self.repro_format.currentData()),
             hang_s=float(self.repro_hang.value()),
             max_clip_s=float(self.repro_clip_limit.currentData()) * 60.0,
@@ -1990,13 +2020,13 @@ class ListenView(QWidget):
             self.engine.stop_repro()
 
     def _open_repro_folder(self) -> None:
-        """Show the Repro-Radio folder in the system file browser.
+        """Show the recordings folder in the system file browser.
 
         The folder is made first: it does not exist until a session has
         written something, and a button that silently does nothing on a
         machine that has never recorded is the one failure nobody reports.
         """
-        folder = self.engine.recording_dir / "Repro-Radio"
+        folder = self.engine.recording_dir
         try:
             folder.mkdir(parents=True, exist_ok=True)
         except OSError as error:
@@ -2017,7 +2047,7 @@ class ListenView(QWidget):
     def _refresh_repro(self) -> None:
         """Say what it is doing, and take the button back up if it stopped.
 
-        Repro-Radio ends itself when it reaches its session limit, fills the
+        The recorder ends itself when it reaches its session limit, fills the
         disk or cannot open a file, so the button is driven from what the
         engine reports rather than from what was last clicked - the same rule
         as the raw IQ button, and for the same reason: a control claiming to
@@ -2039,21 +2069,13 @@ class ListenView(QWidget):
                 parts.append(f"{_duration(status.session_remaining)} left")
         if status.clips:
             parts.append(f"{status.clips} files")
-        if status.songs_enabled:
-            if status.song_title:
-                parts.append(f"Song: {status.song_title}")
-            elif status.radio_text:
-                # The station is sending something and it is not a song - its
-                # slogan, its phone number, the name of whoever is on after
-                # the news. Showing it is the difference between "this station
-                # does not say what it plays" and "the app is not listening",
-                # which otherwise read identically on this line.
-                parts.append(f'Station sends "{_short(status.radio_text)}"')
-            elif status.enabled:
-                parts.append("No song information yet")
-            if status.songs_saved:
-                parts.append(f"{status.songs_saved} songs kept")
-        # A middle dot rather than a hyphen: every song title on this line
+        if status.recording and status.radio_text:
+            # What the station says it is playing, while it is being
+            # recorded. Worth showing for its own sake, and it is also the
+            # visible sign that the notes beside the file have something in
+            # them for the song extractor to work from later.
+            parts.append(f'Station sends "{_short(status.radio_text)}"')
+        # A middle dot rather than a hyphen: a song title on this line
         # already contains " - ", and joining with the same thing makes the
         # artist and the count either side of it read as one phrase.
         text = " · ".join(parts)
@@ -2093,11 +2115,11 @@ class ListenView(QWidget):
         runs low, and a button left pressed after that would be the app
         claiming to be recording when it is not.
 
-        Only raw IQ is driven from here now. Recording the *audio* is
-        Repro-Radio's, which does it better than a button ever did - gated on
-        the squelch, capped in two directions, and taken ahead of the volume
-        control so a folder of files is not recorded at whatever the slider
-        happened to be at.
+        Only raw IQ is driven from here now. Recording the *audio* is the
+        Recording section's, which does it better than a button ever did -
+        gated on the squelch, capped in two directions, and taken ahead of
+        the volume control so a folder of files is not recorded at whatever
+        the slider happened to be at.
         """
         status = self.engine.recording
         active = status.iq_path is not None
@@ -2192,6 +2214,26 @@ class ListenView(QWidget):
 
     def _tune_to_bookmark(self, entry: Bookmark) -> None:
         self.tune_to(entry.frequency_hz, entry.mode, entry.bandwidth_hz)
+
+    def hold_mute(self, held: bool) -> None:
+        """Mute the radio for the Recordings screen, and give it back after.
+
+        That screen plays a recording to find where a song begins, and the
+        air playing under it is two things at once. Muted through the Mute
+        box rather than behind it, so this screen goes on saying what the
+        speakers are doing, and given back only what was taken: somebody
+        who had Mute ticked before is left with it ticked, and a Mute they
+        unticked while the hold was on is theirs. Called on every page
+        change by the window, so holding twice is once - a second call must
+        not remember the mute it made as the user's own.
+        """
+        if held and not self._mute_held:
+            self._mute_before_hold = self.mute.isChecked()
+            self.mute.setChecked(True)
+        elif not held and self._mute_held:
+            if not self._mute_before_hold and self.mute.isChecked():
+                self.mute.setChecked(False)
+        self._mute_held = held
 
     # -- recently played ---------------------------------------------------
 

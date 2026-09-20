@@ -258,16 +258,18 @@ def _blocked_remedy(path: Path) -> str:
         ]
     else:
         lines += [
+            "Try again in a minute, with the internet connected. Windows",
+            "checks files it does not recognise against its own online",
+            "service, and often stops objecting once that has finished.",
+            "",
             "To see exactly which file was refused, in an administrator",
             "PowerShell:",
             "",
             "    Get-WinEvent -LogName Microsoft-Windows-CodeIntegrity/Operational"
             " -MaxEvents 40",
             "",
-            "The only way past it is to turn Smart App Control off, under",
-            "Windows Security > App & browser control > Smart App Control",
-            "settings. Windows will not let you turn it back on afterwards",
-            "without reinstalling, so it is worth being sure.",
+            "If it happens every single time, that is worth reporting",
+            "rather than working around: the event above names the file.",
         ]
     lines += [
         "",

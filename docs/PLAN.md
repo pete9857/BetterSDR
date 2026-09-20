@@ -3634,3 +3634,727 @@ Three of FLEX's four modes remain synthetic only; see docs/FACTS.md for
 which and what has been seen of each. And the stream has been measured on
 one window width: the transfer sizing at a narrow window is arithmetic, not
 a measurement.
+
+## Amendment 24 — Songs read off a recording, not off the air (2026-09-15)
+
+*Written in the shape of Amendment 1: why, what is decided, and what it does
+not achieve. **All six steps of the sequencing below are built** - see
+"Progress" at the end for what each one turned out to be, and for what has
+and has not met air.*
+
+### Why
+
+Repro-Radio decides what a song is while the song is still playing, and
+nearly everything difficult about it follows from that one choice rather than
+from the problem.
+
+A station's RadioText is late at both ends, so the audio has to be held in a
+rolling buffer and the boundary placed backwards into it — `_Preroll` is
+`MAX_BACKUP_S + LAZY_OPEN_S`, 110 seconds of stereo float, 42 MB, allocated
+for the whole session. The writer deliberately runs `WRITE_LAG_S` behind real
+time, and `WRITE_LAG_S` is `MAX_BACKUP_S` is `TAG_GAP_S` is 90 s, all three
+pinned together because an MP3 is a stream of frames and there is no going
+back into one. `_ended_now`, `_announced_at`, `_stopped_at`,
+`_ensure_song_file` and the lazy open are all machinery for writing into the
+past.
+
+None of that is the hard part of the problem. It is the cost of answering the
+question early.
+
+Two faults are worse than a cost, because no amount of care in the live path
+can remove them:
+
+- **The station's field order is learnt too late.** 96.5 writes
+  `Slogan - Title - Artist` nine times in twelve and the other way three,
+  and nothing in the string says which. `TextTracker._artist_at` settles the
+  order the first time an artist turns up with a second song, and until then
+  every song is named on a guess. Offline, the template is a fact about the
+  whole session, known before anything is named.
+- **The slogan/title separator needs a lifetime.** A slogan is told from a
+  title by still turning up after longer than a song could last and never
+  once staying up as long as it takes to announce one. That is a measurement
+  over fifteen minutes, so the first fifteen minutes of every session are
+  spent without it — the limitation stated at the end of the Repro-Radio
+  section of docs/FACTS.md and asserted by
+  `test_the_station_is_only_learnt_after_a_song_has_gone_by`. Offline it does
+  not exist.
+
+And the recording already exists. `ReproSettings.songs` is a sub-switch of
+`enabled`, and `feed()` calls `_service_clip` before `_service_songs`
+unconditionally — so whenever song capture is running, a continuous clip of
+the whole session is already being written. Nothing new has to be recorded.
+What is missing is a note of what the station was saying at each moment.
+
+### Decision
+
+The recorder stops identifying songs and becomes a recorder that keeps notes.
+A separate extractor reads a finished recording and its notes and writes the
+songs. The live path is **replaced**, not duplicated.
+
+Four new modules, all of them Qt-free except the last:
+
+```
+audio/sessionlog.py   writing and reading the companion file
+audio/cut.py          frame-accurate slicing and joining, no decoder
+audio/extract.py      the two rules over a timeline: songs, and dead air
+ui/recordings.py      the window that picks files and runs them
+```
+
+`repro.py` keeps the clip recorder, the caps, the disk guard and the
+interruption handling, and gains a log writer. It loses `_Preroll` and the
+whole song state machine — roughly half of its 1198 lines. The *rules* are
+not deleted; they move to `extract.py`, where they run over a timeline
+instead of over a live feed. `songtag.py` is unchanged apart from being given
+a pre-pass over the whole session before it names anything.
+
+### The companion file
+
+`RR-98.500MHz-0915143012-0915151012.rrlog` beside the audio, same stem, JSONL,
+one object a line, **flushed as it is written**. That is the same property
+that makes the MP3 naming work: a session cut short by a crash leaves a log
+that is merely shorter than intended, and a log that had to be closed properly
+to be readable would be the one thing in the feature that could not survive a
+crash.
+
+Times are seconds from the first audio sample written to the clip, counted in
+**frames divided by the rate — never from a wall clock**. The extractor seeks
+into the file by time, and the file's own time base is frames. `_Preroll`'s
+docstring already makes this exact point for the live buffer: `audio/output.py`
+resamples by up to 0.5% to track the sound card, so across an hour the wall
+clock and the file disagree by seconds.
+
+| event | when | carries |
+|---|---|---|
+| `meta` | first line | format, rate, channels, centre, mode, bandwidth, PI, station, app version, the settings in force |
+| `text` | on change | the settled RadioText — `text_steady` gated exactly as `_service_repro` gates it now |
+| `song` | on change | the artist, title and album the station *tagged* — HD Radio's Program Service Data; added 2026-09-16, see Progress |
+| `v` | every `VERDICT_EVERY_S` | a `scan/voice.py` verdict: kind and confidence |
+| `sq` | on each edge | squelch opened or closed, at the exact transition |
+| `gap` | on interrupt | something else had the radio, and for how long |
+| `end` | last line | why the clip closed |
+
+The verdict tick is what `_measure` already computes once a second off 0.8 s
+of audio; it is written down instead of being accumulated in memory. Squelch
+edges are logged as *edges* rather than sampled, because a gate that opened
+between two ticks is a transmission the sampler would place up to a second
+wrong, and a second is the start of a word.
+
+The log is written whenever a recording is running. There is no switch for it:
+it is a few kilobytes an hour, it is what makes a recording worth keeping, and
+a switch would mean a folder where some files can be worked on and some
+cannot, for a reason the user chose months ago and has forgotten.
+
+### Cutting without a decoder
+
+`lameenc` encodes and `mutagen` tags. **Nothing in the project decodes MP3**,
+there is no pure-wheel decoder worth adding, and a bundled `ffmpeg.exe` is
+exactly what Amendment 17 forbids. So the extractor never decodes anything.
+
+An MP3 is a run of frames of 1152 samples — 24 ms at 48 kHz — so a song is
+extracted by copying frames between two boundaries byte for byte. No
+re-encode, no generation loss, no new dependency, and 24 ms of boundary
+precision against boundaries currently placed to the nearest second. Joining
+is the same operation in reverse, because a run of frames is what an MP3 is.
+WAV cuts and joins on a sample.
+
+The bit reservoir is the one artefact: a frame may reference bits carried
+over from the frame before it, so the first frame after a cut can decode
+slightly wrong. One frame, 24 ms, and it lands in the pre-roll ahead of the
+kept audio rather than in the audio itself.
+
+This is also why the verdicts go in the log rather than being computed at
+extraction time. With them there, the extractor needs no audio at all to
+decide *where* the boundaries are; it touches the file only to slice it. What
+is given up is re-running with a changed `voice.py` — the thresholds built on
+top of the verdicts (`MIN_MUSIC_SHARE`, `MAX_SPEECH_SHARE`, `TALK_SHARE`,
+`TAG_GAP_S`) all stay re-runnable, because they are computed *from* the
+verdict stream. Freezing the measurement and not the rules is the right way
+round.
+
+### Remove silence and static
+
+The second feature is the same machine with a different rule, which is why it
+belongs in this amendment rather than a later one.
+
+`scan/voice.py` already answers with `NOISE` and `SILENCE` beside `VOICE`,
+`MUSIC`, `TONE` and `DATA`. So "dead air" is not a new measurement — it is
+the verdict stream read for a different purpose. A segment is **kept** where
+the squelch was open, or where the verdict is something other than silence or
+static; everything else goes.
+
+That is deliberately not just a level gate, and outside the FM band it is the
+whole point. A live squelch is a threshold guessed before the session from a
+noise floor that had not been measured yet, and static loud enough to hold the
+gate open is still static. Offline, the threshold can be chosen with the whole
+recording's statistics in hand, and the character of the audio is available as
+well as its level.
+
+Three numbers it needs that the song rule does not: a pre-roll and hang either
+side of each kept span, so a transmission does not lose the start of its first
+word; a minimum kept length, so a click is not promoted to a file; and a
+minimum *gap* length, so the pause between two words is not cut out.
+
+Output is the user's choice of two, because the segment finder is identical
+and only the writing differs:
+
+- **Compacted** — one file, the dead air removed. What a long broadcast or a
+  quiet channel wants.
+- **Per transmission** — one timestamped file each, the way a scanner log
+  reads. What marine, airband and walkie-talkie traffic wants.
+
+Neither writes over the original. The recording is the measurement; what comes
+out of it is derived, and a derived file that destroyed its source would be
+the one place in the app where a second opinion becomes impossible.
+
+### The panel goes back to being a recorder
+
+The control panel section is relabelled from **Repro-Radio** to **Recording**,
+and the `Save songs separately` checkbox is removed outright.
+
+That is not tidying up after the refactor; it is the refactor showing up on
+screen. "Repro-Radio" was a name for the song feature, and with songs pulled
+out of a finished file there is nothing live left for the name to describe.
+What the section now does is record a frequency unattended — which is what
+`Recording` says and what the button beneath it already said.
+
+Concretely, in `listen_view._build_repro_section` (`listen_view.py:997`):
+
+- `panel.section("Repro-Radio", …)` becomes `panel.section("Recording", …)`.
+- `self.repro_songs` and its `add_wide(…, topic="repro-songs")` row go.
+- `ReproSettings.songs` goes, with it `_service_repro`'s `if repro.settings.songs`
+  branch and the `repro_songs` key in `core/settings.py`. Settings files in the
+  wild carry that key; the loader already ignores what it does not know, and
+  that is the behaviour to check rather than to add.
+- `ReproStatus` loses `songs_enabled`, `song_title`, `song_seconds`,
+  `songs_saved`, `songs_skipped` and `last_song`. `radio_text` **stays** — the
+  station naming itself is worth showing while recording, and it is now also
+  the visible sign that the log has something in it.
+- `repro_open` ("Open recording folder") stays, and the new window's button
+  goes beside it.
+
+One thing this touches that is easy to miss: `topic="repro-songs"` is the
+only user of that glossary slug, so removing the row orphans the article —
+harmless by itself, but `ui/learn/glossary.yaml`'s `repro-radio` article
+describes a feature that has moved, and `tests/test_learn.py` reads every
+`topic=` in `ui/`, so the rename has to be made there in the same pass.
+
+### Where the files go
+
+The `Repro-Radio/` subfolder goes with the name. Three folders, one for what
+was recorded and one for each thing that can be made from it:
+
+```
+~/BetterSDR Recordings/                 the raw tracks, and their .rrlog files
+~/BetterSDR Recordings/Songs/           what the song extractor wrote
+~/BetterSDR Recordings/Re-Cut audio/    what the silence remover wrote
+```
+
+The shape says what the feature is: a recording at the top, and the derived
+things one level down, each named for the question it answers. It also means a
+user who never runs an extractor sees one folder of recordings and nothing
+else.
+
+`engine.py:428` carries a comment justifying the old subfolder — "an
+unattended session produces far more files than the two the buttons make, and
+mixing them into one folder would bury the recording somebody took
+deliberately." That reasoning is now half stale and half still true, and the
+difference matters:
+
+- **Stale**, because there is no manual audio recording any more. Amendment 22
+  removed the Record audio button, so what the buttons leave at the root is
+  **IQ** — `BetterSDR_20260828_143000Z_98500000Hz_IQ.wav` against a clip's
+  `RR-162.550MHz-0831143012-0831143145.mp3`. Two prefixes, two obviously
+  different kinds of file, sorting into two blocks in a folder window. They can
+  share a folder without either being lost in the other.
+- **Still true**, because of the squelch. A four-hour session on a broadcast
+  station is four files at the hourly cap. A busy marine or walkie-talkie
+  channel opens a new clip every time the hang expires, which is hundreds in an
+  afternoon, and an IQ capture taken deliberately *would* be buried among them.
+  That is exactly the case "remove silence" exists for, and the honest answer is
+  that the per-transmission output belongs in `Re-Cut audio/` — where hundreds
+  of files are the point — rather than at the root. Whether the *clip recorder*
+  should also stop making a file per transmission and instead write one
+  continuous track for the extractor to cut up is worth deciding then, not now:
+  it would make the root tidy by construction and it is a change to a path that
+  currently works.
+
+**There is no migration, and that is a decision rather than an omission.**
+Asked directly, the user said the recordings already on disk are not worth
+keeping. So the new layout is simply written to, the old `Repro-Radio/` folder
+is left where it is for the user to delete, and no code is written to move
+files, count what was moved, or recover from a half-finished move.
+
+That is worth stating because the alternative is not free. `SongLibrary`
+counts copies from the filesystem deliberately, so that pruning a folder is
+noticed — which means a migration that moved `Repro-Radio/Songs/` without its
+index, or moved half of it, would silently let every song already saved earn
+five more copies. A migration step here would be more code than the feature it
+served, written against files nobody wants. If this changes and the old folder
+does need to come across, it is a one-off script and not a first-run path.
+
+### The Recordings window
+
+`ui/recordings.py`, a `QDialog` on the model of `ui/freq_manager.py` — a list,
+a few buttons, and all the interesting decisions in a Qt-free module
+underneath. Opened from the Recording section of the control panel, beside
+`repro_open` (`listen_view.py:1071`), which stays: showing somebody the folder
+and offering to work on what is in it are different requests.
+
+Not a fifth page. `MainWindow.PAGES` is four screens somebody lives on, and
+this is a thing done occasionally and then closed. *(Overtaken: it became
+the fifth page on 2026-09-20, once the songs pane had moved in under the
+list. See the progress note at the end of the amendment.)*
+
+A row per recording, reading its log rather than its audio, so the list is
+instant however many hours are in the folder: frequency, when, how long, what
+station named itself, how many songs the log's text events suggest, and how
+much of it is dead air. Multi-select, then **Extract songs** or **Remove
+silence**. Songs land in `Songs/` through `SongLibrary.plan` exactly as now —
+only the folder it is pointed at changes, so the five-copies rule and its
+filesystem count are untouched — and re-cut audio in `Re-Cut audio/`.
+
+A recording with no log — written before this existed, or by the IQ recorder —
+is listed and disabled, with the reason on the row. Nothing may look
+clickable and then do nothing, and the honest answer here is that the app
+cannot read that file rather than that the file is uninteresting.
+
+Level gating: the window and both buttons at every level, because they are
+file operations rather than radio controls. The thresholds behind them get
+rows at Standard and Expert, in the window rather than in the forty-row
+column.
+
+### What is given up
+
+**A session no longer produces songs by itself.** You come back to a recording
+and a log, and ask for songs. That is a real change to an unattended feature
+and the screen has to say so before the session starts, not after — "a feature
+that runs unattended states its limits before it starts".
+
+Automatic extraction on clip close was considered and deliberately not taken.
+It would preserve the old contract, but it puts a long piece of work on the
+end of a recording that may itself have been ended by the session cap at four
+in the morning, and it takes back the one thing the move offline is for: that
+nothing is decided until somebody asks, with everything known.
+
+**A song across a clip rollover.** `DEFAULT_MAX_CLIP_S` is 3600, so a four-hour
+session is four files and a song can straddle a boundary. The extractor
+therefore works on a *session* — consecutive clips at the same frequency with
+no `gap` between them — rather than on a file, and the window selects and
+reports by session while the folder still holds files.
+
+### Sequencing, and the one real risk
+
+This refactors a feature that was measured working on 2026-09-10: fifteen
+minutes, five songs announced, four saved, one file each (Amendment 20). The
+risk is regressing that and not noticing, because the new path is tested
+against synthetic logs which are exactly the thing that agreed with the old
+path's bugs.
+
+So the first step is not the refactor:
+
+1. **Add the log to the live path and change nothing else.** Run a session on
+   96.5 and keep the clip, the log, and the songs the live path produced. That
+   is the ground truth everything after is checked against.
+2. `sessionlog.py` and `cut.py`, with the cutter checked byte for byte against
+   a known file.
+3. `extract.py`, run against the captured log until it reproduces step 1's
+   four songs — then with the whole-session pre-pass turned on, where it should
+   do *better*, and the difference is the measurement this amendment is for.
+4. Delete the live song path from `repro.py`, and relabel the panel.
+5. De-silence, which by then is a second rule over machinery that works.
+6. `ui/recordings.py`.
+
+A real captured log is also the test fixture the song segmenter has never had.
+`tests/synth_audio.py` fabricates what a station plays, and a synthetic
+station is what missed ADS-B's surface-versus-airborne fault. Twenty minutes
+of 96.5 as a checked-in log is a few kilobytes and a regression test for every
+number in the Repro-Radio section of docs/FACTS.md.
+
+### Progress
+
+**Step 1 was built on 2026-09-15** and has not met air. `audio/sessionlog.py`
+is the writer and the reader; `audio/repro.py` opens a log with every clip,
+closes and renames it with the clip, and deletes it with a clip too short to
+keep. The live song path is untouched, and every existing test still passes
+against it. What was built differs from the table above in three ways, each
+because the table was written before the code was:
+
+- **A `station` event** beside `meta`. The station names itself some seconds
+  after the clip opens, so `meta` carries whatever was known at that instant
+  and a change afterwards - name, PI code or programme type - is an event.
+- **`sq` carries `null` where no squelch is set**, rather than reading as
+  open. The de-silence rule wants to know that the gate was never measuring
+  anything, not be told it was open for an hour.
+- **The empty text is logged.** When the settled RadioText goes away - a new
+  message blanking the buffer - a `text` event with an empty string is
+  written, because the live tracker bounds a song by the last moment its
+  title was *up*, and that instant is otherwise lost between one message and
+  the next.
+
+Also: the verdict tick now runs whenever a clip is open, not only when song
+capture is on, off a small buffer of its own rather than the 42 MB rolling
+one; and `end` says why - `squelch`, `clip limit`, `session limit`, `stopped`,
+`retuned`, `interrupted` or `recorder` - with a `gap` event carrying the
+length of an interruption ahead of it.
+
+What step 1 still needs is the run on 96.5: a clip, its log, and the songs
+the live path produced from the same session, kept as the ground truth for
+step 3.
+
+**Step 2 was built the same day.** `audio/cut.py` walks an MP3's frame
+headers once, maps the recorder's seconds onto frames, and writes any number
+of pieces of any number of recordings into one file by copying bytes between
+frame boundaries; WAV is the same on a sample. `tests/test_cut.py` checks the
+MP3 half by arithmetic - a frame every 480 bytes in stereo and 288 in mono,
+so a cut is right when it equals the source between two multiplications -
+and has `mutagen` read what came out. Two things differ from the section
+above, both measured against the encoder rather than read:
+
+- **The bit reservoir reaches two frames back, not one**, nearly always, so a
+  cut begins two frames (48 ms) early rather than one, and the audio asked
+  for decodes intact. The measurement is in docs/FACTS.md and the number is
+  tested against the encoder, not stated.
+- **The recorder's clock and the file's differ by LAME's delay** - 1105
+  samples, a frame's worth - so `t` in the log is mapped onto a frame with
+  that offset in. Nothing here can measure it, and being wrong costs one
+  frame.
+
+`lameenc` writes no Xing or Info frame, which the section above did not know;
+a file from elsewhere that carries one has it dropped from the timeline. A
+recording cut short by a crash loses its partial last frame and nothing else.
+
+**Step 3 was built the same day, against synthetic notes.** `audio/extract.py`
+reads a folder's `.rrlog` files, groups consecutive clips at one frequency
+into sessions on one clock, runs the song rule over each session's events and
+cuts what it finds with `audio/cut.py` into a `SongLibrary`, tagged as the
+live path tagged them. The rule is the live segmenter's, ticked at every
+event in the notes instead of at every block, and its numbers moved with it:
+`TAG_GAP_S`, `TALK_GAP_S`, `TALK_SHARE`, `MAX_SONG_S`, `MIN_MUSIC_SHARE`,
+`MAX_SPEECH_SHARE`, `MUSIC_WINDOW_S`, `MUSIC_HANG_S`, `MIN_SONG_S` and
+`DEFAULT_LAG_S` are defined in `extract.py` and imported back into `repro.py`
+until step 4 deletes the live path. Checked two ways: every script
+`tests/test_repro.py` plays at the live segmenter is replayed as notes over a
+WAV of a sample ramp, so a cut is checked to the sample; and the live path is
+run on the three-song alternating-slogan programme and the extractor is
+pointed at the clip and notes it left - both modes find the same three songs
+at the same boundaries, the files a second shorter live because the writer
+ran at block resolution. Three things differ from the live rule, each on
+purpose:
+
+- **The whole session is read before anything is named.** `find_songs` feeds
+  every text event through `TextTracker` first, so the field order and the
+  slogans are known at the first song. Measured on synthetic notes: a station
+  writing `Slogan - Artist - Title` with a slogan carrying no dial position
+  names all three of its songs where the live rule lost the first two and
+  named the third backwards, and a slogan shaped like a song is idle from the
+  first minute where the live rule needed a quarter of an hour.
+  `whole_session=False` is the live behaviour, kept so the two can be
+  compared on the real recording.
+- **A boundary is no longer clamped to `MAX_BACKUP_S`.** There is no writer
+  to rewind, so a song ends exactly where its title was last up.
+- **The oldest music reading in the window is a start**, where what came
+  before it inside the window was longer than `MUSIC_HANG_S`. The live rule
+  returned "no gap found" there and fell back to the fixed lag, which lost
+  the intro the amendment says it wants: thirty seconds of talk then ten of
+  music before the title arrives now starts the song at the music.
+
+A song across a clip rollover is one file cut from two, and the notes alone
+decide everything - a four-hour session in a folder is listed without
+touching its audio, and sixteen hours of notes segment in under half a
+second. What step 3 still has not had is the run on 96.5: the comparison
+above is against the live path on a synthetic station, which is exactly the
+thing the sequencing says agreed with the old path's bugs.
+
+**Step 4 was built on 2026-09-16, and step 1's ground-truth run happened at
+the same time.** The live song path is gone from `audio/repro.py`: `_Preroll`,
+`_service_songs`, `_write_song`, `_open_song`, `_close_song`, the tag tracker,
+the lazy opener and the whole write-into-the-past machine, ~640 lines, are
+deleted. What is left is the clip recorder, the caps, the disk guard, the
+interruption handling and the log writer, plus the verdict tick moved onto a
+2 s buffer of its own - `_Recent`, a couple of seconds rather than the 42 MB
+rolling one. `ReproSettings.songs` and `ReproStatus`'s six song fields go with
+it; `radio_text` stays, because the station naming what it plays is worth
+showing while it records and is the visible sign the notes have something in
+them. The rules were not deleted - they have lived in `audio/extract.py` since
+step 3, and `repro.py` no longer imports them back. On screen the control
+panel section is relabelled `Repro-Radio` -> `Recording`, the
+`Save songs separately` checkbox is removed, the `repro-radio` glossary article
+becomes `recording` and `repro-songs` is dropped (its window is step 6), and
+the recordings move out of the `Repro-Radio/` subfolder to the root of
+`~/BetterSDR Recordings/`, beside the IQ captures - the two prefixes sort
+apart, and what is *derived* from a recording gets a folder each instead.
+`tests/test_repro.py` keeps the clip, cap, format and notes tests and loses
+the song ones; the song scripts it used to play at the live segmenter live in
+`tests/test_extract.py` now, where the last one runs the real recorder and the
+real encoder end to end and cuts three songs back out. No migration: the old
+`Repro-Radio/` folder is left for the user to delete, as decided in the
+amendment.
+
+The one thing step 4 could not do without air is retire the *live path* as the
+thing step 3 is checked against. So the ground-truth run was taken first, on
+the pre-edit code: twenty minutes of 96.5 with `songs=True`, kept as a clip,
+its `.rrlog` and the songs the live path saved. That is the fixture the
+sequencing has been asking for since step 1, and the measurement step 3 was
+always meant to end on.
+
+**Steps 5 and 6 were built on 2026-09-16, against synthetic notes and a
+synthetic station.** The dead-air rule is the section above run over the
+same timeline the song rule runs over, in `audio/extract.py` beside it:
+`find_dead_air` reads the squelch edges and the verdicts for which stretches
+had anything in them and `remove_dead_air` writes them out, compacted or one
+file per transmission, into `Re-Cut audio/`. Three things were decided in
+the building that the section above left open:
+
+- **The squelch's word is kept, and the verdicts add to it rather than
+  overrule it.** A stretch is kept where the gate was open *or* the sound
+  read as anything but silence or static - `unclear` included, because a
+  reading the classifier would not stand behind is not grounds for throwing
+  a transmission away. The section's remark that "static loud enough to
+  hold the gate open is still static" was read the other way round: a gate
+  somebody set is a decision, and what the verdicts are for is the
+  recording the gate could not see - an hour of a marine channel taken with
+  no squelch set, where the verdicts do the whole job.
+- **The three numbers are reasoned, not measured.** `MIN_KEEP_S` is the
+  recorder's own half second (`MIN_SIGNAL_S`, same argument: shorter than
+  the shortest thing anybody says, longer than a click); `MIN_GAP_S` is the
+  recorder's default hang of three seconds, which answers the same question
+  about when a pause is a pause; the margins are half a second ahead and one
+  behind, because a squelch edge is written at the block and a verdict
+  covers the second ending at it, so both bounds are already close. Every
+  one of them is a `DeadAirRule` field, and the window offers the gap from
+  Standard and the margins at Expert. A fourth came on 2026-09-20: `GAP_S`,
+  the pause a compacted file leaves between transmissions, two seconds by
+  default and offered from Standard as *Leave between transmissions*. The
+  margins alone put a second and a half between them, which is two people
+  talking over each other's tails; the pause is widened out of the
+  recording's own dead air (`extract.spaced`), after each transmission and
+  as far as the recording holds it, never synthesised - the channel's noise
+  floor is what a pause on that channel sounds like, a spliced-in stretch
+  of digital zero is more jarring than the gap it replaced, and `cut.py`
+  has no encoder to make one with. It can be no shorter than the margins
+  (`DeadAirRule.pause_s`), and per-transmission output ignores it. **None
+  of these has met air**, and the
+  verdict stream they read has only ever been checked on a broadcast
+  station: whether `scan/voice.py` calls the hang tail of a real NFM
+  transmission `silence`, and what it calls the open-squelch hiss of a
+  marine channel, is the measurement the numbers are waiting for.
+- **A selection is what compacts, not a session.** The recorder already
+  splits a squelched channel into a clip per transmission, and each is its
+  own session because a clip that ended on the squelch does not `follow`
+  the next - so "compacted" over one session of a two-way channel would be
+  that clip again. `remove_dead_air` takes the *selection* and writes one
+  compacted file per run of sessions at one frequency in one format, in the
+  order they were recorded; an afternoon of two hundred clips becomes one
+  file. A single recording with nothing to take out is refused with a
+  reason rather than copied, but a run of several is joined even where
+  nothing inside any of them was removed, because the joining is the point.
+
+`ui/recordings.py` is the window: a `QDialog` on the `freq_manager.py`
+model, opened by a new *Extract songs or remove silence...* button beside
+*Open recording folder*, at every level. One row per session off
+`extract.listing` - frequency, when, length, station, how many songs the
+notes name, how much is dead air - read from the notes alone, with what
+cannot be worked on listed greyed and the reason on its row: no notes, a
+raw IQ capture, or a recording still running. That last one is told from a
+crash's leftovers by the clock and not the name, because both carry
+`-recording` in place of an end time: a log that is still being written
+grows every second, so one that has not been touched for `RUNNING_S` is a
+recording like any other. Multi-select, *Extract songs* into `Songs/`
+through `SongLibrary` exactly as before, *Remove silence* into `Re-Cut
+audio/` in either shape, and a status line that says what was written and
+what was refused and why. The work runs on the GUI thread under a wait
+cursor, deliberately: cutting is a byte copy and finding is a read of the
+notes, so a four-hour session is a few seconds and a thread would be more
+machinery than the wait. `recordings` is a new glossary article and the
+window's captions and the button both point at it.
+
+Checked offscreen through the real widgets over a folder the real recorder
+wrote: two songs cut out of a synthetic broadcast, a two-way session with
+no squelch compacted from 49 s to 16 s and then written as two
+transmissions, the broadcast refused as having nothing to take out, the
+option rows hidden at Simple. `tests/test_extract.py` checks the rule to
+the sample and `tests/test_widgets.py` the window's pure parts. **Nothing
+in steps 5 or 6 has been run over a real recording**, and the ground-truth
+folder from step 1 has since been deleted, so the next recording taken on
+any band is the first measurement for all of it.
+
+**The first real recording found the first hole, on 2026-09-16.** A half
+hour of 96.5 MHz went into its notes with 1755 verdicts and no `text`, no
+`station` and nothing to name a song with, and *Extract songs* correctly
+found none. It was not the recorder and not RDS: the settings file had the
+HD Radio switch on, the station carries HD, and a 19-second clip taken just
+before showed the switch happening - RadioText, name, PI and genre all blank
+in one instant at t=12.37 while the audio level stepped from -8.8 dB to
+-13.9 dB, which is nrsc5's output replacing the analog path. During an HD
+session there is no analog demodulator and so no RDS, which
+`_service_repro` knew - it skipped the RDS snapshot deliberately - but
+nothing handed it the digital signal's own metadata instead, so the notes
+went blank for the whole half hour.
+
+What was built: `_service_repro` asks the HD snapshot during an HD session
+and RDS otherwise, and the notes gained a **`song` event** - `artist`,
+`title`, `album`, on change, the blank one logged like the blank text - and a
+**`source`** field on `meta` and on every `station` line, `rds` or `hd`.
+`songtag.tagged` reads the labelled fields: both have to look like a half,
+neither may be the station naming itself or a promotion, and there is
+nothing to learn about field order or slogans because the fields arrive
+already apart. `extract._Segmenter` takes a tagged song straight to a claim
+by the same rule as a parsed one - the audio still has to have been music,
+`MIN_SONG_S` and `MAX_SONG_S` still apply - and a saved MP3 carries the
+album the station named where it named one, with the comment saying which
+signal named the song. One new number: **`SETTLE_S`**, three seconds,
+because nrsc5 prints the title and the artist on separate lines and the
+notes therefore hold the new title beside the previous artist for a
+fraction of a second; a claim corrected within that window is replaced
+rather than closed, keeping the boundary the first line placed and keeping
+a song that never existed out of the refused list. All of this is
+synthetic: the next HD recording is the first measurement of what a real
+station puts in its title field between records, and of whether the two
+lines are ever further apart than that.
+
+**The songs got a person's last word in the days after that recording, and
+the windows were folded into one on 2026-09-18.** The first real half hour named eight songs
+and the rule kept three, for reasons no threshold separates - two full
+records refused for a verdict stream that called a third of every record
+`data`, and an advertisement break that read as *more* musical than a
+record it refused. So the rule lost its veto: `ui/songreview.py` lists
+every song the notes name, ticked as the rule left them and with its reason
+beside each, over the recording drawn as a strip of verdicts with a player
+under it, and the two boundaries are set from where you are listening.
+`extract.moved`, `renamed`, `hand_made` and `judge` re-measure a segment
+somebody has changed, so a row that says 46% music still means 46% of the
+stretch it now covers. Playback is QtMultimedia, the one place the app
+decodes audio; the songs are still cut byte for byte.
+
+That was a third window - the Recordings window opened over the app, and a
+*Songs...* button opened this over that - and, run on the real recording, it
+worked and was too much screen. Three things changed:
+
+- **One window, two halves.** `SongReview(QDialog)` became `SongPane(QWidget)`,
+  the Songs tab under the recordings list, beside a Remove silence tab that
+  holds what used to be the options rows and the button. Selecting
+  recordings lists their songs at once; there is nothing to press in
+  between. The pane keeps what was decided about each recording - ticks,
+  moved boundaries, songs added by hand - keyed on its notes files
+  (`session_key`), so the selection can move away and back, and a Refresh
+  of the list, which builds new `Session` objects, costs nothing. The
+  window has one status line, and the pane reports into it (`reported`)
+  rather than keeping a second; what the Save button *will* do sits beside
+  the button instead.
+- **The radio is muted while the window is open.** A recording played to
+  find a boundary and the air playing under it are two things at once. The
+  listening screen does it through its own Mute box - ticked on open,
+  unticked on close only if it was unticked before - because an unticked
+  box over silence is the app lying about its own state, and the window's
+  bottom row says so. Recording is unaffected: the recorder writes from
+  before the mute.
+- **The list sorts.** Newest first by default, any column on a click, and
+  on the measurement rather than the words (`sort_keys`, one key per
+  column): `1:02:03` is longer than `4:05` and 162.55 MHz is above
+  94.9 MHz, which a text sort gets wrong both times. The list is filled
+  with sorting off and sorted once, because a list that sorts on every
+  insertion re-sorts a row at a time.
+
+Driven offscreen through the real widgets over a folder the real log writer
+produced: three recordings and an orphan listed newest first, re-sorted by
+frequency and by length, a broadcast's two songs listed on selection, one
+unticked and one renamed, both surviving a move to another recording and
+back and a Refresh, two files written to `Songs/` with the edit in the name,
+a two-way channel compacted from the other tab, the option rows gated by
+level, and `finished` firing on Close. `tests/test_widgets.py` checks the
+sort keys. The Space-to-tick key moved from the dialog's `keyPressEvent` to
+an event filter on the list, because the view took the key first whenever
+the current cell was not the tick box. **None of the reshaping has been run
+with a window on screen**, and the mute has not been heard.
+
+**Progress, 2026-09-20 — the window became the fifth page.** With the songs
+pane under the list, the dialog held a list, two tabs, a strip, a player and
+an editor, and that was too much for one pop-up: it wanted the room the
+window has, and it wanted to be somewhere rather than over something.
+`RecordingsWindow(QDialog)` became `RecordingsView(QWidget)`, a page on the
+`aircraft_view.py` model with the same `start`/`stop`/`set_level` protocol
+as the other four, and *Recordings* is a nav button between Aircraft and
+Learn. `start` re-reads the folder, because a recording may have ended
+since; `stop` shuts the player down, because the radio is coming back. The
+mute moved with it: the two views still do not know each other exist, so
+`MainWindow._show_page` calls `ListenView.hold_mute(index == RECORDINGS)`
+on every page change, and `hold_mute` keeps the old rule - ticked through
+the Mute box on the way in, unticked on the way out only if it was this
+that ticked it, a Mute the user unticked meanwhile left alone, and holding
+twice is once. The Recording section keeps its *Extract songs or remove
+silence...* button, emitting `recordingsRequested` for the window to route,
+because that section is where recordings are made and the way to what can
+be made from them belongs beside the folder as well as on the nav bar.
+Driven offscreen through the real main window over `Engine()` with a fake
+reader: five nav buttons in order, the mute taken on arrival and returned
+on leaving to Listen, Learn and Discover, a Mute ticked beforehand kept, a
+Mute unticked while held kept unticked, the section button landing on the
+page, levels reaching the option rows, and a help click from the page
+returning to it through Back; and the page itself over a folder the real
+log writer produced, re-reading a new recording on `start`, listing a
+selection's songs at once, and keeping the selection and the songs across
+a `stop`/`start`. Not yet seen on screen or heard on air.
+
+**Progress, 2026-09-20 — two kinds of recording.** The screen was framed
+for a broadcast station: the Songs tab first and default, the subheading
+leading with songs, the status line reading "The notes name no songs" for
+an hour of a marine channel. But most of what the recorder will be pointed
+at names nothing - marine, walkie-talkie, the airband - and a recording of
+one of those is not empty; it is a run of transmissions with dead air
+between them, which is half of what Remove silence is for. So `Row` now
+carries `transmissions` (off the same dead-air rule that measures the
+share) and the list has a Transmissions column; `describe_selection` says
+what a selection holds - songs where a station named some, otherwise the
+transmissions and how much sound is in them - and never leads with what it
+lacks; the Songs pane's empty line no longer calls the recording empty;
+and the tab under the list follows the selection (`tab_for`: Songs where
+any song was named, Remove silence otherwise) until a tab is clicked,
+after which the choice is the user's. With that came the pause between
+transmissions (`GAP_S`, above), because compacting a channel with nothing
+between the calls was going to be jarring. Driven offscreen: a marine
+recording beside a broadcast one lists with its three transmissions and
+95% dead air and no songs, selecting it lands on Remove silence and the
+broadcast one on Songs, a click on a tab stops the following, the gap box
+refuses to go under the margins and follows them when they move, and a
+four-second gap compacts three eight-second calls into 33.5 s to the
+sample. Not yet seen on screen or heard on air.
+
+**Progress, 2026-09-20 — the first airband recording had no notes.** Ninety
+seconds of chatter on 133.650 MHz, recorded on 2026-09-18 through AM with
+squelch set, listed as "This recording is empty". Its `.rrlog` was one line
+long: the header, and nothing after it. The recorder had written the gate
+down as the first event, as designed — and the gate was a `numpy.bool_`,
+not a `bool`, because `power_dbfs` returns `np.float64` and a comparison
+against one is numpy's. `json.dumps` refuses that, `SessionLog.write`
+caught the `TypeError` as designed and closed the file, and every squelch
+edge, verdict and the end line went nowhere. The broadcast recordings never
+met it because a band with no squelch has a gate of `None`. Two fixes,
+because the fault has two layers: `Squelch.update` now returns a plain
+`bool`, and `SessionLog.write` hands `json.dumps` a `default` that turns any
+numpy scalar into the value it stands for, so the notes can never again be
+silenced by a measurement's *type*. Still true, and worth keeping in mind:
+the Recordings screen takes a recording's length from its notes and not
+from the file, so a recording whose notes are lost for any other reason
+will list as empty while its audio plays fine. The recording that found
+this cannot be repaired — its notes were never written — so the check is
+to record the airband again and see the `squelch` and `v` lines land.
+
+### What is not covered
+
+- The shape of the log is designed against one station. A second station that
+  uses RadioText differently may want fields that are not in it, and the
+  format should be read forgivingly from the start for that reason.
+- HD Radio also carries album art alongside the title and artist, and nrsc5
+  will write it out (`--dump-aas-files`). A saved song could carry it in its
+  ID3 tag. Not done; the pipe from nrsc5 carries audio and text only.
+- Frame-accurate MP3 cutting is arithmetic here and has not been run against a
+  file `lameenc` wrote. Free-format and VBR frames are not produced by the CBR
+  settings the recorder uses, but the parser should refuse rather than guess if
+  it meets one.
+- Whether the clip recorder should stop making a file per transmission and
+  write one continuous track for the extractor to cut up instead. It would
+  make the recordings folder tidy by construction, and it is a change to a
+  path that currently works — so it is a decision for after the extractor
+  exists, not before.
+- Nothing here has met air. The whole amendment is a rearrangement of work
+  that was measured live, and the rearrangement itself is untested.

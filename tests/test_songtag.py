@@ -347,3 +347,38 @@ def test_a_plain_two_field_message_keeps_the_convention():
     tag = tracker.tag("Rush - Tom Sawyer", "KUOW", 94.9e6)
     assert tag is not None
     assert (tag.artist, tag.title) == ("Rush", "Tom Sawyer")
+
+
+# -- labelled fields, from HD Radio -------------------------------------------
+
+
+def test_labelled_fields_are_a_song_with_nothing_to_learn():
+    tag = songtag.tagged("Fleetwood Mac ", " Dreams\r", "KCZC", 96.5e6)
+    assert tag is not None
+    assert (tag.artist, tag.title) == ("Fleetwood Mac", "Dreams")
+    assert tag.key == songtag.parse("Fleetwood Mac - Dreams").key
+    assert "tagged" in tag.reasons[0]
+
+
+@pytest.mark.parametrize(
+    ("artist", "title"),
+    [
+        ("", "Dreams"),
+        ("Fleetwood Mac", ""),
+        ("", ""),
+        # The station with nothing playing writes itself into the fields.
+        ("96.5 Jack FM", "Playing What We Want"),
+        ("Jack FM", "96.5"),
+        ("KCZC", "Dreams"),
+        ("Fleetwood Mac", "Text 96500 to win"),
+        ("Fleetwood Mac", "www.jackfm.com"),
+    ],
+)
+def test_labelled_fields_that_are_not_a_song_are_refused(artist, title):
+    assert songtag.tagged(artist, title, "KCZC", 96.5e6) is None
+
+
+def test_a_slogan_with_nothing_of_the_station_in_it_is_left_to_the_audio():
+    """No rule about the string can catch this one; `audio/extract.py` asks
+    whether it sounded like music."""
+    assert songtag.tagged("Jack", "Playing What We Want", "KCZC", 96.5e6) is not None

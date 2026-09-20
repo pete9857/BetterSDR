@@ -705,7 +705,8 @@ class RdsDecoder:
         sitting behind it - and `_settled` measures what has arrived against
         the last character anybody wrote, so that tail makes every shorter
         message look permanently half-built. It is never called steady, and
-        `audio/repro.py` is never handed anything to read a song out of.
+        `audio/repro.py` never writes anything in its notes that a song
+        could be read out of.
 
         A station alternating `Playing What We Want on 96.5 Jack FM` with its
         song titles shows it exactly: the first title of the session arrives

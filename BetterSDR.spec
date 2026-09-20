@@ -73,9 +73,18 @@ DATAS = [
 
 # Nothing here is imported by BetterSDR, and every one of them is pulled in
 # by something that is. Qt alone is most of the download, so the modules the
-# app has no use for are worth naming: the app imports QtCore, QtGui and
-# QtWidgets and nothing else, and pyqtgraph reaches for the rest
-# opportunistically.
+# app has no use for are worth naming: the app imports QtCore, QtGui,
+# QtWidgets and QtMultimedia and nothing else, and pyqtgraph reaches for the
+# rest opportunistically.
+#
+# **QtMultimedia is not on this list and used to be.** The Songs window plays
+# a recording back so a song's boundaries can be set by ear, and that is the
+# one place in the application that decodes audio - everything else, the
+# cutting included, works on the bytes. Excluding it builds a bundle where
+# that window opens with no transport and every boundary has to be typed,
+# which is a feature silently missing rather than a build that fails, so it
+# is worth stating why it stays. Its media backend plugin and the codec
+# libraries beside it come with it; `tools/build_app.py` checks for them.
 EXCLUDES = [
     # Qt subsystems this application does not use.
     "PySide6.Qt3DAnimation",
@@ -93,7 +102,6 @@ EXCLUDES = [
     "PySide6.QtHelp",
     "PySide6.QtHttpServer",
     "PySide6.QtLocation",
-    "PySide6.QtMultimedia",
     "PySide6.QtMultimediaWidgets",
     "PySide6.QtNetworkAuth",
     "PySide6.QtNfc",

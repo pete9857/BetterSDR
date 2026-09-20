@@ -44,7 +44,7 @@ copy they were promised. So the test is not how often a string has appeared,
 it is how *fast* it came back: a slogan returns within minutes, and a station
 replaying a song within a quarter of an hour is doing something else wrong.
 
-Neither question is trusted on its own. `audio/repro.py` also requires the
+Neither question is trusted on its own. `audio/extract.py` also requires the
 audio to have been music for most of the segment, and not to have been
 somebody talking for much of it, before it saves anything - which is what
 actually keeps advertisements out. Measured off air: an advertisement reads
@@ -126,7 +126,7 @@ _HAS_LETTER = re.compile(r"[^\W\d_]", re.UNICODE)
 # slogan does and the title cannot is go on doing it after the song has
 # ended. Fifteen minutes is longer than any song a broadcaster will play, so
 # no title can reach it - and a station whose text really has sat still for a
-# quarter of an hour is handled by `audio/repro.py`'s own length cap.
+# quarter of an hour is handled by `audio/extract.py`'s own length cap.
 IDLE_LIFETIME_S = 900.0
 # How long a text has to be off the air before that lifetime starts again.
 # Ten minutes: longer than a song, so a slogan shown between two songs never
@@ -367,6 +367,39 @@ def parse(
     artist, title = (second, first) if index == 1 else (first, second)
     reasons.append(why or "read as artist then title")
     return SongTag(artist=artist, title=title, reasons=tuple(reasons))
+
+
+def tagged(
+    artist: str, title: str, station: str = "", frequency_hz: float = 0.0
+) -> SongTag | None:
+    """A song the station named in *separate fields*, or None.
+
+    HD Radio's Program Service Data carries the title and the artist as two
+    labelled fields, so neither of the questions above arises: there is no
+    separator to find and no order to learn. What is left is the smaller
+    question of whether the fields hold a song at all. A station that has
+    nothing playing does not always blank them - it writes its own name, its
+    dial position or its slogan into the title - so each half has to look
+    like one and neither may be the station naming itself. A slogan with
+    nothing of the station in it gets through here, and is left to the audio:
+    `audio/extract.py` still asks whether it sounded like music.
+    """
+    artist, title = _tidy(artist), _tidy(title)
+    if not artist or not title:
+        return None
+    if not (_plausible_half(artist) and _plausible_half(title)):
+        return None
+    if _PROMO.search(artist) or _PROMO.search(title):
+        return None
+    if is_station_field(artist, station, frequency_hz) or is_station_field(
+        title, station, frequency_hz
+    ):
+        return None
+    return SongTag(
+        artist=artist,
+        title=title,
+        reasons=(f'the station tagged "{title}" by "{artist}"',),
+    )
 
 
 @dataclass
