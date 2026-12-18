@@ -458,6 +458,268 @@ docs/PLAN.md. Same rule: don't re-derive them.
   to 929.6125 MHz at Standard, and within a burst or two the panel should
   appear and say FLEX.
 
+## P25 trunked-radio facts
+
+Measured on this machine on 2026-12-16, off air on two local P25 systems and
+against `tests/synth_p25.py`. The reasoning is in the module docstring of
+`decode/p25.py` and in **Amendment 25** of docs/PLAN.md. Same rule: don't
+re-derive them. Only the control channel is read here; the calls go to
+dsd-neo (below).
+
+- **The public-safety air here is P25, and its control channels are easy to
+  find.** Four sweeps of 150.8-174, 450-470, 769-775, 851-869 and 935-941 MHz
+  took 56 s, and every channel that was up in all four passes in the 700 and
+  800 MHz allocations showed a **4800 symbols/s spectral line 33-35 dB** over
+  the floor of the squared discriminator derivative and carried the P25 frame
+  sync. A control channel is the thing on a trunked system that never goes
+  quiet, which is exactly what the monitor's ledger already measures.
+- **There are two systems, and they are not the same kind.**
+  769.35625 MHz is a **simulcast L3Harris** system (MFID 0xA4), one control
+  message per frame, every 180 symbols. Its header says *Phase II*, and
+  the one call seen playing there with its badge showing was PHASE II
+  (2026-12-17), so nothing here has yet been Phase I. 854.4875 MHz is a
+  **Motorola** system (MFID 0x90), three per frame, every 360. The Motorola system's
+  grants put calls on 853.475, 856.0125, 857.3125, 858.3125 and 859.3125 MHz
+  with a **TDMA slot** - exactly the on-and-off channels the sweep found -
+  and 853.875 MHz showed a **6000 symbols/s line 43 dB** up: **Phase II**
+  voice. Its system and site identities are deliberately not recorded here,
+  because together they name the place.
+- **The FM discriminator cannot read the simulcast system.** On two seconds
+  of 769.35625 MHz, 26 dB above the noise, the discriminator read 25 of 46
+  frame headers and **8** control messages whole. The phase step across one
+  symbol, taken from the complex samples after an RRC matched filter, read
+  **53 of 53** frames and every message in them; over 20 s, 520 of 529
+  messages (98.3%). The 800 MHz system, not simulcast, read 75 of 78 either
+  way. Simulcast transmits the linear form (CQPSK), whose amplitude dips
+  between symbols, and in the dips the instantaneous frequency is
+  meaningless - but the phase turned through over a whole symbol is the same
+  number for both forms. One path, the phase step, reads both.
+- **The synthetic two-tower model does not reproduce that failure.** A delayed
+  second copy at any ratio up to 0.7 is read by the discriminator perfectly.
+  So the real capture is the only evidence that the discriminator is wrong
+  here, and a synthetic test passing on it is not a reason to go back.
+  `tests/synth_p25.py`'s simulcast is read by the receiver up to a delay of
+  about a third of a symbol, and the test sits at a fifth.
+- **C4FM is meant to be integrated over a symbol, not low-passed.** A 3 kHz
+  low-pass on the discriminator brought the sync correlation from 0.61 to
+  0.94 but left the sync's 24 outer symbols reading anywhere from 1.5 to 5
+  times the unit level, because the transmitter's inverse-sinc shaping
+  overshoots on alternating symbols. The receiver's half of that bargain is
+  a sinc - integrate and dump - which is what the phase step across a symbol
+  is. `tests/synth_p25.py` has to apply the inverse sinc too, or its C4FM is
+  harder to read than any real transmitter's.
+- **The sync word sets each frame's scale and offset, and it can set both
+  because it is not zero-mean.** 11 of its 24 symbols are +3. Fitting scale
+  alone left the inner levels at +0.85 and -1.7 - a carrier error of about
+  200 Hz showing up as a DC offset - and half the syncs miscounted. Fitting
+  both and refining the timing over 25 half-sample offsets, the same idea as
+  FLEX, is what made the headers clean.
+- **The carrier follows the frames once there are frames.** The average phase
+  step between samples finds the carrier well enough to acquire, but it reads
+  the data as well as the error: 83 ms of one repeated symbol is a steady
+  1800 Hz tone and it locks to that. After the first good frame, each sync's
+  fitted offset is the error in symbol units (one unit is 600 Hz) and steers
+  instead. Measured errors: -185 Hz at 769 MHz, -334 to -560 Hz at 854 MHz.
+- **Two tables were wrong one way round, and only the CRC can tell.** OP25's
+  BCH(63,16) generator array holds the coefficient of x^i at index i; read
+  the other way, every NID is nine or more bits from the nearest codeword.
+  The block interleave writes codewords across rows of four and reads down
+  columns of 13, 12, 12 and 12; the transpose reads plausibly and fails every
+  CRC. The table in `decode/p25.py` is the one proven on air, and
+  `tests/synth_p25.py` derives it independently from the column structure.
+- **The trellis needs a real Viterbi.** OP25's greedy hard-decision walk ties
+  on any single bit error, because the rate-1/2 code's codewords are two bits
+  apart, and tied in all 19 frames of the first capture. The soft-decision
+  Viterbi costs a 49-step loop per block. **It corrects errors to the next
+  level, not a symbol read as its own negative.** Noise putting about five
+  symbols a block on the wrong level comes back whole 400 times in 400; one
+  symbol flipped in sign defeats it at 39 of the 98 positions, depending on
+  the data. An earlier claim here that it undid four flipped symbols was one
+  lucky seed, and broke when the block's contents changed. It matters
+  because the phase step is a circle and the metric a straight line: +3 and
+  -3 are neighbours across 180 degrees, so an outer symbol pushed over the
+  edge is exactly a sign flip. On air it has cost nothing measurable.
+- **The control channel needs the gapless stream, like FLEX.** Reading with
+  the DSP between `read_sync` calls found 101 frames and decoded every header
+  - and passed **0** messages, because a frame is 37.5 or 75 ms and a read is
+  27 ms, so every frame straddled a gap. The same capture taken whole and
+  decoded afterwards read 158 of 168. A trunked session has to hold
+  `Reader.set_gapless` for its whole length.
+- **A call's grant is repeated every 0.3 s while it runs.** Over 30 s and 15
+  talkgroups on the Motorola system: median gap between two mentions of one
+  call 0.30 s, 90% under 0.46 s, 99% under 1.17 s. `CALL_HOLD_S` is 2 s.
+- **In 20 s the Motorola system carried 12 talkgroups**, most of them clear.
+  The grant's service options say which are encrypted, so the app can say so
+  honestly before any voice decoding exists.
+- **Cost** at the reader's block size: **14.7% of a core at 2.4 MS/s** (the
+  frequency shift 85 ms per second of radio, the channel filter 58 ms), 7.3%
+  at 1.2 MS/s and **2.9% at 240 kS/s**. A session borrows the radio, so it can
+  pick a narrow window; one that has to see the voice channels too cannot.
+- **Through the engine at 240 kS/s it reads everything.** 25 s on each
+  system: 978 and 652 messages whole and none unreadable, the gain probed at
+  49.6 dB on both control channels, and 15.3% of one core for the whole
+  process - reader, DSP and spectrum - with no ring overruns. Through the
+  real window the Trunked page named the Motorola system within 5 s and
+  showed up to 10 calls at once and 13 talkgroups in 30 s. The L3Harris
+  system read whole and showed no calls in its 25 s.
+- **A retune leaves the old frequency in the ring.** Moved from 854 to
+  769 MHz mid-session, the new receiver read a frame of the old system out
+  of samples captured before the tune, took that system's NAC as its own,
+  and rejected every frame of the new one. A session that changes frequency
+  has to fence the ring: a reader command after the tune empties it and
+  sets a flag, and the DSP drops any block read before the flag was up -
+  checking it *before* the read, or a block could be stale and still pass.
+  `Engine._park_trunk` does this on every retune.
+- **Opcode 0x39 names two control channels; 0x29 names one.** 0x29 is the
+  explicit form, and its second channel is the inbound one radios transmit
+  on - not a control channel to go and listen to. Numbered as OP25 numbers
+  them; the first version had them swapped.
+
+### Recognising a control channel from a sweep
+
+Measured 2026-12-17, off air on both systems and against `tests/synth_p25.py`.
+
+- **A sweep's look can read a frame's header but never the frame.** The
+  session receiver waits a whole 75 ms frame after a sync before it reads
+  anything, and the sweep's look is 50 ms. The header is the sync and the
+  network ID: 57 symbols, about 12 ms. It says whether the frame is a
+  control message (DUID 0x7) or voice (HDU, LDU1, LDU2), and that is all
+  the card needs. `P25Receiver.headers` reads only that, and costs about
+  **6.5 ms per 50 ms look** at 2.4 MS/s.
+- **The 800 MHz system needs a 100 ms look; the 700 MHz one does not.**
+  One header every 75 ms, against one every 37.5 ms:
+  - at 50 ms, the 800 MHz system was read in **19 of 40** looks and the
+    700 MHz one in **39 of 40**;
+  - at 100 ms, **39 of 40** and **40 of 40**, with the channel at two places
+    in the window.
+
+  Hence `dwell_ms: 100` on the two Trunked Radio bands.
+- **The headers survive the sweep's `read_sync` reads.** That is the
+  opposite of the messages (above). The gapless stream is for reading
+  frames whole, not for finding one.
+- **The chip finds a city's worth of control channels, not one.** Two scans
+  of the Trunked Radio chip took 8-9 s and named 17 channels between them.
+  Read afterwards as control channels:
+  - **15 were control channels.** That counts the two local ones, 7 the two
+    systems name as their own neighbours and standbys, and 6 more that read
+    a system and site whole.
+  - **2 were unconfirmed.** One read 20 frames in 7 s, almost none of them
+    whole. The other read 2.
+
+  Every site of every system has its own control channel, and the strongest
+  card is the nearest site.
+- **Synthetic C4FM matches the sync worse than any real transmitter.**
+  Against `SYNC_THRESHOLD = 0.8`:
+  - the receiver's correlation scored synthetic C4FM at **0.74-0.85**, so a
+    single look reads it about half the time;
+  - the CQPSK form scored 0.96 and the simulcast form 0.92;
+  - noise and data stayed under about 0.71.
+
+  Removing the mean did not help, so it is not an offset. A linearly
+  interpolated template lifted synthetic C4FM to a median of 0.82 and was
+  not adopted: it is the synthetic shaping that is off, and the receiver's
+  template is the one proven on air. So the tests that sweep for a control
+  channel use the CQPSK form, which reads every time.
+
+- **The listening path reads a control channel as well as a session does**
+  (2026-12-17). The listening screen's watch (`p25.ControlWatch`) is fed the
+  2.4 MS/s window after the front end, so the channel is at its centre. It
+  takes one 100 ms look every 2 s, and reads frames once a look finds
+  control messages.
+  - 854.4875 MHz: recognised on the first look and named in 1.0 s; 261
+    frames in 20 s, none bad.
+  - 769.35625 MHz: named in 0.5 s; 528 frames, 1 bad.
+  - With offset tuning at 200 kHz, the same on the first look, because the
+    front end mixes the channel back to the centre.
+  - A session parks the tuner beside the channel. Here, with no offset
+    tuning, the channel sat on the tuner's own centre, DC and all, and that
+    cost no frames.
+  - Cost, the whole process with the audio and the spectrum: 25-30% of one
+    core while reading, against 15% for a session at 240 kS/s, because the
+    window is ten times wider. Only looking, on a channel that is not one,
+    the difference was lost in noise: 17-19% with the watch and 16-18%
+    without, over 20 s each, twice.
+- **A narrow-FM sweep of the conventional VHF and UHF public-safety bands
+  takes 6 s.** The *Public Safety* chip, 150.8-156 and 450-462.5 MHz, found
+  42 channels: 27 with modulation, 15 bare carriers.
+
+### The voice decoder (dsd-neo) - read, not measured
+
+**Nothing in this subsection has been seen.** It is what dsd-neo v2.14.1's
+documentation and source say. The program has not yet been run on this
+machine (see Amendment 25, step 7). It is written down so the first real
+run can be checked against it rather than re-derived, and it should be
+corrected the day that run disagrees.
+
+**Since then, one thing has been seen** (2026-12-17). Windows ran the
+downloaded program, and calls played with people audible - on the Motorola
+system and, in a second report the same day, on the L3Harris one. So the
+install path, the IQ socket and the audio layout work on both. No line below
+has been checked one at a time, so each one still says what it said.
+
+**The L3Harris system announces a TDMA channel plan.** The page's header
+read *P25 Phase II* on 769.35625 MHz, which it says only once a plan with
+time slots has been heard. Earlier notes call this system Phase I, which
+was an assumption, and it may carry both. Which kind the calls heard there
+were was not reported, so the `-mq` line below is still unchecked.
+
+- **The release.** `releases/latest` is the newest stable release, and
+  `nightly` is tagged as a pre-release, so asking for the latest can never
+  return it. The Windows build is
+  `dsd-neo-msvc-x86_64-native-vX.Y.Z.zip`:
+  - v2.14.1 is 9,058,618 bytes, and the API gives each asset a sha256
+    digest (the file downloaded here once matched it);
+  - it unpacks to 131 files and 20,778,005 bytes, with the program at
+    `bin/dsd-neo.exe` beside its own `rtlsdr.dll` and `libusb-1.0.dll`;
+  - `Get-AuthenticodeSignature` calls both executables NotSigned.
+- **Reading the size before downloading.** GitHub's storage answers an
+  explicit byte range with 206 and refuses an open-ended one with 501. The
+  zip's central directory is in its last few kilobytes, so the unpacked size
+  can be read with one range request before downloading.
+- **IQ in.** `-i iqtcp:HOST:PORT:RATE:FMT`:
+  - dsd-neo is the *client*, and FMT is one of
+    `cu8`/`cs8`/`cs16`/`cs32`/`cf32`;
+  - it waits 10 s for the first connection and exits 1 if none comes;
+  - **a closed connection is reconnected at once**, then with back-off,
+    0.2 s more per failed try up to 2 s;
+  - a reconnect - or samples arriving after a 2 s stall - is a *gap*, and a
+    gap restarts the front end and ends the calls in progress;
+  - its input buffer holds 2 s.
+
+  There is also `iqudp`, which has no connection to close.
+- **Audio out.** `-o -` writes raw 16-bit little-endian audio at 8 kHz to
+  stdout. How many channels it writes is set by the decode preset:
+  - `decode_mode_apply_p25p1` sets one channel;
+  - the P25 Phase II preset sets none, so the default of two stands;
+  - one active slot plays in both ears, and a slot switched off with `-V`
+    is not played anywhere.
+
+  BetterSDR checks the channel count on the audio as well, since getting
+  it wrong would play every call at twice or half speed.
+- **Modes and seeds.** `-f1` is Phase I only and `-f2` Phase II only (6000
+  symbols/s).
+  - `-mq` locks the CQPSK chain.
+  - `-V` is a slot mask: bit 0 is slot 1 and bit 1 is slot 2.
+  - `-X` takes eleven hex digits, the WACN (5), system ID (3) and NAC (3);
+    with all three non-zero they are taken as given, so Phase II does not
+    have to recover them from the first scrambled bursts of every call.
+  - There is no `--version` flag; `-h` prints the help.
+- **No interactive setup.** It runs one unless `DSD_NEO_NO_BOOTSTRAP=1` is
+  set. It reads a config file only when given `--config`, a `.ini`
+  argument or `DSD_NEO_CONFIG`, and the environment can also set its API
+  port and token. BetterSDR strips every `DSD_NEO_*` variable and sets the
+  first.
+- **The control API.** `--api PORT` listens on 127.0.0.1 and speaks newline
+  JSON, guarded by `--api-token-file`.
+  - It sends a welcome line on connect, then answers
+    `{"id":..,"cmd":"auth","params":{"token":..}}` and
+    `{"cmd":"subscribe","params":{"topics":["call"]}}`.
+  - `call` telemetry is a list of slots, each with
+    `state` (1 idle, 2 active, 3 ended), `tg_id`, `src_id` and `enc`. It is
+    published at most every 250 ms.
+  - `slots_onoff_set {value: mask}` takes the same mask as `-V`. Commands
+    are answered `{"ok": true, "status": "queued"}`.
+
 ## Monitor and voice-detection facts
 
 Measured on this machine on 2026-08-30, against synthetic air and synthetic

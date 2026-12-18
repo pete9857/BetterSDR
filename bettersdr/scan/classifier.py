@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import IntEnum
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -25,6 +26,9 @@ from ..dsp import features
 from ..dsp.features import HdRadio
 from .bandplan import DEFAULT_REGION, Band, find
 from .detector import Detection
+
+if TYPE_CHECKING:
+    from ..decode.p25 import P25Sniff
 
 # Above this share of its power in one bin, a signal has a discrete carrier.
 CARRIER_FRACTION = 0.20
@@ -77,6 +81,23 @@ SHAPE_TRUSTED_SNR_DB = 15.0
 # be able to tell that this is the reading it is contradicting.
 UNMODULATED = "Unmodulated carrier"
 
+# A trunked system's control channel, recognised by reading its frames rather
+# than inferred from where it is or what it looks like.
+CONTROL_CHANNEL = "Trunked radio control channel"
+CONTROL_DESCRIPTION = (
+    "The channel a trunked radio system announces every call on: which "
+    "talkgroup is talking, from which radio, and on which frequency the call "
+    "has been put. It is data and never goes quiet, so listening to it gives "
+    "only a buzz. Open system reads it on the Trunked screen instead, which "
+    "shows who is talking and can play the calls. A city usually has several: "
+    "every site of every system has one of its own, and the strongest is "
+    "usually the nearest."
+)
+
+# Read off the air rather than inferred. Above the band-and-shape agreement,
+# so a pass that read a control channel's frames outranks one that only saw
+# its shape - the sweep and the monitor both keep the best view of a channel.
+CONFIDENCE_DECODED = 0.99
 CONFIDENCE_BAND_AND_SHAPE = 0.95
 CONFIDENCE_BAND_ONLY = 0.60
 CONFIDENCE_SHAPE_ONLY = 0.45
@@ -107,11 +128,17 @@ class Strength(IntEnum):
 
 
 def format_frequency(hz: float) -> str:
-    """A frequency the way a radio dial would show it."""
+    """A frequency the way a radio dial would show it.
+
+    Eight significant figures in megahertz, with no trailing zeros: 94.9,
+    and 769.35625 - a trunked system's channels sit every 6.25 kHz, and six
+    figures turned 854.4875 into 854.487, a channel that does not exist and
+    not the one the Trunked screen then showed.
+    """
     if hz >= 1e9:
         return f"{hz / 1e9:.4f} GHz".replace("0 GHz", " GHz")
     if hz >= 1e6:
-        return f"{hz / 1e6:g} MHz"
+        return f"{hz / 1e6:.8g} MHz"
     return f"{hz / 1e3:g} kHz"
 
 
@@ -196,10 +223,21 @@ class Signal:
     reasons: tuple[str, ...]
     band_name: str | None = None
     hd: HdRadio | None = None
+    # The P25 frame headers a look at the channel read, if it read any.
+    p25: P25Sniff | None = None
 
     @property
     def strength(self) -> Strength:
         return Strength.from_snr(self.snr_db)
+
+    @property
+    def trunk_control(self) -> bool:
+        """Whether this is a trunked system's control channel, read as one.
+
+        What a card offers instead of Listen: the Trunked screen, opened on
+        this frequency, because the listening screen would play a buzz.
+        """
+        return self.p25 is not None and self.p25.control_channel
 
     @property
     def display_frequency(self) -> str:
@@ -270,21 +308,67 @@ def _shape_only(
             CONFIDENCE_UNKNOWN, "nothing here matches a shape we recognise")
 
 
+def _placement(band: Band) -> str:
+    return (
+        f"sits in the {format_frequency(band.start_hz)} to "
+        f"{format_frequency(band.end_hz)} {band.name} band"
+    )
+
+
+def _control_channel(
+    detection: Detection, band: Band | None, p25: P25Sniff, hd: HdRadio | None
+) -> Signal:
+    """A channel whose own frames say it is a trunked system's control channel.
+
+    The frames outrank everything else this module knows. Where a channel
+    sits and what shape it has are inferences; a frame header that decodes
+    is a reading.
+    """
+    reasons = [
+        f"{format_bandwidth(detection.bandwidth_hz)} wide",
+        "carrying P25 digital radio frames that read as control messages, "
+        "which only a trunked system's control channel sends",
+    ]
+    if band is not None:
+        reasons.append(_placement(band))
+    return Signal(
+        frequency_hz=band.snap(detection.center_hz) if band else detection.center_hz,
+        measured_hz=detection.center_hz,
+        bandwidth_hz=detection.bandwidth_hz,
+        peak_dbfs=detection.peak_dbfs,
+        snr_db=detection.snr_db,
+        label=CONTROL_CHANNEL,
+        icon="shield",
+        description=CONTROL_DESCRIPTION,
+        mode="nfm",
+        demod_bandwidth_hz=12_500.0,
+        confidence=CONFIDENCE_DECODED,
+        reasons=tuple(reasons),
+        band_name=band.name if band else None,
+        hd=hd,
+        p25=p25,
+    )
+
+
 def classify(
     detection: Detection,
     shape: Shape | None = None,
     hd: HdRadio | None = None,
     region: str = DEFAULT_REGION,
+    p25: P25Sniff | None = None,
 ) -> Signal:
     """Decide what a detection is.
 
     `shape` comes from `measure_shape`; without it the band plan alone decides,
     which is what a caller that has thrown away the spectrum can still do.
-    `hd` is the HD Radio verdict for an FM station, if one was measured.
+    `hd` is the HD Radio verdict for an FM station, if one was measured, and
+    `p25` the P25 frame headers a look at the channel read, if it read any.
     """
     if shape is None:
         shape = Shape(carrier_fraction=0.0, flatness=0.0)
     band: Band | None = find(detection.center_hz, region)
+    if p25 is not None and p25.control_channel:
+        return _control_channel(detection, band, p25, hd)
     width_phrase = f"{format_bandwidth(detection.bandwidth_hz)} wide"
 
     if band is None:
@@ -358,10 +442,7 @@ def classify(
         demod_bw = band.bandwidth_hz
         description = band.description
         confidence = CONFIDENCE_BAND_AND_SHAPE if agrees else CONFIDENCE_BAND_ONLY
-        placement = (
-            f"sits in the {format_frequency(band.start_hz)} to "
-            f"{format_frequency(band.end_hz)} {band.name} band"
-        )
+        placement = _placement(band)
         if not agrees:
             reasons = (
                 width_phrase,
@@ -393,6 +474,11 @@ def classify(
 
     if hd is not None and hd.present:
         reasons = (*reasons, "with flat digital sidebands either side")
+    if p25 is not None and p25.voice:
+        # Said, and nothing more made of it: a voice channel is one call on
+        # a system whose control channel is somewhere else, or a channel of
+        # its own with no system at all, and its frames cannot tell which.
+        reasons = (*reasons, "carrying P25 digital voice")
 
     return Signal(
         frequency_hz=frequency,
@@ -409,11 +495,13 @@ def classify(
         reasons=reasons,
         band_name=band.name if band else None,
         hd=hd,
+        p25=p25,
     )
 
 
 __all__ = [
     "CARRIER_FRACTION",
+    "CONTROL_CHANNEL",
     "DIGITAL_FLATNESS",
     "UNMODULATED",
     "Shape",

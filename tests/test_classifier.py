@@ -11,9 +11,11 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from bettersdr.decode.p25 import P25Sniff
 from bettersdr.dsp.features import HdRadio
 from bettersdr.dsp.psd import Spectrum
 from bettersdr.scan.classifier import (
+    CONTROL_CHANNEL,
     Shape,
     Strength,
     classify,
@@ -61,6 +63,10 @@ def test_every_strength_has_a_word_for_it():
 def test_frequencies_are_formatted_the_way_a_dial_reads():
     assert format_frequency(94_900_000) == "94.9 MHz"
     assert format_frequency(1_000_000) == "1 MHz"
+    # Trunked channels sit every 6.25 kHz, and the card must name the one the
+    # Trunked screen will show.
+    assert format_frequency(854_487_500) == "854.4875 MHz"
+    assert format_frequency(769_356_250) == "769.35625 MHz"
     assert format_frequency(530_000) == "530 kHz"
 
 
@@ -314,3 +320,54 @@ def test_a_strong_am_carrier_is_not_demoted_to_a_guess():
     surprising, and in a carrier-based band it is not."""
     signal = classify(_carrier(880_000, snr_db=45.0), shape=Shape(0.5, 0.2))
     assert signal.certain
+
+
+# -- Trunked radio control channels ----------------------------------------
+
+
+def test_a_channel_whose_frames_are_control_messages_is_named_a_control_channel():
+    """Read off the air, so it outranks the band and the shape both."""
+    detection = at(854_487_800.0, 9_000.0, snr=30.0)
+    signal = classify(detection, shape=WIDE, p25=P25Sniff(control=1, nac=0x1A2))
+
+    assert signal.label == CONTROL_CHANNEL
+    assert signal.trunk_control
+    assert signal.certain
+    assert signal.confidence > classify(detection, shape=WIDE).confidence
+    # On the band's 6.25 kHz raster, so the Trunked screen is handed the
+    # channel the system itself names, not a detector's centroid.
+    assert signal.frequency_hz == 854_487_500
+    joined = " ".join(signal.reasons)
+    assert "P25" in joined
+    assert "control messages" in joined
+    assert "Trunked Radio band" in joined
+    assert "Open system" in signal.description
+
+
+def test_a_control_channel_outside_every_band_keeps_its_measured_frequency():
+    detection = at(935_306_250.0, 9_000.0, snr=30.0)
+    signal = classify(detection, shape=WIDE, p25=P25Sniff(control=2))
+
+    assert signal.label == CONTROL_CHANNEL
+    assert signal.band_name is None
+    assert signal.frequency_hz == 935_306_250.0
+
+
+def test_a_voice_channel_is_said_to_carry_p25_and_is_not_a_control_channel():
+    """Its frames cannot say whether it is a trunked call or a channel of its
+    own, so the band keeps the label and the reasons say what was heard."""
+    signal = classify(
+        at(856_012_500.0, 9_000.0, snr=30.0), shape=WIDE, p25=P25Sniff(voice=1)
+    )
+
+    assert signal.label == "Trunked Radio"
+    assert not signal.trunk_control
+    assert "carrying P25 digital voice" in signal.reasons
+
+
+def test_a_channel_with_nothing_read_is_not_a_control_channel():
+    signal = classify(at(854_487_500.0, 9_000.0, snr=30.0), shape=WIDE)
+
+    assert signal.label == "Trunked Radio"
+    assert not signal.trunk_control
+    assert signal.p25 is None

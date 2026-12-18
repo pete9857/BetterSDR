@@ -49,6 +49,10 @@ def test_bands_come_back_in_frequency_order():
         (118_300_000, "Aircraft"),
         (146_520_000, "2 m Amateur"),
         (1_090_000_000, "Aircraft Tracking"),
+        # The two local trunked systems' control channels, inside the wider
+        # public safety band that the narrower band wins over.
+        (769_356_250, "Trunked Radio"),
+        (854_487_500, "Trunked Radio"),
     ],
 )
 def test_find_identifies_the_obvious_bands(hz: int, expected: str):
@@ -397,13 +401,14 @@ def test_coverage_offers_the_bands_and_the_space_between_them():
     segments, _, _ = _coverage()
     named = {segment.name for segment in segments}
     assert "FM Radio" in named
-    assert "Business and public safety" in named
+    assert "VHF low band" in named
     assert "Federal government" in named
     # A band brings its window preference with it; an allocation has none to
     # bring, and the default plus `safe_sample_rate` is the answer there.
     by_name = {segment.name: segment for segment in segments}
     assert by_name["AM Radio"].sample_rate_hz == 240_000
-    assert by_name["Business and public safety"].sample_rate_hz is None
+    assert by_name["VHF low band"].sample_rate_hz is None
+    assert by_name["VHF low band"].band is None
     assert by_name["FM Radio"].band is not None
     assert by_name["Federal government"].band is None
 
@@ -428,10 +433,10 @@ def test_a_band_becomes_the_same_segment_the_coverage_list_holds():
 
 def test_touching_ranges_are_swept_as_one():
     segments, _, _ = _coverage()
-    by_name = {segment.name: segment for segment in segments}
+    by_start = {segment.start_hz: segment for segment in segments}
     chosen = [
-        by_name["Business and public safety"],  # 150.8 - 156 MHz
-        by_name["Marine VHF"],  # 156 - 162.025 MHz, and it abuts
+        by_start[150_800_000],  # Public Safety, 150.8 - 156 MHz
+        by_start[156_000_000],  # Marine VHF, 156 - 162.025 MHz, and it abuts
     ]
     planned = bandplan.sweep_ranges(chosen)
     assert planned == ((150_800_000, 162_025_000, None),)
@@ -468,6 +473,81 @@ def test_a_selection_is_planned_through_the_window_it_will_really_get():
     assert rate_for(beacons) < rate_for(links)
     planned = bandplan.sweep_ranges([beacons, links], rate_for=rate_for)
     assert [rate for _, _, rate in planned] == [rate_for(beacons), rate_for(links)]
+
+
+def test_every_scan_chip_names_a_level_it_can_be_offered_from():
+    for band in bandplan.load():
+        assert band.scan_level in bandplan.SCAN_LEVELS, band.name
+    # `scan: true` is every level, which is what every band but one says.
+    assert bandplan.find(98_500_000).scan_level == "simple"
+
+
+def test_one_name_is_one_chip_however_many_bands_carry_it():
+    """Trunked Radio is two stretches with mobile phones between them."""
+    choices = bandplan.scan_choices()
+    names = [bands[0].name for bands in choices]
+    assert len(names) == len(set(names))
+    assert sum(len(bands) for bands in choices) == len(bandplan.scannable())
+    for bands in choices:
+        # One chip is shown at one level, so its bands cannot disagree.
+        assert len({band.scan_level for band in bands}) == 1, bands[0].name
+    starts = [bands[0].start_hz for bands in choices]
+    assert starts == sorted(starts)
+
+
+def test_the_public_safety_chip_is_the_conventional_half_and_not_the_trunked():
+    """Dispatch that is still analog: VHF high band and UHF, at every level."""
+    (chip,) = [b for b in bandplan.scan_choices() if b[0].name == "Public Safety"]
+    spans = [(band.start_hz, band.end_hz) for band in chip]
+    assert spans == [(150_800_000, 156_000_000), (450_000_000, 462_500_000)]
+    assert {band.scan_level for band in chip} == {"simple"}
+    # The 700 and 800 MHz band of the same name is the trunked systems', which
+    # have a chip of their own; sweeping 105 MHz of it is not what this is.
+    assert not any(low <= 854_487_500 < high for low, high in spans)
+    # Nor the walkie-talkies' own band, nor marine VHF beside it.
+    for hz in (156_800_000, 462_562_500, 467_562_500):
+        assert not any(low <= hz < high for low, high in spans), hz
+    # A UHF channel is the frequency a published list gives.
+    uhf = bandplan.find(453_012_500)
+    assert uhf.name == "Public Safety"
+    assert uhf.snap(453_014_000) == pytest.approx(453_012_500)
+    # A walkie-talkie channel inside the same stretch of dial keeps its band.
+    assert bandplan.find(462_562_500).name == "Walkie-Talkies"
+
+
+def test_the_trunked_chip_sweeps_where_the_towers_are_and_not_between():
+    (trunked,) = [b for b in bandplan.scan_choices() if b[0].name == "Trunked Radio"]
+    spans = [(band.start_hz, band.end_hz) for band in trunked]
+    assert spans == [(769_000_000, 775_000_000), (851_000_000, 861_000_000)]
+    # Both local systems' control channels, and the 800 MHz one's voice
+    # channels from the lowest to the highest seen (docs/FACTS.md).
+    for hz in (769_356_250, 854_487_500, 853_475_000, 859_312_500):
+        assert any(low <= hz < high for low, high in spans), hz
+    # Not the radios' own transmitters, nor the mobile phones around them.
+    for hz in (800_000_000, 830_000_000, 865_000_000):
+        assert not any(low <= hz < high for low, high in spans), hz
+    # Standard's: the listening screen gives a buzz, and the page it leads
+    # to is past a beginner's first afternoon.
+    assert {band.scan_level for band in trunked} == {"standard"}
+    planned = bandplan.sweep_ranges(bandplan.Segment.of(band) for band in trunked)
+    assert planned == ((769_000_000, 775_000_000, None), (851_000_000, 861_000_000, None))
+
+
+def test_the_trunked_bands_ask_for_a_look_long_enough_for_a_header():
+    """A frame of three control messages is 75 ms. Off air, a 50 ms look read
+    the 800 MHz system's header 19 times in 40 and a 100 ms look 39 in 40."""
+    trunked = [b for b in bandplan.load() if b.name == "Trunked Radio"]
+    assert {band.dwell_s for band in trunked} == {0.1}
+    # Nothing else asks: every other band keeps the sweep's own default.
+    assert {b.dwell_s for b in bandplan.load() if b.name != "Trunked Radio"} == {None}
+
+
+def test_both_local_control_channels_sit_on_the_trunked_raster():
+    """So a control channel the sweep names is the frequency the system names."""
+    for hz in (769_356_250, 854_487_500):
+        band = bandplan.find(hz)
+        assert band is not None and band.name == "Trunked Radio"
+        assert band.snap(hz + 2_000) == hz
 
 
 def test_overlapping_ranges_are_swept_once():

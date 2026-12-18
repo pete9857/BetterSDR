@@ -80,7 +80,7 @@ from ..scan import voice
 from . import cut, encode, sessionlog
 from .encode import Tags
 from .library import SongLibrary
-from .repro import clip_name, free_path
+from .repro import clip_name, free_path, mhz_text
 from .sessionlog import Event, Log
 
 # -- the rules ----------------------------------------------------------------
@@ -1287,7 +1287,7 @@ def _stem(session: Session, start_s: float, end_s: float) -> str:
     started, ended = session.wall(start_s), session.wall(end_s)
     if started is not None and ended is not None:
         return Path(clip_name(session.center_hz, started, ended)).stem
-    return f"RR-{session.center_hz / 1e6:.3f}MHz-{start_s:.0f}s-{end_s:.0f}s"
+    return f"RR-{mhz_text(session.center_hz)}MHz-{start_s:.0f}s-{end_s:.0f}s"
 
 
 def _run_stem(run: list[tuple[Session, DeadAir]]) -> str:

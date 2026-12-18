@@ -415,6 +415,28 @@ bands:
           Where amateurs call each other without going through a repeater.
           The convention is to make contact and then move elsewhere.
 
+  # The conventional half of public safety: dispatch channels that are not
+  # trunked, which outside the big cities is still most fire and ambulance
+  # radio, and much of it plain FM. Two stretches with one name, like Trunked
+  # Radio, so one chip sweeps both - VHF high band here and UHF below the
+  # walkie-talkies. Both are shared with business radio, which no band edge
+  # can separate, and each replaces an allocation of the same span. Most
+  # VHF channels sit on a 7.5 or 15 kHz raster with older ones off it, so
+  # that band has none; UHF is a clean 6.25 kHz from 450 MHz.
+  - name: Public Safety
+    scan: true
+    start_hz: 150_800_000
+    end_hz: 156_000_000
+    mode: nfm
+    bandwidth_hz: 12_500
+    icon: shield
+    colour: "#a8705a"
+    description: >
+      Fire, ambulance and police dispatch that is still ordinary analog
+      radio, mostly outside the big cities, sharing the band with taxis, tow
+      trucks, utilities and pagers. A dispatch channel is quiet most of the
+      hour, so Monitor finds the busy ones better than Scan.
+
   - name: Marine VHF
     scan: true
     start_hz: 156_000_000
@@ -942,6 +964,21 @@ bands:
       Car key fobs, doorbells, weather stations and other small gadgets.
       These send very short bursts and are silent in between.
 
+  - name: Public Safety
+    scan: true
+    start_hz: 450_000_000
+    end_hz: 462_500_000
+    mode: nfm
+    bandwidth_hz: 12_500
+    raster_hz: 6_250
+    raster_base_hz: 450_000_000
+    icon: shield
+    colour: "#a8705a"
+    description: >
+      Two-way radio shared by police, fire and ambulance with hospitals,
+      shops, security firms and taxis. Some of it is still plain FM you can
+      listen to; much is now digital and sounds like a harsh buzz.
+
   - name: Walkie-Talkies
     scan: true
     start_hz: 462_500_000
@@ -1172,6 +1209,54 @@ bands:
       Police, fire and ambulance systems. Most are digital and will sound
       like a harsh buzz rather than speech.
 
+  # Where trunked systems' towers transmit, inside the band above: the 700 MHz
+  # public safety channels and the 800 MHz ones. Two stretches with mobile
+  # phones and the radios' own transmitters between them, so two bands with
+  # one name - the Discover screen draws one chip for a name and sweeps every
+  # band carrying it, and 75 MHz of mobile phones is not what anybody pressed
+  # it for. `scan: standard` keeps the chip off Simple: what it finds is a
+  # buzz on the listening screen, and the Trunked screen it leads to is a
+  # step past the first afternoon.
+  #
+  # Channels sit every 6.25 kHz in both. `dwell_ms` is how long the sweep
+  # looks at each step: a control channel sending three messages to a frame
+  # repeats its header every 75 ms, and 50 ms read one about half the time.
+  # Ten steps, so the longer look costs half a second a pass.
+  - name: Trunked Radio
+    scan: standard
+    start_hz: 769_000_000
+    end_hz: 775_000_000
+    mode: nfm
+    bandwidth_hz: 12_500
+    raster_hz: 6_250
+    dwell_ms: 100
+    icon: shield
+    colour: "#5a7aa8"
+    description: >
+      Police, fire and ambulance radio, nearly all of it trunked and digital,
+      so tuning here gives a harsh buzz rather than speech. Each system has a
+      control channel that is never quiet, and the scan names it as one when
+      it reads its messages. One it missed is the channel busy in every
+      sweep: type its frequency into the Trunked screen instead.
+
+  - name: Trunked Radio
+    scan: standard
+    start_hz: 851_000_000
+    end_hz: 861_000_000
+    mode: nfm
+    bandwidth_hz: 12_500
+    raster_hz: 6_250
+    dwell_ms: 100
+    icon: shield
+    colour: "#5a7aa8"
+    description: >
+      Police, fire and ambulance radio, with some city and utility fleets,
+      nearly all of it trunked and digital, so tuning here gives a harsh buzz
+      rather than speech. Each system has a control channel that is never
+      quiet, and the scan names it as one when it reads its messages. One it
+      missed is the channel busy in every sweep: type its frequency into the
+      Trunked screen instead.
+
   - name: ISM 900
     start_hz: 902_000_000
     end_hz: 928_000_000
@@ -1355,14 +1440,6 @@ allocations:
       Licensed to federal agencies and the military, with a slice at 150 MHz
       reserved for the satellites ships once navigated by.
 
-  - name: Business and public safety
-    start_hz: 150_800_000
-    end_hz: 156_000_000
-    use: >
-      Licensed to taxis, tow trucks, utilities, vets, fire departments and
-      paging transmitters. It is the busiest two-way band in the country, and
-      the traffic on it is still largely in plain FM.
-
   - name: Federal government
     start_hz: 162_025_000
     end_hz: 162_400_000
@@ -1402,18 +1479,11 @@ allocations:
       radio.
 
   - name: Business radio
-    start_hz: 450_000_000
-    end_hz: 462_500_000
-    use: >
-      Licensed to business and public safety two-way radio - shops,
-      warehouses, hospitals, security and taxi firms - much of it now digital.
-
-  - name: Business radio
     start_hz: 467_725_000
     end_hz: 470_000_000
     use: >
-      The upper half of the same business band, above the walkie-talkie
-      channels.
+      Business and public safety two-way radio above the walkie-talkie
+      channels: the top of the band that begins at 450 MHz.
 
   - name: Television 14 to 36
     start_hz: 470_000_000

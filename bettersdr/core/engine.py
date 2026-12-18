@@ -15,7 +15,8 @@ from __future__ import annotations
 import queue
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections import deque
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -29,7 +30,7 @@ from ..audio.record import (
     RecordingLimits,
     timestamped_name,
 )
-from ..audio.repro import ReproRadio, ReproSettings, ReproStatus
+from ..audio.repro import CallNote, ReproRadio, ReproSettings, ReproStatus
 from ..decode import hdradio
 from ..decode.adsb import (
     FREQUENCY_HZ as ADSB_FREQUENCY_HZ,
@@ -50,6 +51,38 @@ from ..decode.hdradio import (
 from ..decode.hdradio import (
     HdRadio,
     HdState,
+)
+from ..decode.p25 import (
+    CHANNEL_RATE_HZ as P25_CHANNEL_RATE_HZ,
+)
+from ..decode.p25 import (
+    MFID_STANDARD,
+    OP_GRP_V_CH_GRANT,
+    OP_GRP_V_CH_GRANT_UPDT,
+    OP_GRP_V_CH_GRANT_UPDT_EXP,
+    Call,
+    ControlHunt,
+    ControlWatch,
+    P25Receiver,
+    P25State,
+    Tsbk,
+)
+from ..decode.p25follow import (
+    DECODER,
+    MOVED,
+    VOICE_FLOOR,
+    Follower,
+    FollowPrefs,
+    Outcome,
+    Target,
+)
+from ..decode.p25voice import (
+    PHASE_1,
+    PHASE_2,
+    VoiceChannel,
+    VoiceDecoder,
+    VoiceSetup,
+    VoiceState,
 )
 from ..decode.pager import (
     MIN_IF_RATE_HZ as PAGER_MIN_IF_RATE_HZ,
@@ -109,6 +142,28 @@ SPECTRUM_HZ = 45.0
 # slower than the spectrum on purpose: an aircraft reports about twice a
 # second, so a faster rate only re-sorts a list that has not changed.
 ADSB_UPDATE_HZ = 5.0
+# The window a trunked session reads its control channel through. The P25
+# receiver wants a whole multiple of its 48 kHz channel rate, and the
+# narrowest window the app uses is also the cheapest for a channel 12.5 kHz
+# wide: 2.9% of a core, against 14.7% at 2.4 MS/s.
+TRUNK_SAMPLE_RATE_HZ = 240_000
+# How often what the control channel has said is republished. Same reasoning
+# as the aircraft list: a call's grant repeats every 0.3 s, so a faster rate
+# only rebuilds a list that has not changed.
+TRUNK_UPDATE_HZ = 5.0
+# How many raw control messages travel with each update, for the log an
+# Expert can open. The busier local system sends about forty a second, so
+# this is several seconds of them - enough for a view polling at 5 Hz to
+# collect every one without the engine keeping a history of its own.
+TRUNK_LOG_LENGTH = 200
+# How wide a trunked voice channel is, for a recording's notes. Every voice
+# channel either local system has granted is on a 12.5 kHz plan.
+TRUNK_CHANNEL_HZ = 12_500.0
+# The messages that announce or repeat a group call - the ones worth asking
+# the follower about the moment they arrive, rather than at the next publish.
+_GRANTS = frozenset(
+    {OP_GRP_V_CH_GRANT, OP_GRP_V_CH_GRANT_UPDT, OP_GRP_V_CH_GRANT_UPDT_EXP}
+)
 # How long an HD Radio session waits for the digital signal before handing
 # the station back to the analog receiver. Acquisition was measured at 5.5 s
 # on a strong local station, so this is twice that with margin: long enough
@@ -179,6 +234,11 @@ class DisplayFrame:
     # quiet channel, and the screen says so differently. Both protocols are
     # in here: which one the channel carries is the receiver's finding.
     pager: PagerState | None = None
+    # The trunked system whose control channel is being listened to, where
+    # the channel has been recognised as one (`p25.ControlWatch`). None means
+    # it has not - a channel that is not one, one not yet looked at, or a
+    # mode that is never one - and the screen shows nothing at all.
+    p25: P25State | None = None
     # Whether what just went to the sound card was two different channels.
     # Reported from the audio rather than from the pilot on purpose: audio
     # noise reduction mixes down, so a pilot-only flag would light the
@@ -212,6 +272,48 @@ class ScanUpdate:
     @property
     def complete(self) -> bool:
         return self.result is not None
+
+
+@dataclass(frozen=True)
+class TrunkUpdate:
+    """What a trunked session has read, and where it is reading it.
+
+    `listening_hz` is the control channel being read now, which is not always
+    the one that was asked for: a system moves its control channel, and the
+    session follows it to the alternatives the system itself has named -
+    `hops` counts how often. `log` is the most recent control messages,
+    oldest first.
+
+    The rest is the voice. `following` is the call the radio has left the
+    control channel to play, if any - while it is set, nothing new is being
+    read, which the page has to say. `outcome` is how the last one ended,
+    `voice` the decoder's own account of itself, and `prefs` the choices the
+    session is acting on, echoed so the page can tell whether its newest
+    ones have arrived. `voice_error` is why following stopped by itself.
+    `why` is, for each call on the list, the follower's reason for it not
+    being the one playing - a `p25follow.WHY_*` word - worked out here,
+    because the follower belongs to the DSP thread and the page may not ask
+    it anything.
+    """
+
+    state: P25State
+    requested_hz: int
+    listening_hz: int
+    hops: int = 0
+    log: tuple[Tsbk, ...] = ()
+    following: Target | None = None
+    outcome: Outcome | None = None
+    voice: VoiceState | None = None
+    prefs: FollowPrefs = FollowPrefs()
+    voice_error: str = ""
+    why: tuple[tuple[tuple[str, int], str], ...] = ()
+
+    def why_not(self, call: Call) -> str | None:
+        """The follower's word for `call`, or None if it was not on the list."""
+        for key, why in self.why:
+            if key == call.key:
+                return why
+        return None
 
 
 @dataclass(frozen=True)
@@ -363,6 +465,12 @@ class Engine:
         # frames through the gaps - the first live run read two in ten
         # seconds - so the stream arrives a frame or two late and not never.
         self._pager_stream = False
+        # Whether the channel being listened to is a trunked system's control
+        # channel: a look at it every couple of seconds while it is not known
+        # to be one, and a reading of it once it is. Attached on the same
+        # narrow FM channels as the pager decoder, and it earns the same
+        # stream the same way - by reading what it is for.
+        self._p25_watch: ControlWatch | None = None
         # Broadcast FM has been stereo since 1961 and the difference channel
         # is right there in the multiplex, so this is on by default too. It
         # costs nothing on any other mode, where no decoder is attached.
@@ -435,6 +543,20 @@ class Engine:
         # folder each. See Amendment 24 in docs/PLAN.md.
         self.repro_settings = ReproSettings()
         self._repro: ReproRadio | None = None
+        # The Trunked screen's recorder: the same machine, a separate object.
+        # Shared, it would be one switch on two screens, and turning it on to
+        # record calls would leave it recording the station the listening
+        # screen goes back to. It runs only inside a trunked session and ends
+        # with it. What its notes call the station is the talkgroup last
+        # played, held between calls so the quiet after one is not written
+        # down as the station changing.
+        self.trunk_repro_settings = ReproSettings()
+        self._trunk_repro: ReproRadio | None = None
+        self._trunk_record_station = ""
+        # The user's names for the talkgroups of the system being read, for
+        # the recorder's notes. Replaced whole, never changed in place, so the
+        # DSP thread reads one complete table or the next.
+        self._trunk_names: Mapping[int, str] = {}
         self._capture: _Capture | None = None
 
         self._block_bytes = dsp_block_bytes_for(sample_rate)
@@ -487,6 +609,40 @@ class Engine:
         self._adsb_center_hz: int | None = None
         self._adsb_resume_rate: int | None = None
         self._adsb_published = 0.0
+
+        # Trunked radio: the control channel of a P25 system. A place the
+        # radio goes, like the aircraft screen, and shaped like it - with HD
+        # Radio's one addition: the stream is gapless for the whole session,
+        # because a control channel cannot be read through the gaps between
+        # block reads at all (0 messages from 101 frames, measured off air).
+        self._trunk: P25Receiver | None = None
+        self._trunk_hunt: ControlHunt | None = None
+        self._trunk_log: deque[Tsbk] = deque(maxlen=TRUNK_LOG_LENGTH)
+        self._trunk_mailbox: Mailbox[TrunkUpdate] = Mailbox()
+        self._trunk_wanted = threading.Event()
+        # Where the tuner is parked, for the same reason as `_adsb_center_hz`.
+        self._trunk_center_hz: int | None = None
+        self._trunk_resume_rate: int | None = None
+        self._trunk_resume_offset = 0.0
+        self._trunk_published = 0.0
+        # Set once the ring holds nothing but samples from where the session
+        # is parked. See `_park_trunk` for why this is not optional.
+        self._trunk_fence = threading.Event()
+        # The voice: what the user has asked to hear, set from the GUI thread
+        # as one frozen object so the DSP thread can never read half of it;
+        # which call is being followed; the decoder process; the channel cut
+        # out of the window for it; and whether the sound card is open for
+        # it, which is the monitor's `_monitor_playing` question again.
+        self._trunk_prefs = FollowPrefs()
+        self._trunk_follow = Follower()
+        self._trunk_voice: VoiceDecoder | None = None
+        self._trunk_channel: VoiceChannel | None = None
+        self._trunk_playing = False
+        self._trunk_voice_error = ""
+        # The choices that ran into `_trunk_voice_error`. Following stays off
+        # until the user asks again - a new object - rather than retrying the
+        # same failing start at every grant.
+        self._trunk_refused: FollowPrefs | None = None
 
         # Monitoring: a sweep that never ends, with short excursions onto
         # whatever it finds busy. Shaped like the scan it is built out of -
@@ -597,6 +753,7 @@ class Engine:
         # open under a name that says "recording", and closing it here is
         # what gives it the end time in its name.
         self._end_repro()
+        self._end_trunk_repro()
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=2.0)
@@ -607,6 +764,9 @@ class Engine:
         if self._hd is not None:
             self._hd.stop()
             self._hd = None
+        if self._trunk_voice is not None:
+            self._trunk_voice.stop()
+            self._trunk_voice = None
         if self.reader is not None:
             self.reader.stop()
             self.reader = None
@@ -639,7 +799,11 @@ class Engine:
         # can see it. See `frontend.safe_center_hz`.
         moved = safe_center_hz(center_hz) != self.center_hz
         self.center_hz = safe_center_hz(center_hz)
-        if self.reader is not None:
+        if self.reader is not None and not self.receiving_trunk:
+            # Not while a trunked session holds the radio: the tuner is
+            # parked beside a control channel, and moving it would leave the
+            # session reading nothing while it said it was listening. The new
+            # frequency is what the session hands back to when it ends.
             self.reader.tune(self.device_center_hz)
         if moved:
             # A station that had no HD gets another chance at the next one,
@@ -801,6 +965,14 @@ class Engine:
                 self.center_hz, preferred_hz=wanted
             )
             return
+        if self._trunk_resume_rate is not None:
+            # A trunked session holds the window at the rate its receiver was
+            # built for, so the same as HD Radio: a request now is a statement
+            # of what to come back to.
+            self._trunk_resume_rate = safe_sample_rate(
+                self.center_hz, preferred_hz=int(sample_rate_hz)
+            )
+            return
         rate = safe_sample_rate(self.center_hz, preferred_hz=int(sample_rate_hz))
         if rate == self.sample_rate:
             return
@@ -922,6 +1094,11 @@ class Engine:
             self._hd_resume_offset = float(offset_hz)
             self.front.set_offset_hz(0.0)
             return
+        if self._trunk_resume_rate is not None:
+            # Put away for a trunked session too - see `_begin_trunk`.
+            self._trunk_resume_offset = float(offset_hz)
+            self.front.set_offset_hz(0.0)
+            return
         if self.reader is not None:
             self.reader.tune(self.device_center_hz)
 
@@ -1029,6 +1206,34 @@ class Engine:
     def stop_repro(self) -> None:
         self._commands.put(self._end_repro)
 
+    @property
+    def trunk_recording(self) -> ReproStatus:
+        """What the Trunked screen's recorder is doing, or a blank status when off.
+
+        Kept after it stops, like `repro`, so the reason it stopped survives
+        to be read.
+        """
+        recorder = self._trunk_repro
+        return recorder.status if recorder is not None else ReproStatus()
+
+    def set_trunk_recording_settings(self, settings: ReproSettings) -> None:
+        """The format and the caps for recording calls; `enabled` is not read."""
+        self.trunk_repro_settings = settings
+        self._commands.put(lambda: self._apply_trunk_repro(settings))
+
+    def start_trunk_recording(self) -> None:
+        """Record each call as it plays, until stopped or the session ends.
+
+        Refused with no session running: there would be nothing to record,
+        and a recorder switched on with nothing feeding it is a button
+        claiming something is happening. Recording calls needs them played
+        as well, which is the page's to ask for - see `set_trunk_follow`.
+        """
+        self._commands.put(self._begin_trunk_repro)
+
+    def stop_trunk_recording(self) -> None:
+        self._commands.put(self._end_trunk_repro)
+
     def start_recording(self, audio: bool = False, iq: bool = False) -> None:
         """Open a recording. Runs on the DSP thread, which owns the files."""
         self._commands.put(lambda: self._begin_recording(audio, iq))
@@ -1134,6 +1339,7 @@ class Engine:
             or self.scanning
             or self.receiving_adsb
             or self.monitoring
+            or self.receiving_trunk
         ):
             return
         planned = self.plan_ranges(
@@ -1202,6 +1408,7 @@ class Engine:
             or self.scanning
             or self.receiving_adsb
             or self.monitoring
+            or self.receiving_trunk
         ):
             return
         # The window belongs to the band being watched, never to whatever the
@@ -1283,6 +1490,7 @@ class Engine:
             or self.scanning
             or self.receiving_adsb
             or self.monitoring
+            or self.receiving_trunk
         ):
             return
         # Emptied here rather than when the receiver is built, so a view
@@ -1295,6 +1503,76 @@ class Engine:
     def stop_adsb(self) -> None:
         """Go back to the frequency that was being listened to."""
         self._commands.put(self._end_adsb)
+
+    # -- trunked radio -----------------------------------------------------
+
+    @property
+    def receiving_trunk(self) -> bool:
+        """Whether a trunked session is wanted, not whether it has started.
+
+        Same reasoning as `receiving_adsb`.
+        """
+        return self._trunk_wanted.is_set()
+
+    def trunk_update(self) -> TrunkUpdate | None:
+        """What the control channel has said, or None before any session."""
+        return self._trunk_mailbox.peek()
+
+    def start_trunk(self, control_hz: float) -> None:
+        """Read a trunked system's control channel.
+
+        Takes the radio over the way aircraft tracking does - its own window,
+        its own frequency, its own gain - and plays nothing: the control
+        channel is data, and the calls it announces are on other frequencies.
+
+        Asked while a session is already running, this moves it - another
+        system, or a neighbouring site of this one - without handing the
+        radio back and borrowing it again.
+        """
+        if (
+            self.reader is None
+            or self.scanning
+            or self.receiving_adsb
+            or self.monitoring
+        ):
+            return
+        hz = safe_center_hz(control_hz)
+        # Emptied here rather than when the receiver is built, for the reason
+        # `start_adsb` gives: a view polling at 5 Hz would otherwise fill
+        # itself from the last system in the gap before the DSP thread acts.
+        self._trunk_mailbox.put(TrunkUpdate(P25State(), hz, hz, prefs=self._trunk_prefs))
+        self._trunk_wanted.set()
+        self._commands.put(lambda: self._open_trunk(hz))
+
+    def stop_trunk(self) -> None:
+        """Go back to the frequency that was being listened to."""
+        self._commands.put(self._end_trunk)
+
+    @property
+    def trunk_follow(self) -> FollowPrefs:
+        return self._trunk_prefs
+
+    def set_trunk_follow(self, prefs: FollowPrefs) -> None:
+        """Which calls to play: none, all that can be heard, one talkgroup's.
+
+        A plain assignment of a frozen object, read by the DSP thread at its
+        next decision, so there is nothing to queue and nothing to tear.
+        Turning it on is a request to hear the radio, as starting the monitor
+        with audio is, so it lifts the launch silence the same way.
+        """
+        self._trunk_prefs = prefs
+        if prefs.enabled:
+            self.start_audio()
+
+    def set_trunk_names(self, names: Mapping[int, str]) -> None:
+        """The user's names for this system's talkgroups, for recording calls.
+
+        The system only sends numbers, so a recording's notes would otherwise
+        say only "Talkgroup 3101" and the Recordings screen would list a
+        folder of numbers. A plain assignment of a fresh copy, read by the
+        DSP thread when a call starts - nothing to queue and nothing to tear.
+        """
+        self._trunk_names = dict(names)
 
     # -- DSP thread --------------------------------------------------------
 
@@ -2050,6 +2328,427 @@ class Engine:
             "read 1 Mbit/s data bursts."
         )
 
+    # -- trunked radio, on the DSP thread ----------------------------------
+
+    def _open_trunk(self, control_hz: int) -> None:
+        """Start a session, or move the one that is running.
+
+        Decided here rather than in `start_trunk`, because only this thread
+        knows whether a session is actually running: Stop then Listen, pressed
+        quickly, queues an `_end_trunk` the caller cannot see the result of,
+        and a move decided on the calling thread would arrive after it and
+        find nothing to move.
+        """
+        if self._trunk is None:
+            self._begin_trunk(control_hz)
+        else:
+            self._move_trunk(control_hz)
+
+    def _begin_trunk(self, control_hz: int) -> None:
+        """Take the radio to a control channel and start reading it.
+
+        `_begin_adsb`'s order, for its reasons - the window before the tuner,
+        the gain last and at the channel the session will read - and
+        `_begin_hd`'s two additions. Offset tuning is put away, because the
+        session parks the tuner beside the channel itself and an offset of up
+        to 500 kHz would put the channel outside a 240 kHz window. And the
+        stream goes gapless last, after the probe, which reads the device
+        directly.
+
+        `center_hz` does not move, for the reason `_begin_adsb` gives.
+        """
+        if self.reader is None:
+            self._trunk_wanted.clear()
+            return
+        # Set again on this thread: an `_end_trunk` queued by a Stop just
+        # before the Listen that queued this has cleared it.
+        self._trunk_wanted.set()
+        self._end_hd()
+        self._end_pager_stream()
+        self._trunk_resume_rate = self.sample_rate
+        self._trunk_resume_offset = self.front.offset_hz
+        if self._trunk_resume_offset:
+            self.front.set_offset_hz(0.0)
+        if self.sample_rate != TRUNK_SAMPLE_RATE_HZ:
+            self.sample_rate = TRUNK_SAMPLE_RATE_HZ
+            self.reader.set_sample_rate(TRUNK_SAMPLE_RATE_HZ)
+            self._apply_sample_rate(TRUNK_SAMPLE_RATE_HZ)
+        self._start_trunk_receiver(control_hz)
+        self.reader.set_gapless(True)
+
+    def _start_trunk_receiver(self, control_hz: int) -> None:
+        """A fresh receiver, parked beside `control_hz`, with the gain measured there.
+
+        A new receiver is a new clock, so the follower starts over with it:
+        the calls it remembers having followed are stamped in the old one's
+        time, and a call being followed belongs to the system being left.
+        """
+        self._abandon_call()
+        self._trunk_log.clear()
+        self._trunk_published = 0.0
+        offset = self._park_trunk(control_hz)
+        self._trunk = P25Receiver(float(self.sample_rate), offset)
+        self._trunk_hunt = ControlHunt(control_hz)
+        self._trunk_follow = Follower()
+        self._probe_gain_directly("trunked radio")
+
+    def _park_trunk(self, control_hz: int) -> float:
+        """Put the tuner beside a channel; returns where it lands in the window.
+
+        The control channel, or the voice channel of a call being followed:
+        both are one 12.5 kHz channel read through the same narrow window,
+        and both need the fence for the same reason.
+
+        `TUNE_OFFSET_HZ` to one side, the sweep's own number, so the
+        RTL2832U's DC spike is never on the channel - and it divides none of
+        the rasters, so it is never on a neighbouring one either.
+
+        The ring still holds whatever was captured before the retune, and a
+        receiver fed it reads the *old* channel: the first live move from one
+        system to another decoded one frame of the system it had just left,
+        adopted that system's NAC, and refused every frame of the new one for
+        as long as it ran. So a fence follows the retune: queued behind it,
+        it empties the ring and sets `_trunk_fence`, and `_run` asks the
+        fence *before* each read - a block read after it was set cannot hold
+        anything from before the retune, and any other block is thrown away.
+        The sweep does the same thing by waiting; this one cannot wait,
+        because the stream it would be waiting on is the one it is reading.
+        """
+        center = safe_center_hz(control_hz + TUNE_OFFSET_HZ)
+        self._trunk_center_hz = center
+        reader = self.reader
+        if reader is not None:
+            fence = self._trunk_fence
+            fence.clear()
+            reader.tune(center)
+
+            def settled(_device: Device) -> None:
+                reader.ring.clear()
+                fence.set()
+
+            reader.submit(settled)
+        return float(control_hz - center)
+
+    def _move_trunk(self, control_hz: int) -> None:
+        """Read a different system, or another site of this one.
+
+        A new site is a new receiver - its identity, its channel plans and
+        its neighbours are its own - but the window, the offset and the
+        stream stay borrowed, so nothing is handed back to be taken again.
+        The gain is measured afresh, because another site is another
+        transmitter at another distance.
+        """
+        if self.reader is None:
+            return
+        self._start_trunk_receiver(control_hz)
+
+    def _hop_trunk(self, control_hz: int) -> None:
+        """Follow the system to another of its own control channels.
+
+        The receiver keeps its decoder and its clock - see
+        `P25Receiver.retune` - so the talkgroups heard so far stay on the
+        screen. No gain probe: it is the same site, and while the hunt is
+        cycling a probe at each stop would be 340 ms of every five spent
+        reading nothing.
+        """
+        receiver = self._trunk
+        if receiver is None:
+            return
+        receiver.retune(self._park_trunk(control_hz))
+
+    def _end_trunk(self) -> None:
+        """Put the radio back where it was listening.
+
+        Everything borrowed goes back in the order it was taken, as
+        `_end_hd` puts it: the stream first, because nothing after it may
+        touch the device while a stream is running, then the offset, the
+        window, the frequency, and a gain measured at the frequency being
+        returned to. Reached twice when Stop is pressed after the page has
+        already been left, so a second pass must not repeat the probe.
+
+        The voice decoder goes last, after the radio is back: stopping a
+        child process can take a second, and that second is better spent
+        with the station already playing than with the tuner still parked.
+
+        Recording calls ends here too, first, with the call it was writing:
+        it records a session and there is no longer one.
+        """
+        self._end_trunk_repro()
+        self._abandon_call()
+        self._trunk = None
+        self._trunk_hunt = None
+        self._trunk_wanted.clear()
+        self._trunk_center_hz = None
+        borrowed = self._trunk_resume_rate is not None
+        if borrowed and self.reader is not None:
+            self.reader.set_gapless(False)
+        if self._trunk_resume_offset:
+            self.front.set_offset_hz(self._trunk_resume_offset)
+            self._trunk_resume_offset = 0.0
+        if self._trunk_resume_rate is not None:
+            if self._trunk_resume_rate != self.sample_rate:
+                self.sample_rate = self._trunk_resume_rate
+                if self.reader is not None:
+                    self.reader.set_sample_rate(self.sample_rate)
+                self._apply_sample_rate(self.sample_rate)
+            self._trunk_resume_rate = None
+        if borrowed and self.reader is not None:
+            self.reader.tune(self.device_center_hz)
+            self._probe_gain_directly("listening again")
+        # Queued for the same reason as in `_end_scan`.
+        self._commands.put(self._apply_hd)
+        self._commands.put(self._apply_pager_stream)
+        decoder, self._trunk_voice = self._trunk_voice, None
+        if decoder is not None:
+            decoder.stop()
+        self._trunk_voice_error = ""
+        self._trunk_refused = None
+
+    def _feed_trunk(self, iq: np.ndarray, fresh: bool = True) -> np.ndarray:
+        """Hand one block to the receiver, follow the system, republish slowly.
+
+        The receiver is fed every block - its clock is the sample count - and
+        the hunt is asked every block too, because it is two comparisons;
+        only the snapshot, which sorts every call and talkgroup, is throttled.
+        `fresh` is whether the fence was up before the block was read; a
+        block that was not is from wherever the tuner was before, and is
+        dropped whole, though the time it covers still passes. See
+        `_park_trunk`.
+
+        Returns the audio of a call being followed, or nothing. Which call to
+        go to is asked whenever a grant arrives, so a new call is joined
+        within a block of the system announcing it, and at the publish rate
+        otherwise - for a call that was waiting behind another one.
+        """
+        receiver, hunt = self._trunk, self._trunk_hunt
+        if receiver is None or hunt is None:
+            return _NO_AUDIO
+        if self._trunk_follow.following is not None:
+            return self._feed_call(iq, fresh)
+        if not fresh:
+            receiver.idle(len(iq))
+            return _NO_AUDIO
+        found = receiver.process(iq)
+        self._trunk_log.extend(found)
+        move = hunt.step(receiver.seconds, receiver.last_frame)
+        if move is not None:
+            self._hop_trunk(move)
+        prefs = self._follow_prefs()
+        granted = (
+            prefs.enabled
+            and move is None
+            and any(
+                tsbk.mfid == MFID_STANDARD and tsbk.opcode in _GRANTS for tsbk in found
+            )
+        )
+        now = time.perf_counter()
+        due = now - self._trunk_published >= 1.0 / TRUNK_UPDATE_HZ
+        if not (due or granted):
+            return _NO_AUDIO
+        state = receiver.snapshot()
+        if due:
+            # From the snapshot rather than the messages: the decoder has
+            # already turned channel numbers into frequencies, which the hunt
+            # needs.
+            hunt.learn(state)
+        if prefs.enabled and move is None:
+            target = self._trunk_follow.choose(receiver.seconds, state, prefs)
+            if target is not None:
+                self._follow(target, state)
+        if due:
+            self._publish_trunk(state, now)
+        return _NO_AUDIO
+
+    def _trunk_audio(self, iq: np.ndarray, fresh: bool = True) -> np.ndarray:
+        """One block of a trunked session: the call's audio to play, if any.
+
+        After the AGC and before the volume - what the speakers get is the
+        caller's to finish - and only while the call is still being
+        followed: the block that ended it is the tail of a call already
+        left. The Trunked screen's recorder is handed the block here, call
+        or quiet, so that what is recorded is exactly what is played.
+        """
+        block = self._feed_trunk(iq, fresh=fresh)
+        call = _NO_AUDIO
+        if block.size and self._trunk_follow.following is not None:
+            call = self.audio.body(block)
+        self._service_trunk_repro(call, len(iq))
+        return call
+
+    def _publish_trunk(self, state: P25State, now: float) -> None:
+        hunt = self._trunk_hunt
+        if hunt is None:
+            return
+        self._trunk_published = now
+        decoder = self._trunk_voice
+        receiver = self._trunk
+        clock = receiver.seconds if receiver is not None else state.seconds
+        prefs = self._follow_prefs()
+        follower = self._trunk_follow
+        why = tuple(
+            (call.key, follower.why_not(call, state, prefs, clock))
+            for call in state.calls
+        )
+        self._trunk_mailbox.put(
+            TrunkUpdate(
+                state=state,
+                requested_hz=hunt.requested_hz,
+                listening_hz=hunt.current_hz,
+                hops=hunt.hops,
+                log=tuple(self._trunk_log),
+                following=self._trunk_follow.following,
+                outcome=self._trunk_follow.last,
+                voice=None if decoder is None else decoder.snapshot(),
+                prefs=self._trunk_prefs,
+                voice_error=self._trunk_voice_error,
+                why=why,
+            )
+        )
+
+    # -- trunked voice, on the DSP thread ----------------------------------
+
+    def _follow_prefs(self) -> FollowPrefs:
+        """The user's choices, unless the decoder has just refused to act on them.
+
+        A start that failed - the decoder missing, or Windows refusing it -
+        would fail again at the next grant, a few tenths of a second later,
+        and again after that. So the choices that met the failure are put
+        aside until the user asks for calls again with new ones, which is
+        also when the message saying why is cleared. Turning calls off in
+        the meantime keeps the message: the page does exactly that, to untick
+        its button, and the reason has to outlast it.
+        """
+        prefs = self._trunk_prefs
+        refused = self._trunk_refused
+        if refused is None:
+            return prefs
+        if prefs is refused or not prefs.enabled:
+            return replace(prefs, enabled=False)
+        self._trunk_refused = None
+        self._trunk_voice_error = ""
+        return prefs
+
+    def _refuse(self, message: str) -> None:
+        self._trunk_voice_error = message
+        self._trunk_refused = self._trunk_prefs
+
+    def _follow(self, target: Target, state: P25State) -> None:
+        """Leave the control channel for a call.
+
+        The decoder is started for this system and phase if it is not already
+        running for them, and is otherwise told a new call is coming, which is
+        cheap. The tuner is parked beside the call exactly as it is beside
+        the control channel, fence and all. The gain is the control channel's:
+        the voice channels come from the same towers, and a probe would cost
+        the first 340 ms of every call.
+        """
+        receiver = self._trunk
+        if receiver is None or self.reader is None:
+            return
+        setup = VoiceSetup(
+            phase=PHASE_2 if target.tdma else PHASE_1,
+            wacn=state.wacn,
+            system_id=state.system_id,
+            nac=state.nac,
+        )
+        decoder = self._trunk_voice
+        if (
+            decoder is None
+            or decoder.setup != setup
+            or not decoder.running
+            or decoder.needs_restart(target.slot)
+        ):
+            if decoder is None:
+                decoder = VoiceDecoder(audio_rate=demod.AUDIO_RATE)
+            if not decoder.start(setup, target.slot):
+                self._refuse(
+                    decoder.snapshot().error or "The voice decoder would not start."
+                )
+                self._trunk_voice = None
+                return
+            self._trunk_voice = decoder
+        else:
+            decoder.begin(target.slot)
+        offset = self._park_trunk(target.frequency_hz)
+        self._trunk_channel = VoiceChannel(float(self.sample_rate), offset)
+        self._trunk_follow.arrive(receiver.seconds, target)
+        receiver.decoder.listen(target.talkgroup)
+        self._trunk_playing = False
+
+    def _feed_call(self, iq: np.ndarray, fresh: bool) -> np.ndarray:
+        """One block of a call: to the decoder, and its audio back.
+
+        The receiver's clock keeps running, so the follower's timers and the
+        call list stay in the same time as everything else; and the call
+        being played is kept on the list by its voice, since its grant
+        cannot be heard repeating from here.
+        """
+        receiver, follower = self._trunk, self._trunk_follow
+        decoder, channel = self._trunk_voice, self._trunk_channel
+        target = follower.following
+        if receiver is None or target is None:
+            return _NO_AUDIO
+        receiver.idle(len(iq))
+        now = receiver.seconds
+        if decoder is None or channel is None:
+            self._unfollow(DECODER)
+            return _NO_AUDIO
+        if fresh:
+            decoder.feed(channel.process(iq))
+        block = decoder.audio()
+        if block.size and float(np.max(np.abs(block))) > VOICE_FLOOR:
+            follower.heard(now)
+            receiver.decoder.heard(target.talkgroup, now)
+        reason = follower.step(
+            now, self._follow_prefs(), decoder.slot_state(target.slot), decoder.running
+        )
+        if reason is not None:
+            self._unfollow(reason)
+        wall = time.perf_counter()
+        if wall - self._trunk_published >= 1.0 / TRUNK_UPDATE_HZ:
+            self._publish_trunk(receiver.snapshot(), wall)
+        return block
+
+    def _unfollow(self, reason: str) -> None:
+        """Back to the control channel after a call, with everything it knew.
+
+        The receiver resumes rather than starting again - see
+        `P25Receiver.resume` - and the hunt counts its patience from the
+        return, because the silence while the radio was away was not the
+        control channel going quiet.
+        """
+        receiver, hunt, follower = self._trunk, self._trunk_hunt, self._trunk_follow
+        now = receiver.seconds if receiver is not None else 0.0
+        follower.leave(now, reason)
+        self._trunk_channel = None
+        self._trunk_playing = False
+        decoder = self._trunk_voice
+        if decoder is not None:
+            # Whatever is still on its way from the call just left must not
+            # be the first thing heard of the next one.
+            decoder.audio()
+            if not decoder.running:
+                self._refuse(decoder.snapshot().error or "The voice decoder stopped.")
+                decoder.stop()
+                self._trunk_voice = None
+        if receiver is None or hunt is None:
+            return
+        receiver.decoder.listen(None)
+        receiver.resume(self._park_trunk(hunt.current_hz))
+        hunt.returned(now)
+
+    def _abandon_call(self) -> None:
+        """Forget a call being followed, for a caller that is moving the radio itself."""
+        follower = self._trunk_follow
+        if follower.following is None:
+            return
+        receiver = self._trunk
+        follower.leave(receiver.seconds if receiver is not None else 0.0, MOVED)
+        if receiver is not None:
+            receiver.decoder.listen(None)
+        self._trunk_channel = None
+        self._trunk_playing = False
+
     # -- HD Radio, on the DSP thread ---------------------------------------
 
     def _hd_possible(self) -> bool:
@@ -2069,6 +2768,7 @@ class Engine:
             and self.reader is not None
             and self._sweeper is None
             and self._adsb is None
+            and self._trunk is None
             and hdradio.available()
         )
 
@@ -2396,32 +3096,63 @@ class Engine:
             self._pager = PagerReceiver(self._demod.if_rate)
         if hasattr(self._demod, "data_sink"):
             self._demod.data_sink = self._pager
+        self._apply_p25_watch()
         self._apply_pager_stream()
+
+    def _apply_p25_watch(self) -> None:
+        """Watch the channel for a trunked control channel, or stop, on the DSP thread.
+
+        On a narrow FM channel only - what a control channel is tuned as,
+        and what tuning into either trunked band chooses by itself - and on
+        a window the channel rate divides, which is every rate the app
+        offers. Not switchable: a look every two seconds is a fraction of a
+        percent of a core, and the reading that follows happens only on a
+        control channel, where the alternative is a buzz with nothing said.
+        """
+        wanted = (
+            getattr(self._demod, "mode", "") == "nfm"
+            and 6_000.0 <= self._demod.bandwidth_hz <= 25_000.0
+            and self.sample_rate % P25_CHANNEL_RATE_HZ == 0
+        )
+        if not wanted:
+            self._p25_watch = None
+        elif (
+            self._p25_watch is None
+            or self._p25_watch.sample_rate != float(self.sample_rate)
+        ):
+            self._p25_watch = ControlWatch(self.sample_rate)
 
     def _reset_pager(self) -> None:
         if self._pager is not None:
             self._pager.reset()
-            # A new frequency is a channel that has not yet earned the stream.
-            self._apply_pager_stream()
+        if self._p25_watch is not None:
+            self._p25_watch.reset()
+        # A new frequency is a channel that has not yet earned the stream.
+        self._apply_pager_stream()
 
     def _pager_stream_wanted(self) -> bool:
-        """Whether the reader should be streaming for the pager decoder.
+        """Whether the reader should be streaming for the listening path's decoders.
 
-        Only once the channel has been shown to carry FLEX, and only while
-        the radio is nobody else's: a sweep and a monitor session retune
-        constantly, and a stream that has to be torn down around every
-        command would make each step dearer; the aircraft screen and HD
-        Radio each hold the radio in a mode where the decoder is not
-        attached anyway, and HD runs a stream of its own.
+        The pager decoder's and the control-channel watch's: only once the
+        channel has been shown to carry FLEX, or to be a control channel,
+        and only while the radio is nobody else's. A sweep and a monitor
+        session retune constantly, and a stream that has to be torn down
+        around every command would make each step dearer; the aircraft
+        screen, HD Radio and a trunked session each hold the radio in a mode
+        where neither is fed, and HD and a trunked session run a stream of
+        their own.
         """
+        earned = (self._pager is not None and self._pager.flex_heard) or (
+            self._p25_watch is not None and self._p25_watch.recognised
+        )
         return (
-            self._pager is not None
-            and self._pager.flex_heard
+            earned
             and self.reader is not None
             and self._hd is None
             and self._sweeper is None
             and self._monitor is None
             and self._adsb is None
+            and self._trunk is None
         )
 
     def _apply_pager_stream(self) -> None:
@@ -2620,6 +3351,103 @@ class Engine:
             source=source,
         )
 
+    # -- recording calls, on the DSP thread ------------------------------------
+
+    def _begin_trunk_repro(self) -> None:
+        if self._trunk is None:
+            return
+        if self._trunk_repro is None:
+            self._trunk_repro = ReproRadio(
+                self.recording_dir,
+                self.trunk_repro_settings,
+                self.recording_limits,
+                rate=demod.AUDIO_RATE,
+            )
+        self._trunk_repro.settings = self.trunk_repro_settings
+        self._trunk_record_station = ""
+        self._trunk_repro.start()
+
+    def _end_trunk_repro(self) -> None:
+        if self._trunk_repro is not None and self._trunk_repro.settings.enabled:
+            self._trunk_repro.stop()
+
+    def _apply_trunk_repro(self, settings: ReproSettings) -> None:
+        """A change of format or cap mid-session; see `_apply_repro`."""
+        recorder = self._trunk_repro
+        if recorder is None:
+            return
+        recorder.settings = replace(settings, enabled=recorder.settings.enabled)
+
+    def _service_trunk_repro(self, body: np.ndarray, samples: int) -> None:
+        """Hand the Trunked screen's recorder one block: a call, or the quiet between.
+
+        The gate is the follower - open while a call is being played, shut
+        while the radio is back reading the control channel - so what is
+        recorded is what was played, and only that. `body` is the call's
+        audio after the AGC and before the volume, as for any unattended
+        recording; while a call is followed it may be empty, because the
+        decoder answers in bursts, and an empty block keeps the session
+        alive without writing anything.
+
+        Between calls the recorder is handed silence as long as the block
+        stands for. A trunked system has nothing to say between its calls,
+        and a recorder handed nothing at all would take the pause for the
+        radio being borrowed and close the file before the reply that
+        belongs in it.
+
+        The file is named for the control channel the user asked for - a
+        hop to a standby is the same system, and Go there is another one and
+        starts another file - and its notes call the station the talkgroup.
+        """
+        recorder, hunt = self._trunk_repro, self._trunk_hunt
+        if recorder is None or hunt is None or not recorder.settings.enabled:
+            return
+        target = self._trunk_follow.following
+        note = None
+        if target is not None:
+            audio = body
+            note = self._call_note(target)
+            self._trunk_record_station = note.name or f"Talkgroup {target.talkgroup}"
+        else:
+            frames = int(round(samples * demod.AUDIO_RATE / self.sample_rate))
+            audio = np.zeros(frames, dtype=np.float32)
+        recorder.feed(
+            audio,
+            squelch_open=target is not None,
+            center_hz=float(hunt.requested_hz),
+            station=self._trunk_record_station,
+            mode="p25",
+            bandwidth_hz=TRUNK_CHANNEL_HZ,
+            source=sessionlog.SOURCE_P25,
+            call=note,
+        )
+
+    def _call_note(self, target: Target) -> CallNote:
+        """What the recording's notes say about the call being played.
+
+        The system's identity comes from the last published snapshot rather
+        than a fresh one, which sorts every call and talkgroup and is
+        throttled for that reason; it changes only when the session moves.
+        """
+        update = self._trunk_mailbox.peek()
+        state = update.state if update is not None else P25State()
+        return CallNote(
+            talkgroup=target.talkgroup,
+            name=self._trunk_names.get(target.talkgroup, ""),
+            radio=target.source,
+            frequency_hz=target.frequency_hz,
+            phase=2 if target.tdma else 1,
+            slot=target.slot,
+            emergency=target.emergency,
+            system={
+                "wacn": state.wacn,
+                "system_id": state.system_id,
+                "nac": state.nac,
+                "rfss": state.rfss,
+                "site": state.site,
+            },
+        )
+
     def _end_recording(self, audio: bool, iq: bool) -> None:
         if audio and self._audio_recorder is not None:
             self._audio_recorder.stop()
@@ -2701,9 +3529,13 @@ class Engine:
             # what a channel is, and unparked for as long as it holds one -
             # which is the whole feature, so the question is asked of the
             # session rather than assumed from the fact that one is running.
+            # A trunked session is the monitor's question again: parked while
+            # it reads the control channel, which is data, and open for as
+            # long as a call is playing.
             parked = (
                 self.probing
                 or self._adsb is not None
+                or (self._trunk is not None and not self._trunk_playing)
                 or (self._hd is not None and not self._hd_acquired)
                 or (self._monitor is not None and not self._monitor_playing)
             )
@@ -2722,6 +3554,8 @@ class Engine:
                 self._monitor_step()
                 continue
 
+            # Asked before the read, not after: see `_park_trunk`.
+            trunk_fresh = self._trunk_fence.is_set()
             raw = reader.ring.read(self._block_bytes, timeout=0.5)
             if raw is None:
                 if reader.last_error:
@@ -2742,6 +3576,26 @@ class Engine:
                 self._feed_adsb(iq)
                 self._stereo_out = False
                 audio = body = _NO_AUDIO
+            elif self._trunk is not None:
+                # The control channel is data and plays nothing. A call being
+                # followed plays through the same chain as everything else,
+                # and opens the sound card with its first audio, as HD does -
+                # but only while the call is still being followed: the block
+                # that ended it is the tail of a call already left.
+                call = self._trunk_audio(iq, fresh=trunk_fresh)
+                self._stereo_out = False
+                # Never handed to the listening screen's recorder: its notes
+                # would name the station the dial is on, which this is not.
+                # The Trunked screen's own recorder has had it already.
+                body = _NO_AUDIO
+                audio = _NO_AUDIO
+                if call.size:
+                    audio = self.audio.output(call)
+                    if not self._trunk_playing:
+                        self._trunk_playing = True
+                        self._sink_parked = False
+                        sink.start()
+                    sink.write(audio)
             elif self._hd is not None:
                 # Fed from `raw`, not from `iq`: `cu8` is byte for byte what
                 # nrsc5 reads, and the front-end chain is bypassed for the
@@ -2767,9 +3621,13 @@ class Engine:
                 audio = self.audio.output(body)
                 self._stereo_out = audio.ndim > 1 and audio.shape[1] > 1
                 sink.write(audio)
-                if self._pager is not None:
+                if self._p25_watch is not None:
+                    # The window as the demodulator saw it, after the front
+                    # end, so the channel listened to is at its centre.
+                    self._p25_watch.feed(iq)
+                if self._pager is not None or self._p25_watch is not None:
                     # The block just demodulated may have been the frame
-                    # that proves this channel is FLEX.
+                    # that proves this channel is FLEX, or a control channel.
                     self._apply_pager_stream()
             self._service_recorders(raw, audio)
             self._service_repro(body)
@@ -2802,7 +3660,7 @@ class Engine:
             # whatever was being listened to minutes ago, so the strongest
             # thing in the window is reported instead - true, and about the
             # only meaningful level for a band of half-microsecond bursts.
-            listening = self._adsb is None and self._hd is None
+            listening = self._adsb is None and self._hd is None and self._trunk is None
             squelch = self._demod.squelch if listening else None
             self._mailbox.put(
                 DisplayFrame(
@@ -2813,9 +3671,11 @@ class Engine:
                     # signal on the display in the wrong place, which is the
                     # one mistake a spectrum must not make.
                     center_hz=float(
-                        self.center_hz
-                        if self._adsb_center_hz is None
-                        else self._adsb_center_hz
+                        self._adsb_center_hz
+                        if self._adsb_center_hz is not None
+                        else self._trunk_center_hz
+                        if self._trunk_center_hz is not None
+                        else self.center_hz
                     ),
                     sample_rate=float(self.sample_rate),
                     bin_width_hz=self._spectrum.bin_width_hz,
@@ -2854,6 +3714,11 @@ class Engine:
                     pager=(
                         None if self._pager is None else self._pager.snapshot()
                     ),
+                    p25=(
+                        self._p25_watch.snapshot()
+                        if listening and self._p25_watch is not None
+                        else None
+                    ),
                     stereo=self._stereo_out,
                     stereo_blend=(
                         1.0 if self._stereo is None else self._stereo.blend
@@ -2869,4 +3734,5 @@ __all__ = [
     "RecordingStatus",
     "ReproStatus",
     "ScanUpdate",
+    "TrunkUpdate",
 ]

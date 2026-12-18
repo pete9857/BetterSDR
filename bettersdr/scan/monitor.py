@@ -351,6 +351,12 @@ class Monitor:
         voice last time is treated as having waited longer than it has, since
         a conversation is short transmissions with gaps between them and the
         gaps are what this has to see through.
+
+        A trunked system's control channel is never auditioned once the sweep
+        has read it as one. It is up in every pass, so it would always be due,
+        and nobody ever talks on it: each visit was 0.8 s taken from the
+        channels people do talk on, to learn again that it is data. Its card
+        offers the Trunked screen instead, where it can be read.
         """
         if not self.listen:
             return None
@@ -358,6 +364,8 @@ class Monitor:
         best: tuple[tuple[int, float], float] | None = None
         for channel in self._channels.values():
             if channel.skipped or not channel.active:
+                continue
+            if channel.signal.trunk_control:
                 continue
             if channel.sightings < self.min_sightings:
                 continue

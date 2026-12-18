@@ -225,6 +225,30 @@ def test_a_channel_that_carried_a_voice_is_revisited_sooner():
     assert watcher.choose_target() == pytest.approx(155e6)
 
 
+def test_a_control_channel_is_never_auditioned():
+    """Busy in every pass and nobody ever talking on it: the scanner's time
+    belongs to the channels people talk on."""
+    from bettersdr.decode.p25 import P25Sniff
+
+    control = classify(
+        Detection(
+            center_hz=854_487_500,
+            bandwidth_hz=12_500.0,
+            peak_hz=854_487_500,
+            peak_dbfs=-5.0,
+            floor_dbfs=-30.0,
+        ),
+        p25=P25Sniff(control=2, nac=0x293),
+    )
+    assert control.trunk_control
+    watcher, _ = build()
+    for _ in range(3):
+        watcher.note_pass([control, signal(155e6, snr_db=10.0)])
+    assert watcher.choose_target() == pytest.approx(155e6)
+    watcher.note_audition(155e6, verdict(voice.NOISE))
+    assert watcher.choose_target() is None
+
+
 def test_nothing_is_auditioned_when_listening_is_off():
     watcher, _ = build(listen=False)
     for _ in range(3):

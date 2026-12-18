@@ -1494,8 +1494,9 @@ def test_the_summary_names_one_range_and_counts_several():
 def test_ranges_for_merges_what_touches_and_shares_a_window():
     segments = bandplan.coverage(500_000, 1_766_000_000)
     by_name = {segment.name: segment for segment in segments}
+    by_start = {segment.start_hz: segment for segment in segments}
     assert rangepicker.ranges_for(
-        [by_name["Business and public safety"], by_name["Marine VHF"]]
+        [by_start[150_800_000], by_name["Marine VHF"]]
     ) == ((150_800_000, 162_025_000, 2_400_000),)
     assert rangepicker.ranges_for(
         [by_name["AM Radio"], by_name["Long-distance fixed links"]]

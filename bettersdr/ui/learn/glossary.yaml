@@ -1274,8 +1274,8 @@ categories:
         summary: >
           Systems where a conversation is given whichever frequency is free at
           the time, so it never stays in one place.
-        also: [trunking, trunked, talkgroup, control channel, p25, dmr,
-          smartnet, ltr, digital voice]
+        also: [trunking, trunked, control channel, p25, dmr, smartnet, ltr,
+          digital voice]
         body:
           - >
             On an ordinary system each group of users has a [[channel]] of its
@@ -1284,7 +1284,8 @@ categories:
             a computer at the tower hands a free one to each transmission as it
             starts and takes it back the moment it ends. Twenty groups can run
             on five frequencies, because they are almost never all talking at
-            once.
+            once. Each group is a [[talkgroups|talkgroup]], and the talkgroup
+            is what a trunked radio is set to instead of a channel.
           - >
             One of the frequencies is the control channel, and it is the whole
             trick. It carries a continuous data signal saying which group has
@@ -1293,21 +1294,347 @@ categories:
             system is doing the same thing: reading that data and jumping with
             it.
           - >
-            BetterSDR does not do that yet. It will show you the system -
-            [[scanning|Scan]] and [[monitor-mode|Monitor]] find the control
-            channel as something busy in every single sweep, with the voice
-            frequencies around it coming and going - but tuning to one of those
-            gives you a few seconds of one conversation and then a few seconds
-            of an unrelated one. [[voice-detection]] calls the control channel
-            Data, which is exactly what it is.
+            BetterSDR reads that data for P25 systems, on the Trunked screen:
+            give it the [[control-channel]] and it lists who is talking right
+            now, on which frequency, and whether the call is encrypted - and,
+            once the [[trunked-voice|voice decoder]] is set up, jumps with the
+            calls and plays them. To find a control channel, use the Discover
+            screen: from Standard upwards it has a Trunked Radio band, the two
+            stretches around 770 and 855 MHz where these systems' towers
+            transmit. [[scanning|Scan]] and [[monitor-mode|Monitor]] read a
+            little of every channel they find there, and one whose frames are
+            the system's control messages becomes a card called **Trunked radio
+            control channel**, with an **Open system** button where Listen
+            would be. Pressing it takes you to the Trunked screen already
+            reading it. Tune to one by hand on the Listen screen and it is
+            recognised there too, with a button to the Trunked screen under
+            the controls.
+          - >
+            A control channel the sweep missed still shows itself by being
+            busy in every single sweep, with the voice frequencies around it
+            coming and going - tuning to one of those gives you a few seconds
+            of one conversation and then a few seconds of an unrelated one.
+            [[voice-detection]] calls the control channel Data, which is
+            exactly what it is.
           - >
             Most of them are digital as well, which is a second obstacle
             rather than the same one: P25, DMR and NXDN carry speech as data,
-            and this app cannot decode any of them, encrypted or not. In the US
-            they sit mostly in the 800 and 900 MHz allocations, with public
-            safety on the 700 MHz band too, and the ribbon above the
-            [[spectrum]] names those stretches from the [[band-plan|band plan]].
-        see: [channel, monitor-mode, voice-detection, scanning, band-plan]
+            not as sound. BetterSDR plays P25 calls that are in the clear
+            through a separate decoder - [[p25-phases|both kinds]] - and none
+            that are [[encrypted-calls|encrypted]]. In the US they sit mostly
+            in the 800 and 900 MHz allocations, with public safety on the 700
+            MHz band too, and the ribbon above the [[spectrum]] names those
+            stretches from the [[band-plan|band plan]].
+          - >
+            Not everything is trunked. Many fire, ambulance and smaller police
+            departments, especially outside the cities, still dispatch on
+            ordinary analog channels in the VHF and UHF bands, where tuning in
+            gives you the voices straight away. The Discover screen's **Public
+            Safety** band covers those stretches. A dispatch channel is quiet
+            most of the hour, so [[monitor-mode|Monitor]] is the way to watch
+            it rather than Scan.
+        see: [control-channel, talkgroups, trunked-sites, trunked-voice,
+          p25-phases, encrypted-calls, channel, monitor-mode, voice-detection,
+          scanning, band-plan]
+
+      - slug: control-channel
+        title: The control channel
+        summary: >
+          The one frequency of a trunked system that never goes quiet,
+          announcing every call as the system sets it up.
+        also: [control channel, control channels, cc, tsbk, trunking data,
+          open system, primary control channel, data channel]
+        where: The Control channel box at the top of the Trunked screen. The
+          Listen screen says when it is tuned to one, under the controls.
+        body:
+          - >
+            A [[trunked]] system keeps one of its frequencies talking all the
+            time. It is not speech. It is a stream of short messages that every
+            radio on the system listens to whenever it is not in a call: who
+            the system is, which [[trunked-sites|site]] this is and which sites
+            are around it, how its channel numbers turn into frequencies - and,
+            every time somebody presses the talk button, which talkgroup has
+            just been given which frequency, by which radio, and whether the
+            call will be [[encrypted-calls|encrypted]].
+          - >
+            Through a loudspeaker it is a harsh, unchanging buzz or rasp, and it
+            is on whether or not anybody is talking. That is the giveaway: on a
+            waterfall it is the one line among the 800 MHz channels that never
+            breaks, with the calls flickering on and off beside it.
+          - >
+            The Trunked screen reads it rather than listening to it. Type its
+            frequency into the Control channel box and press Listen, or press
+            **Open system** on a Discover card that has recognised one. Within
+            a few seconds the box names the system and the site and says what
+            share of the messages are arriving whole - 100% on a strong
+            signal. Much under 90% and calls will go missing from the list; a
+            better aerial position, or a neighbouring site that is nearer, is
+            the cure. Tuning to one on the Listen screen recognises it too, and
+            offers the same way to the Trunked screen.
+          - >
+            Because it never stops, reading it costs the radio: it can only be
+            read while the radio is parked on it, so the station you were
+            listening to goes quiet until you leave the Trunked screen. Each
+            site also names a few standby frequencies it can move its control
+            channel to, and the Trunked screen tries them by itself if the one
+            it is reading goes quiet.
+        see: [trunked, talkgroups, trunked-sites, trunked-voice]
+
+      - slug: talkgroups
+        title: Talkgroups
+        summary: >
+          On a trunked system a talkgroup takes the place of a channel: a group
+          of radios that all hear each other, known to the system by a number.
+        also: [talkgroup, talk group, tg, tgid, radio id, unit id, private call,
+          patch, patched talkgroups, supergroup, emergency, affiliation,
+          talkgroup names, alpha tag, import names, radioreference]
+        where: The Trunked screen. Every card under Talking now is one call on a
+          talkgroup, and Heard lists every talkgroup since Listen was pressed.
+        body:
+          - >
+            On an ordinary radio system a fire crew has a [[channel]], and
+            everybody on it hears everybody else. A [[trunked]] system has no
+            channels to give out, so it gives out talkgroups instead. A
+            talkgroup is a group of radios that hear each other - Fire
+            Dispatch, Police District 3, the road crews - and turning the knob
+            on a trunked radio picks a talkgroup the way the knob on an
+            ordinary one picks a channel. The difference is that a talkgroup is
+            not a frequency. It is a number, and the system finds it a
+            frequency every time somebody speaks.
+          - >
+            Pressing the talk button asks the control channel for a frequency
+            for the talkgroup. The system picks a free one and announces it, and
+            every radio set to that talkgroup jumps there to listen. When the
+            button is let go, the frequency goes back into the pool. The answer
+            is a new call, usually on a different frequency - which is why the
+            Talking now list on the Trunked screen changes so quickly, and why
+            one conversation shows up as a string of short calls on the same
+            talkgroup. A card stays a couple of seconds after its call ends,
+            greyed out, so a short call can still be read; if the same
+            talkgroup answers in that time, its card lights up again.
+          - >
+            The system only ever sends the number. What each talkgroup is called
+            is the agency's own business: scanner enthusiasts collect the names
+            into published lists for each system, and until you give a
+            talkgroup a name, this screen calls it by its number - Talkgroup
+            3101. Every radio has a number of its own as well, and from
+            Standard upwards a card says which radio is talking ("From radio
+            1010166"). The same number turning up again is the same person's
+            radio, which is often enough to follow who is answering whom.
+          - >
+            **Naming a talkgroup.** Press **Name** on a call's card, or
+            double-click a talkgroup in the Heard list, and type what it is
+            called. Leave the box empty to show the number again. From Standard
+            upwards **Import names** reads a whole list at once - a
+            RadioReference talkgroup download, a trunk-recorder file, or a
+            spreadsheet of numbers and names saved as CSV - and **Export
+            names** saves yours. Names are kept for each system separately,
+            because the same number is a different talkgroup on the next
+            county's system, so they can only be given once the control channel
+            has said which system it is. From Standard upwards the number stays
+            beside the name, for checking against a list. A call you record is
+            filed under the name it had when it was recorded.
+          - >
+            A few things on the screen are talkgroups behaving in other ways. A
+            **private call** goes from one radio straight to another rather
+            than to a group, and this screen lists it but does not play it.
+            **Patched talkgroups** have been joined for an incident, so a call
+            on one is heard on all of them. An **emergency** is a radio's
+            emergency button being pressed: its call is badged in red and
+            played before anything else. Encryption is usually set per
+            talkgroup, so from Standard upwards the Heard list says which ones
+            have been heard in the clear, encrypted, or both.
+          - >
+            A radio tells the system which talkgroup it is on when it is
+            switched on or its knob is turned. That is how a system with
+            several [[trunked-sites|sites]] knows which of them need to carry
+            each call - so a neighbouring site carries the same talkgroups,
+            but not always the same calls.
+          - >
+            When calls are playing, **Hold** on a card plays only that
+            talkgroup and keeps coming back to it, and **Skip** never plays it.
+            Both are about the talkgroup, not the one call, so they outlast the
+            card they were pressed on: Stop holding and Stop skipping, in the
+            Voice box, undo them. A talkgroup that is not talking can be held
+            too, by its number: type it beside *Hold a talkgroup* in the Voice
+            box, the way a published list of the system gives it.
+        see: [trunked, control-channel, trunked-sites, trunked-voice,
+          encrypted-calls, channel]
+
+      - slug: trunked-sites
+        title: Sites and neighbouring sites
+        summary: >
+          A trunked system covers its area from several sites, each with its
+          own towers and control channel - and the neighbours are those around
+          yours.
+        also: [site, sites, neighbouring site, neighbouring sites,
+          neighboring site, neighbour, neighbor, adjacent site, go there, rfss,
+          zone, simulcast, roaming, standby control channel, secondary control
+          channel, linked system]
+        where: The Trunked screen, from Standard upwards, in the column on the
+          right. The Control channel box names the site you are reading.
+        body:
+          - >
+            One tower cannot cover a whole county, so a [[trunked]] system is
+            built from sites. A site is one tower, or several transmitting the
+            same thing at the same moment (called simulcast), serving one area.
+            Each has its own control channel and its own handful of
+            frequencies for calls. Together they are one system with one set
+            of [[talkgroups]], and a radio driving across the county passes
+            from site to site without its user noticing.
+          - >
+            A site only carries a call where somebody is listening. A radio
+            tells the site it is using which talkgroup it is set to, so the
+            system knows where each talkgroup's radios are and sends each call
+            only to the sites that have one. A countywide dispatch talkgroup is
+            carried nearly everywhere; a town's road crew may be on just the
+            site that covers the town. So the site you read decides which calls
+            you see, and the same system can look quite different from two of
+            its sites.
+          - >
+            Every site's control channel keeps announcing its neighbours - the
+            sites around it, and the frequency of each one's control channel -
+            so a radio losing the signal knows where to look next. That
+            announcement is the Neighbouring sites list. "Site 12" is the
+            system's own number for a site; where a site is written with two
+            numbers, such as 2-12, the first is the group of sites it belongs
+            to. A neighbour "on system 1A2" belongs to a different system
+            linked to this one - often the next county's, or a statewide
+            network - which these radios can use as well.
+          - >
+            **Go there** reads that site's control channel instead of this
+            one. It is worth trying when this site reads badly - the share of
+            messages read whole, in the Control channel box, is the number to
+            watch - or to hear what is happening in another part of the area.
+            Many neighbours will be too far away to receive. If nothing is
+            found, **Back**, beside the Listen button, returns to the site you
+            came from.
+          - >
+            **Standby control channels** are something else: spare frequencies
+            the site you are reading can move its control channel to, if the
+            transmitter on the usual one fails or is taken down for
+            maintenance. They are not other sites. If the control channel goes
+            quiet, the Trunked screen tries them by itself.
+        see: [trunked, talkgroups, trunked-voice]
+
+      - slug: trunked-voice
+        title: Playing trunked calls
+        summary: >
+          How the Trunked screen follows a call to its frequency and plays it,
+          and why it sometimes cannot.
+        also: [voice decoder, dsd-neo, play calls, hold, skip, hold a talkgroup,
+          stop holding, phase ii, phase 2, tdma, encrypted, encryption]
+        where: The Trunked screen, in the Voice box beside the control channel,
+          at every level.
+        body:
+          - >
+            A [[trunked]] call is digital: the voice is turned into numbers
+            before it is sent, and turned back into sound by the radio that
+            receives it. BetterSDR does not do that part itself. It uses
+            dsd-neo, a free program written by other people, which the Trunked
+            screen offers to fetch the first time - it says what it will
+            download, how big it is and where it will go, and asks first. It
+            is the one thing BetterSDR ever downloads while it is running.
+          - >
+            With Play calls on, the radio leaves the control channel the moment
+            a call is announced, goes to the call's frequency, and plays it.
+            There is one dongle, so while a call is playing the control channel
+            is not being read: a call that starts in the meantime is not listed
+            until the radio comes back, a second or so after the speaking
+            stops. If somebody answers within a few seconds, the reply is
+            played next.
+          - >
+            Every call that is not playing says why. [[encrypted-calls|Encrypted
+            calls]] cannot be played by anybody without the key, and neither
+            can private calls between two radios, which this screen leaves
+            alone. A call on the newer kind of system - [[p25-phases|Phase
+            II]], two calls sharing one frequency - also needs the system to
+            have identified itself, which takes a few seconds after Listen.
+          - >
+            Hold, on a call, plays only that [[talkgroups|talkgroup]] and
+            keeps coming back to it; Skip never plays it. To wait for one that
+            is not talking - looked up in a published list of the system, such
+            as RadioReference - type its number beside Hold a talkgroup in the
+            Voice box and press Hold, which turns Play calls on as well. If it
+            stays quiet, the [[trunked-sites|site]] being read may not be
+            carrying it: a site only carries a talkgroup while one of its
+            radios is nearby, and a neighbouring site may. Hold and Skip stay
+            in force after the call's card has gone, and until the screen is
+            closed. The talkgroup being held is shown in the Voice box, its
+            number lit, with Stop holding beside it - whether it was typed in
+            or held from a card - and the skipped ones are listed beside Stop
+            skipping. The sound comes out at the volume set on the Listen
+            screen, and the Mute box there mutes it here too.
+        see: [trunked, talkgroups, p25-phases, encrypted-calls, monitor-mode]
+
+      - slug: p25-phases
+        title: Phase I and Phase II
+        summary: >
+          Two generations of P25 digital voice: Phase I gives each call a
+          frequency of its own, and Phase II fits two calls on one frequency.
+        also: [phase 1, phase 2, phase i, phase ii, p25, project 25, apco 25,
+          tdma, fdma, time slot, slot, imbe, ambe, ambe+2, vocoder]
+        where: The badges on each call's card on the Trunked screen, from
+          Standard upwards. The slot is in the line under the talkgroup.
+        body:
+          - >
+            P25, also called Project 25 or APCO-25, is the digital radio
+            standard most US public safety systems use. It has come in two
+            generations, and a system may carry both at once.
+          - >
+            **Phase I** is the original. Each call has a narrow frequency to
+            itself for as long as somebody is talking, and the voice is
+            squeezed into data by a method called IMBE.
+          - >
+            **Phase II** fits twice as many calls into the same licence. Two
+            calls share one frequency by taking turns many times a second - two
+            time slots, slot 1 and slot 2 - and each speaks in a tighter
+            method, AMBE+2, to fit in half the time. To keep the two apart, the
+            transmission is scrambled with a pattern worked out from the
+            system's own identity, which is why a Phase II call waits on the
+            Trunked screen until the control channel has said who the system
+            is.
+          - >
+            The [[control-channel]] is the same in both, so the Trunked screen
+            reads either kind of system the same way; only following a call
+            differs. From Standard upwards each card is badged PHASE I or PHASE
+            II, and a Phase II call says which slot it is in. The voice decoder
+            plays both. Neither generation is encryption - a Phase II call in
+            the clear can be heard as easily as a Phase I one.
+        see: [trunked, trunked-voice, encrypted-calls, control-channel]
+
+      - slug: encrypted-calls
+        title: Encrypted calls
+        summary: >
+          Calls scrambled with a secret key, so that only radios holding the
+          key can turn them back into speech - and no scanner can.
+        also: [encryption, encrypted, encrypt, scrambled, secure, aes, des,
+          adp, key, clear, in the clear]
+        where: The Trunked screen - a call's ENCRYPTED or CLEAR badge, and from
+          Standard upwards the Speech column of the Heard list.
+        body:
+          - >
+            An agency can have its radios encrypt their calls: the voice is
+            mixed with a secret key before it is sent, and only a radio holding
+            the same key can undo it. Nobody else can - not a scanner, not this
+            app, not anybody with a bigger aerial. It is not a fault, and there
+            is no setting that gets round it.
+          - >
+            A trunked system says whether each call is encrypted as it hands
+            out the frequency, before anybody has spoken. So the Trunked screen
+            knows straight away: the card is badged ENCRYPTED, says so in words,
+            and the radio never leaves the [[control-channel]] to go and fetch
+            it. A call in the clear is badged CLEAR.
+          - >
+            Encryption is usually chosen per [[talkgroups|talkgroup]]. Police
+            tactical and investigation groups are often encrypted while
+            dispatch is not, and some departments encrypt everything. The Heard
+            list's Speech column says, for each talkgroup, whether its calls
+            have been heard in the clear, encrypted or both - both being a
+            talkgroup whose radios switch it on for some calls. The calls you
+            can hear on a system are the ones in the clear, and what an agency
+            chooses to keep private stays private.
+        see: [trunked-voice, talkgroups, trunked]
 
       - slug: unmodulated-carrier
         title: Unmodulated carrier
@@ -1395,10 +1722,19 @@ categories:
             [[hold-and-skip]] for what to do when it stops somewhere you do or
             do not want.
           - >
+            The **Public Safety** band is what it is best at: the fire,
+            ambulance and police dispatch channels that are still ordinary
+            analog radio, in the VHF and UHF bands. Leave it running and the
+            busy ones rise to the top. A [[trunked]] system's
+            [[control-channel]] is busy in every sweep but nobody is ever
+            talking on it, so once one has been recognised Monitor stops
+            stopping on it.
+          - >
             The radio is on loan for the whole session, exactly as it is during
             a scan, and goes back to the station you were listening to when you
             stop or leave the screen.
-        see: [voice-detection, hold-and-skip, scanning, sensitivity, sort-order]
+        see: [voice-detection, hold-and-skip, scanning, sensitivity, sort-order,
+          trunked]
 
       - slug: voice-detection
         title: Voice detection
@@ -1736,7 +2072,17 @@ categories:
             The recording is taken before the [[volume]] control, so turning
             the sound down - or muting it entirely - changes what you hear and
             not what is saved.
-        see: [audio-recording, squelch, rds, iq-recording]
+          - >
+            **The Trunked screen has a Record calls button of its own**, in a
+            box at the top of its right-hand column. It records each
+            [[trunked]] call as it plays, so it turns Play calls on, and it
+            keeps one file per conversation: a call and the replies on the
+            same [[talkgroups|talkgroup]] within a few seconds go in one file,
+            and a call on another talkgroup starts the next. The notes say
+            which talkgroup, which radio and which frequency each call was,
+            and the talkgroup's name if you have given it one. It stops when
+            pressed again, at Stop, or on leaving the screen.
+        see: [audio-recording, squelch, rds, iq-recording, trunked-voice]
 
       - slug: recordings
         title: Songs and silence out of a recording

@@ -16,6 +16,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from bettersdr.decode.p25 import P25Sniff
+from bettersdr.scan.classifier import CONTROL_CHANNEL
 from bettersdr.scan.sweeper import (
     DEFAULT_OVERLAP,
     EDGE_GUARD,
@@ -27,7 +29,7 @@ from bettersdr.scan.sweeper import (
     usable_span,
 )
 
-from . import synth
+from . import synth, synth_p25
 
 RATE = 2_400_000
 FM_LOW, FM_HIGH = 88_000_000, 108_000_000
@@ -438,3 +440,113 @@ def test_a_source_that_cannot_change_window_is_refused_rather_than_misread():
 
     with pytest.raises(ValueError, match="window"):
         run_sweep(two_range_sweeper(), OneWidth(), settle_s=0.0)
+
+
+# -- Trunked radio control channels ----------------------------------------
+
+TRUNKED_LOW, TRUNKED_HIGH = 851_000_000, 861_000_000
+CONTROL_HZ = 854_487_500
+VOICE_HZ = 856_012_500
+
+
+def _control_on_air(seconds: float = 4.0):
+    """A control channel sending three messages to a frame, as the 800 MHz
+    system here does: a header every 75 ms."""
+    messages = [synth_p25.network_status(0xBEE00, 0x1A2, 5)] * 300
+    dibits = synth_p25.control_channel(0x1A2, messages, per_frame=3)
+    return synth_p25.cqpsk(dibits[: int(seconds * 4800)])
+
+
+def _voice_on_air(seconds: float = 4.0):
+    dibits: list[int] = []
+    while len(dibits) < seconds * 4800:
+        dibits += synth_p25.voice_frame(0x1A2, seed=len(dibits))
+    return synth_p25.cqpsk(dibits[: int(seconds * 4800)])
+
+
+def _trunked_air(seed: int = 0) -> synth.Air:
+    return synth.Air(
+        {
+            CONTROL_HZ: synth_p25.on_air(_control_on_air(), seed=seed),
+            VOICE_HZ: synth_p25.on_air(_voice_on_air(), seed=seed + 100),
+        },
+        seed=seed,
+    )
+
+
+def test_the_trunked_bands_are_looked_at_for_longer():
+    """Their band plan entries ask for 100 ms; everywhere else keeps 50."""
+    trunked = Sweeper(TRUNKED_LOW, TRUNKED_HIGH, RATE, fft_size=4096)
+    broadcast = Sweeper(FM_LOW, FM_HIGH, RATE, fft_size=4096)
+    assert trunked.dwell_samples == pytest.approx(0.1 * RATE, abs=4096)
+    assert broadcast.dwell_samples == pytest.approx(0.05 * RATE, abs=4096)
+
+
+def test_a_step_only_looks_longer_where_its_own_tile_reaches_a_band_that_asks():
+    sweeper = Sweeper(845_000_000, 855_000_000, RATE, fft_size=4096)
+    looks = []
+    while not sweeper.complete:
+        looks.append((sweeper.current_tile_hz, sweeper.dwell_samples))
+        sweeper.feed(synth.noise(sweeper.dwell_samples))
+        if sweeper.progress.pass_index:
+            break
+    long_look = 0.1 * RATE - 4096
+    for tile, samples in looks:
+        reaches = tile + sweeper.tile_hz / 2 > TRUNKED_LOW
+        assert (samples > long_look) == reaches, tile
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_a_scan_of_the_trunked_band_names_its_control_channel(seed):
+    sweeper = Sweeper(TRUNKED_LOW, TRUNKED_HIGH, RATE)
+    result = run_sweep(sweeper, _trunked_air(seed), settle_s=0.0, sleep=lambda _: None)
+    found = {round(signal.frequency_hz): signal for signal in result.signals}
+
+    control = found[CONTROL_HZ]
+    assert control.label == CONTROL_CHANNEL
+    assert control.trunk_control
+    assert control.p25 is not None and control.p25.nac == 0x1A2
+    # A voice channel is P25 but announces nothing; it keeps the band's name.
+    assert not found[VOICE_HZ].trunk_control
+    assert found[VOICE_HZ].label == "Trunked Radio"
+
+
+class _Sniffs:
+    """Stands in for the sniffer: hands back a script of answers in turn."""
+
+    def __init__(self, *answers: P25Sniff) -> None:
+        self.answers = list(answers)
+        self.asked = 0
+
+    def sniff(self, iq, sample_rate, offset_hz) -> P25Sniff:
+        self.asked += 1
+        return self.answers.pop(0) if self.answers else P25Sniff()
+
+
+def test_a_control_channel_read_on_one_pass_stays_read():
+    """The first pass reads it and the persistence gate confirms nothing; the
+    next two passes miss the header. It is still a control channel."""
+    sweeper = Sweeper(854_000_000, 855_000_000, RATE)
+    sweeper._sniffer = _Sniffs(P25Sniff(control=1, nac=0x1A2))
+    air = synth.Air({CONTROL_HZ: synth.nfm_station(0.4)})
+    result = run_sweep(sweeper, air, settle_s=0.0, sleep=lambda _: None)
+
+    (signal,) = [s for s in result.signals if abs(s.frequency_hz - CONTROL_HZ) < 5_000]
+    assert sweeper._sniffer.asked == 3
+    assert signal.trunk_control
+
+
+def test_a_broadcast_station_is_never_asked_whether_it_is_p25():
+    """Each look costs a few milliseconds; a 200 kHz station cannot be one."""
+    sweeper = Sweeper(FM_LOW, FM_HIGH, RATE, passes=1)
+    sweeper._sniffer = _Sniffs()
+    run_sweep(sweeper, synth.Air(STATIONS), settle_s=0.0, sleep=lambda _: None)
+    assert sweeper._sniffer.asked == 0
+
+
+def test_a_sweep_can_be_told_not_to_look():
+    sweeper = Sweeper(854_000_000, 855_000_000, RATE, detect_p25=False)
+    sweeper._sniffer = _Sniffs(P25Sniff(control=1))
+    air = synth.Air({CONTROL_HZ: synth.nfm_station(0.4)})
+    run_sweep(sweeper, air, settle_s=0.0, sleep=lambda _: None)
+    assert sweeper._sniffer.asked == 0

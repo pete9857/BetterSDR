@@ -47,6 +47,8 @@ from .widgets.rangepicker import RangePicker, ranges_for
 from .widgets.signalcard import SignalCard
 
 REFRESH_HZ = 20
+# The band chip chosen when the screen opens: busy, legal and loud everywhere.
+DEFAULT_CHIP = "FM Radio"
 
 # Three positions, worded as what they do rather than as decibels. The dB
 # value only appears at Expert, where it means something to the reader.
@@ -141,6 +143,9 @@ class DiscoverView(QWidget):
     # `Bookmark` and not a `Signal` - the mode and bandwidth were decided
     # when it was saved, not by the classifier just now.
     tuneRequested = QtSignal(object)
+    # A card's Open system: a trunked system's control channel, by frequency,
+    # for the Trunked screen rather than the listening one.
+    trunkRequested = QtSignal(float)
     # What this screen is currently *showing*, in the order it is showing it
     # and with the hidden kinds already taken out. Emitted so the listening
     # screen's step buttons can walk the same list the user is looking at;
@@ -176,7 +181,9 @@ class DiscoverView(QWidget):
         self._listed: tuple[Signal, ...] = ()
         self._sort = results.DEFAULT_SORT
         self._hidden: frozenset[str] = frozenset()
-        self._band: bandplan.Band | None = None
+        # The chip chosen: every band it sweeps, which is one band for all
+        # of them but Trunked Radio - see `bandplan.scan_choices`.
+        self._choice: tuple[bandplan.Band, ...] = ()
         self._manager: FrequencyManager | None = None
         self._running = False
 
@@ -280,20 +287,30 @@ class DiscoverView(QWidget):
         row.setSpacing(6)
         self._bands = QButtonGroup(self)
         self._bands.setExclusive(True)
-        for index, band in enumerate(bandplan.scannable()):
-            button = QPushButton(f"{glyph(band.icon)}  {band.name}")
+        # Each chip's level, by its index in the group. A chip is levelled
+        # like any other control, and a chip that has just been levelled away
+        # must not stay chosen - see `set_level`.
+        self._chip_levels: list[Level] = []
+        for index, bands in enumerate(bandplan.scan_choices()):
+            first = bands[0]
+            button = QPushButton(f"{glyph(first.icon)}  {first.name}")
             button.setObjectName("band")
             button.setCheckable(True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.setToolTip(
-                f"{format_frequency(band.start_hz)} to "
-                f"{format_frequency(band.end_hz)} - {band.description}"
+            where = " and ".join(
+                f"{format_frequency(band.start_hz)} to {format_frequency(band.end_hz)}"
+                for band in bands
             )
+            button.setToolTip(f"{where} - {first.description}")
             self._bands.addButton(button, index)
             row.addWidget(button)
-            if band.name == "FM Radio":
+            level = Level[first.scan_level.upper()]
+            self._chip_levels.append(level)
+            if level > Level.SIMPLE:
+                self._levelled.append((button, level))
+            if first.name == DEFAULT_CHIP:
                 button.setChecked(True)
-                self._band = band
+                self._choice = bands
         self._bands.idClicked.connect(self._band_chosen)
         row.addStretch(1)
         self._chip_holder = holder
@@ -495,16 +512,16 @@ class DiscoverView(QWidget):
         """
         if self._expert:
             return self.picker.selection
-        if self._band is None:
-            return ()
-        return (bandplan.Segment.of(self._band),)
+        return tuple(bandplan.Segment.of(band) for band in self._choice)
 
     def _target_phrase(self) -> str:
         """What to call the selection in a sentence, article and all."""
         targets = self._targets()
         if not targets:
             return "that range"
-        if len(targets) == 1:
+        # A chip that sweeps two stretches is still one band to the person
+        # who pressed it, and so is the same name ticked twice at Expert.
+        if len({target.name for target in targets}) == 1:
             only = targets[0]
             return f"the {only.name} band" if only.band is not None else only.name
         return f"{len(targets)} selected ranges"
@@ -736,7 +753,16 @@ class DiscoverView(QWidget):
         # when nothing is ticked, so a selection made at Expert survives a
         # trip down to Simple and back.
         if expert and not self.picker.selection:
-            self.picker.set_band(self._band)
+            self.picker.set_bands(self._choice)
+        # A chip levelled out of sight cannot stay the one Scan sweeps: that
+        # is a screen scanning one band while showing another chosen. Back
+        # to where the screen starts, through the chip's own click, so a
+        # monitor session running on the hidden band moves with it.
+        chosen = self._bands.checkedId()
+        if not expert and chosen >= 0 and level < self._chip_levels[chosen]:
+            default = self._default_chip()
+            self._bands.button(default).setChecked(True)
+            self._band_chosen(default)
         self._chip_holder.setVisible(not expert)
         self.picker.setVisible(expert)
         self._update_target_state()
@@ -768,10 +794,17 @@ class DiscoverView(QWidget):
 
     # -- scanning ----------------------------------------------------------
 
+    def _default_chip(self) -> int:
+        """The chip the screen opens on, by its index in the group."""
+        for index, bands in enumerate(bandplan.scan_choices()):
+            if bands[0].name == DEFAULT_CHIP:
+                return index
+        return 0
+
     def _band_chosen(self, index: int) -> None:
-        bands = bandplan.scannable()
-        if 0 <= index < len(bands):
-            self._band = bands[index]
+        choices = bandplan.scan_choices()
+        if 0 <= index < len(choices):
+            self._choice = choices[index]
         self._update_target_state()
         if self.engine.monitoring:
             # The ledger counts sightings in one band and means nothing in
@@ -992,6 +1025,7 @@ class DiscoverView(QWidget):
             if card is None:
                 card = ActivityCard(channel)
                 card.listenRequested.connect(self.listenRequested.emit)
+                card.trunkRequested.connect(self.trunkRequested.emit)
                 card.holdRequested.connect(self.engine.monitor_hold)
                 card.releaseRequested.connect(self.engine.monitor_release)
                 card.skipRequested.connect(self.engine.monitor_skip)
@@ -1076,10 +1110,18 @@ class DiscoverView(QWidget):
         phrase = self._target_phrase()
         count = len(update.signals)
         if count:
+            # Said only where there is one: anywhere else it is a button
+            # nobody can find.
+            control = any(signal.trunk_control for signal in update.signals)
             self.status.setText(
                 f"Found {count} in {phrase}"
                 f"{self._hidden_note(update.signals)}. "
-                f"Press Listen on any of them."
+                + (
+                    "Press Listen on any of them, or Open system on a control "
+                    "channel."
+                    if control
+                    else "Press Listen on any of them."
+                )
             )
         else:
             self.status.setText(
@@ -1118,6 +1160,7 @@ class DiscoverView(QWidget):
         for signal in listed:
             card = SignalCard(signal)
             card.listenRequested.connect(self.listenRequested.emit)
+            card.trunkRequested.connect(self.trunkRequested.emit)
             self.list_layout.insertWidget(self.list_layout.count() - 1, card)
             self._cards.append(card)
         self._update_empty()

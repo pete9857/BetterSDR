@@ -23,6 +23,16 @@ the repository or in a packaged build, and under what terms.
 | **LAME** | packaged build only | LGPL-2.1-or-later | Statically built into the `lameenc` wheel; used by Repro-Radio to write MP3. |
 | **mutagen** | packaged build only | GPL-2.0-or-later | Writes the ID3 tags on saved songs. Compatible with this project's GPL-3-or-later. |
 
+## Fetched on request (not shipped)
+
+| Component | Where | Licence | Notes |
+|---|---|---|---|
+| **dsd-neo** | `%LOCALAPPDATA%\BetterSDR\plugins\dsd-neo\` | GPL-3.0 | The trunked-voice decoder. Not in the repository or in any build: the Trunked screen's *Set up voice* button fetches the newest **stable** release's Windows build from [the project's own GitHub releases](https://github.com/arancormonk/dsd-neo/releases), after a confirmation stating the version, download size, unpacked size and destination, and checks it against the SHA-256 the release publishes before unpacking. It is a separate program by other authors, spoken to over loopback sockets and a pipe and never linked. The voice codecs it implements may be subject to patents in some countries. See `bettersdr/core/plugins.py`. |
+
+Because BetterSDR never redistributes dsd-neo - each user's machine downloads
+it from its authors - the GPL's source obligations for it stay with its
+publisher, who offers the source beside every release.
+
 ## Bundled data
 
 | Component | Where | Terms |

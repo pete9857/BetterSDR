@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 
 from bettersdr.audio import sessionlog
-from bettersdr.audio.repro import ReproSettings
+from bettersdr.audio.repro import ReproRadio, ReproSettings
 from bettersdr.core import engine as engine_module
 from bettersdr.core.device import MAX_TUNE_HZ, MIN_TUNE_HZ
 from bettersdr.core.engine import (
@@ -25,17 +25,22 @@ from bettersdr.core.engine import (
     DSP_BLOCK_SECONDS,
     HD_ACQUIRE_TIMEOUT_S,
     SPECTRUM_HZ,
+    TRUNK_SAMPLE_RATE_HZ,
     DisplayFrame,
     Engine,
     Mailbox,
     dsp_block_bytes_for,
 )
+from bettersdr.core.ringbuffer import RingBuffer
 from bettersdr.decode import flex
 from bettersdr.decode.hdradio import SAMPLE_RATE_HZ as HD_RATE
 from bettersdr.decode.hdradio import HdState
+from bettersdr.decode.p25 import LOST_S as p25_LOST_S
+from bettersdr.decode.p25voice import SlotState
 from bettersdr.dsp.psd import DEFAULT_FFT_SIZE
+from bettersdr.scan.sweeper import TUNE_OFFSET_HZ
 from tests import synth_adsb as gen
-from tests import synth_flex
+from tests import synth_flex, synth_p25
 
 
 def frame(bins: int = 8, center_hz: float = 100e6, rate: float = 2.4e6) -> DisplayFrame:
@@ -793,6 +798,70 @@ def test_a_monitor_session_puts_the_pager_stream_back_too():
     assert engine.reader.gapless[-1] is True
 
 
+# -- recognising a control channel being listened to -------------------------
+
+
+def _on_a_trunked_channel(rate: int = 240_000) -> Engine:
+    engine = Engine(sample_rate=rate)
+    engine.reader = FakeScanReader()
+    engine.center_hz = 854_487_500
+    engine._rebuild("nfm", 12_500.0)
+    return engine
+
+
+def _control_window(rate: int = 240_000) -> np.ndarray:
+    """A control channel at the centre of the window, as the front end leaves it."""
+    messages = [
+        synth_p25.network_status(0xA1B2C, 0x1F4, 554),
+        synth_p25.rfss_status(0x1F4, 1, 5, 554),
+    ] * 24
+    channel = synth_p25.cqpsk(synth_p25.control_channel(0x293, messages))
+    return synth_p25.window(channel, rate=rate, offset_hz=0.0)
+
+
+def _listen_to(engine: Engine, iq: np.ndarray) -> None:
+    """Hand the watch the listening path's blocks, as `_run` does."""
+    step = int(engine.sample_rate * 0.0137)
+    for start in range(0, iq.size, step):
+        engine._p25_watch.feed(iq[start : start + step])
+        engine._apply_pager_stream()
+
+
+def test_a_narrow_fm_channel_is_watched_and_a_broadcast_one_is_not():
+    engine = _on_a_trunked_channel()
+    assert engine._p25_watch is not None
+    engine._rebuild("wfm", None)
+    assert engine._p25_watch is None
+    engine._rebuild("am", 10_000.0)
+    assert engine._p25_watch is None
+    engine._rebuild("nfm", 12_500.0)
+    assert engine._p25_watch is not None
+
+
+def test_a_control_channel_being_listened_to_earns_the_stream_and_is_named():
+    """Like FLEX: read through block reads' gaps first, then streamed whole."""
+    engine = _on_a_trunked_channel()
+    assert engine.reader.gapless == []
+    _listen_to(engine, _control_window())
+    assert engine._p25_watch.recognised
+    assert engine.reader.gapless == [True]
+    state = engine._p25_watch.snapshot()
+    assert (state.wacn, state.system_id) == (0xA1B2C, 0x1F4)
+    # Tuning away is another channel, which has to show itself again.
+    engine._reset_pager()
+    assert not engine._p25_watch.recognised
+    assert engine.reader.gapless == [True, False]
+
+
+def test_a_trunked_session_takes_the_stream_away_from_the_watch():
+    engine = _on_a_trunked_channel()
+    _listen_to(engine, _control_window())
+    engine._trunk = object()
+    assert not engine._pager_stream_wanted()
+    engine._trunk = None
+    assert engine._pager_stream_wanted()
+
+
 def test_the_aircraft_screen_puts_the_pager_stream_back_too():
     engine = _on_a_pager_channel()
     _hear_flex(engine)
@@ -1244,6 +1313,716 @@ def test_the_audio_stays_parked_until_every_probe_has_landed():
     assert engine.probing, "unparked while the second probe was still to run"
     engine.reader.commands[-1](FakeGainDevice())
     assert not engine.probing
+
+
+# -- trunked radio -----------------------------------------------------------
+#
+# A trunked session is the aircraft screen's excursion with HD Radio's stream:
+# it borrows the window, the tuner, the offset tuning and the gain, holds the
+# reader gapless for its whole length, and gives all of it back. These check
+# the borrowing and the following; the decoding is `tests/test_p25.py`'s.
+
+CONTROL_HZ = 851_012_500
+
+
+class FakeTrunkReader(FakeScanReader):
+    """Every request in one list, so the order they reach the radio shows."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.events: list[str] = []
+        self.ring = RingBuffer(65_536)
+
+    def submit(self, command) -> None:
+        super().submit(command)
+        self.events.append("command")
+
+    def set_sample_rate(self, rate: int) -> None:
+        super().set_sample_rate(rate)
+        self.events.append("rate")
+
+    def set_gapless(self, enabled: bool, transfer_bytes: int | None = None) -> None:
+        super().set_gapless(enabled, transfer_bytes)
+        self.events.append("gapless")
+
+    def tune(self, hz: int) -> None:
+        super().tune(hz)
+        self.events.append("tune")
+
+
+def _trunking(center_hz: int = 94_900_000) -> Engine:
+    engine = Engine()
+    engine.reader = FakeTrunkReader()
+    engine.center_hz = center_hz
+    engine.start_trunk(CONTROL_HZ)
+    _drain(engine)
+    return engine
+
+
+def test_a_trunked_session_borrows_a_narrow_window_beside_the_channel():
+    """The window, then the tuner - parked to one side so the DC spike is
+    never on the channel - and `center_hz` untouched, for the reason the
+    aircraft screen found the hard way."""
+    engine = _trunking()
+    assert engine.sample_rate == TRUNK_SAMPLE_RATE_HZ
+    assert engine.reader.tuned[-1] == CONTROL_HZ + TUNE_OFFSET_HZ
+    assert engine._trunk.offset_hz == -TUNE_OFFSET_HZ
+    assert engine.reader.gapless == [True]
+    assert engine.center_hz == 94_900_000
+
+    engine._end_trunk()
+    assert engine.sample_rate == 2_400_000
+    assert engine.reader.tuned[-1] == 94_900_000
+    assert engine.reader.gapless[-1] is False
+    assert engine._trunk is None
+    assert not engine.receiving_trunk
+
+
+def test_the_stream_starts_after_the_gain_is_measured_and_ends_before_anything():
+    """A gain probe reads the device directly, which a running stream turns
+    into a teardown and a restart. So the stream is the last thing to start
+    and the first thing to stop."""
+    engine = _trunking()
+    # The second command is the probe; the first is the fence behind the
+    # retune, which `test_nothing_from_before_the_retune_is_read` is about.
+    assert engine.reader.events == ["rate", "tune", "command", "command", "gapless"]
+
+    engine.reader.events.clear()
+    engine._end_trunk()
+    assert engine.reader.events == ["gapless", "rate", "tune", "command"]
+
+
+def test_nothing_from_before_the_retune_is_read():
+    """Measured off air: a session moved from one system to another read one
+    frame of the old one out of the ring, adopted its NAC, and then refused
+    every frame of the new system for as long as it ran."""
+    engine = _trunking()
+    engine.start_trunk(852_000_000)
+    _drain(engine)
+    assert not engine._trunk_fence.is_set()
+
+    # A block read before the fence came up: the old system, still in the ring.
+    old = _control_channel([PLAN, synth_p25.grant(400, 3101, 1010166)] * 4)
+    engine._feed_trunk(old, fresh=False)
+    assert engine._trunk.frames == 0
+    assert engine._trunk.decoder.nac is None
+
+    engine.reader.ring.write(np.full(1_024, 127, dtype=np.uint8))
+    fence = engine.reader.commands[-2]
+    fence(None)
+    assert engine._trunk_fence.is_set()
+    assert len(engine.reader.ring) == 0
+    engine._feed_trunk(old)
+    assert engine._trunk.frames > 0
+
+
+def test_the_session_is_reported_the_instant_it_is_asked_for():
+    engine = Engine()
+    engine.reader = FakeTrunkReader()
+    engine.start_trunk(CONTROL_HZ)
+    assert engine.receiving_trunk  # before the DSP thread has run anything
+    assert engine.trunk_update().state.calls == ()
+    assert engine.trunk_update().requested_hz == CONTROL_HZ
+
+
+def test_offset_tuning_is_put_away_for_a_trunked_session_and_comes_back():
+    """Up to 500 kHz of it would put the channel outside a 240 kHz window."""
+    engine = Engine()
+    engine.reader = FakeTrunkReader()
+    engine.center_hz = 94_900_000
+    engine.set_offset_tuning(250_000.0)
+    engine.start_trunk(CONTROL_HZ)
+    _drain(engine)
+    assert engine.front.offset_hz == 0.0
+    assert engine.reader.tuned[-1] == CONTROL_HZ + TUNE_OFFSET_HZ
+
+    # Changed while the session holds the radio: what comes back, not now.
+    engine.set_offset_tuning(100_000.0)
+    assert engine.front.offset_hz == 0.0
+    assert engine.reader.tuned[-1] == CONTROL_HZ + TUNE_OFFSET_HZ
+
+    engine._end_trunk()
+    assert engine.front.offset_hz == 100_000.0
+    assert engine.reader.tuned[-1] == 94_900_000 + 100_000
+
+
+def test_tuning_during_a_session_moves_the_tuner_only_when_it_ends():
+    engine = _trunking()
+    tuned = len(engine.reader.tuned)
+    engine.tune(95_700_000)
+    _drain(engine)
+    assert engine.reader.tuned[tuned:] == []
+    assert engine.center_hz == 95_700_000
+
+    engine._end_trunk()
+    assert engine.reader.tuned[-1] == 95_700_000
+
+
+def test_a_window_asked_for_during_a_session_is_the_one_that_comes_back():
+    engine = _trunking()
+    engine.set_sample_rate(1_200_000)
+    assert engine.sample_rate == TRUNK_SAMPLE_RATE_HZ
+
+    engine._end_trunk()
+    assert engine.sample_rate == 1_200_000
+
+
+def test_nothing_else_takes_the_radio_while_a_session_holds_it(monkeypatch):
+    monkeypatch.setattr(engine_module.hdradio, "available", lambda: True)
+    engine = _trunking()
+    engine.start_scan(88e6, 108e6)
+    assert not engine.scanning
+    engine.start_adsb()
+    assert not engine.receiving_adsb
+    engine.start_monitor(88e6, 108e6)
+    assert not engine.monitoring
+    engine.hd_enabled = True
+    assert not engine._hd_possible()
+
+
+def test_a_session_waits_for_whatever_already_holds_the_radio():
+    engine = Engine()
+    engine.reader = FakeTrunkReader()
+    engine.start_adsb()
+    _drain(engine)
+    engine.start_trunk(CONTROL_HZ)
+    assert not engine.receiving_trunk
+
+
+def test_asking_again_moves_the_session_without_handing_the_radio_back():
+    """A neighbouring site is a button on the page. Giving the window back and
+    borrowing it again would be two stream restarts and two retunes for
+    nothing, and the window to come back to must stay the original one."""
+    engine = _trunking()
+    first = engine._trunk
+    streams = list(engine.reader.gapless)
+
+    engine.start_trunk(852_000_000)
+    _drain(engine)
+    assert engine._trunk is not first
+    assert engine.reader.tuned[-1] == 852_000_000 + TUNE_OFFSET_HZ
+    assert engine.reader.gapless == streams
+    assert engine._trunk_resume_rate == 2_400_000
+    assert engine.trunk_update().requested_hz == 852_000_000
+
+    engine._end_trunk()
+    assert engine.sample_rate == 2_400_000
+
+
+def test_stop_then_listen_pressed_quickly_still_listens():
+    """The stop is queued and the caller cannot see it land, so a move
+    decided on the calling thread would arrive to find nothing to move."""
+    engine = _trunking()
+    engine.stop_trunk()
+    engine.start_trunk(852_000_000)
+    _drain(engine)
+    assert engine.receiving_trunk
+    assert engine._trunk is not None
+    assert engine.reader.tuned[-1] == 852_000_000 + TUNE_OFFSET_HZ
+    assert engine._trunk_resume_rate == 2_400_000
+
+
+def test_a_second_stop_does_not_measure_the_gain_again():
+    engine = _trunking()
+    engine._end_trunk()
+    probes = len(engine.reader.commands)
+    engine._end_trunk()
+    assert len(engine.reader.commands) == probes
+
+
+def _control_channel(messages: list[bytes]) -> np.ndarray:
+    """A control channel where the session parks: `TUNE_OFFSET_HZ` below centre."""
+    dibits = synth_p25.control_channel(0x293, messages)
+    return synth_p25.window(
+        synth_p25.c4fm(dibits),
+        rate=TRUNK_SAMPLE_RATE_HZ,
+        offset_hz=-TUNE_OFFSET_HZ,
+    )
+
+
+PLAN = synth_p25.iden_up(0, 851_006_250, 6_250, -45_000_000)
+
+
+def test_a_decoded_control_channel_reaches_the_mailbox():
+    """The whole path from a block of IQ to something a view can show."""
+    engine = _trunking()
+    messages = [
+        PLAN,
+        synth_p25.network_status(0xA1B2C, 0x1F4, 1),
+        synth_p25.grant(400, 3101, 1010166),
+    ] * 4
+    engine._feed_trunk(_control_channel(messages))
+
+    update = engine.trunk_update()
+    assert update.state.wacn == 0xA1B2C
+    assert [call.talkgroup for call in update.state.calls] == [3101]
+    assert update.listening_hz == CONTROL_HZ
+    assert update.state.control_hz == CONTROL_HZ
+    assert [tsbk.opcode for tsbk in update.log[-3:]] == [0x3D, 0x3B, 0x00]
+
+
+def test_the_session_follows_the_system_to_a_control_channel_it_named():
+    """Channel 1 is the one being read and channel 300 the standby the
+    system names. When the first goes quiet the tuner goes to the second,
+    and the talkgroups heard on the first are still there."""
+    engine = _trunking()
+    messages = [
+        PLAN,
+        synth_p25.secondary_control(1, 5, 1, 300),
+        synth_p25.grant(400, 3101, 1010166),
+    ] * 4
+    engine._feed_trunk(_control_channel(messages))
+    standby = 851_006_250 + 300 * 6_250
+    assert engine._trunk_hunt.candidates == [CONTROL_HZ, standby]
+
+    rng = np.random.default_rng(7)
+    samples = int(TRUNK_SAMPLE_RATE_HZ * 4.0)
+    quiet = (
+        0.01 * (rng.standard_normal(samples) + 1j * rng.standard_normal(samples))
+    ).astype(np.complex64)
+    engine._feed_trunk(quiet)
+    assert engine.reader.tuned[-1] == standby + TUNE_OFFSET_HZ
+    assert engine._trunk_hunt.current_hz == standby
+    assert 3101 in {group.talkgroup for group in engine._trunk.snapshot().talkgroups}
+
+
+# -- trunked voice -------------------------------------------------------------
+#
+# One dongle: playing a call means leaving the control channel for it and
+# coming back. These check the leaving and the coming back - what is parked
+# where, what the clocks do while the radio is away, what is handed to the
+# decoder - against a stand-in for the decoder process. The decoder's side is
+# `tests/test_p25voice.py`'s, and which call and when is `test_p25follow.py`'s.
+
+VOICE_HZ = 851_006_250 + 400 * 6_250
+
+
+class FakeVoice:
+    """The dsd-neo child process, without the child process."""
+
+    made: list[FakeVoice] = []
+    refuse = ""
+
+    def __init__(self, audio_rate: int = 48_000, path=None) -> None:
+        self.audio_rate = audio_rate
+        self.setup = None
+        self.running = False
+        self.starts = 0
+        self.begun: list = []
+        self.fed = 0
+        self.pending = np.zeros(0, dtype=np.float32)
+        self.slot = None
+        self.stopped = False
+        FakeVoice.made.append(self)
+
+    def start(self, setup, slot=None) -> bool:
+        self.starts += 1
+        if FakeVoice.refuse:
+            return False
+        self.setup, self.running = setup, True
+        return True
+
+    def begin(self, slot) -> None:
+        self.begun.append(slot)
+
+    def needs_restart(self, slot) -> bool:
+        return False
+
+    def feed(self, iq) -> None:
+        self.fed += len(iq)
+
+    def audio(self) -> np.ndarray:
+        block, self.pending = self.pending, np.zeros(0, dtype=np.float32)
+        return block
+
+    def slot_state(self, slot):
+        return self.slot
+
+    def snapshot(self):
+        return engine_module.VoiceState(
+            running=self.running, setup=self.setup, error=FakeVoice.refuse
+        )
+
+    def stop(self) -> None:
+        self.running, self.stopped = False, True
+
+
+@pytest.fixture
+def voice(monkeypatch):
+    FakeVoice.made = []
+    FakeVoice.refuse = ""
+    monkeypatch.setattr(engine_module, "VoiceDecoder", FakeVoice)
+    return FakeVoice
+
+
+ON = engine_module.FollowPrefs(enabled=True)
+
+
+def _voice_block(seconds: float = 0.1) -> np.ndarray:
+    rng = np.random.default_rng(11)
+    n = int(TRUNK_SAMPLE_RATE_HZ * seconds)
+    return (0.05 * (rng.standard_normal(n) + 1j * rng.standard_normal(n))).astype(
+        np.complex64
+    )
+
+
+def _following(follow=ON) -> Engine:
+    """A session that has heard a grant for talkgroup 3101 on channel 400."""
+    engine = _trunking()
+    engine.set_trunk_follow(follow)
+    engine._feed_trunk(_control_channel([PLAN, synth_p25.grant(400, 3101, 1010166)] * 4))
+    return engine
+
+
+def _settle(engine: Engine) -> None:
+    """Run the fence behind the last retune, as the reader thread would."""
+    engine.reader.commands[-1](None)
+
+
+def _play(engine: Engine, voice, seconds: float, loud: bool = True) -> int:
+    """Feed a call `seconds` of channel, with the decoder answering each block."""
+    frames = 0
+    for _ in range(int(round(seconds / 0.1))):
+        if loud and voice.made:
+            voice.made[-1].pending = np.full(4_800, 0.2, dtype=np.float32)
+        frames += engine._feed_trunk(_voice_block(), fresh=True).size
+    return frames
+
+
+def test_a_call_is_not_followed_until_it_is_asked_for(voice):
+    engine = _following(engine_module.FollowPrefs())
+    assert engine._trunk_follow.following is None
+    assert engine.reader.tuned[-1] == CONTROL_HZ + TUNE_OFFSET_HZ
+    assert voice.made == []
+
+
+def test_a_grant_takes_the_radio_to_the_call(voice):
+    engine = _following()
+    target = engine._trunk_follow.following
+    assert target is not None and target.talkgroup == 3101
+    assert target.frequency_hz == VOICE_HZ
+    # Parked beside the voice channel exactly as beside the control channel,
+    # behind a fence, with the frequency the user chose untouched.
+    assert engine.reader.tuned[-1] == VOICE_HZ + TUNE_OFFSET_HZ
+    assert not engine._trunk_fence.is_set()
+    assert engine.center_hz == 94_900_000
+    (decoder,) = voice.made
+    assert decoder.setup == engine_module.VoiceSetup(
+        engine_module.PHASE_1, None, None, 0x293
+    )
+    # No gain probe for a call: the voice channels come from the same towers.
+    assert engine.reader.events[-2:] == ["tune", "command"]
+    assert engine.trunk_update().following == target
+
+
+def test_asking_to_hear_calls_lifts_the_launch_silence(voice):
+    engine = _trunking()
+    assert engine._silent
+    engine.set_trunk_follow(ON)
+    assert not engine._silent
+
+
+def test_the_call_is_cut_out_and_handed_over_and_its_audio_comes_back(voice):
+    engine = _following()
+    _settle(engine)
+    decoder = voice.made[-1]
+    decoder.pending = np.full(4_800, 0.2, dtype=np.float32)
+    audio = engine._feed_trunk(_voice_block(), fresh=True)
+    assert decoder.fed == int(TRUNK_SAMPLE_RATE_HZ * 0.1) // 5
+    assert audio.size == 4_800
+    assert engine._trunk_follow.last_voice is not None
+
+
+def test_while_away_the_clock_runs_and_stale_blocks_are_not_handed_over(voice):
+    engine = _following()
+    before = engine._trunk.seconds
+    engine._feed_trunk(_voice_block(0.5), fresh=False)
+    assert engine._trunk.seconds == pytest.approx(before + 0.5)
+    assert voice.made[-1].fed == 0
+
+
+def test_the_call_being_played_stays_on_the_list(voice):
+    """Its grant cannot be heard repeating from the voice channel, so without
+    the voice keeping it there it would expire after two seconds of a call
+    that is still going."""
+    engine = _following()
+    _settle(engine)
+    _play(engine, voice, 4.0)
+    calls = engine._trunk.snapshot().calls
+    assert [call.talkgroup for call in calls] == [3101]
+    assert engine._trunk_follow.following is not None
+
+
+def test_a_call_with_no_voice_is_given_up_and_the_radio_comes_back(voice):
+    engine = _following()
+    _settle(engine)
+    _play(engine, voice, 3.5, loud=False)
+    assert engine._trunk_follow.following is None
+    assert engine._trunk_follow.last.reason == "no-voice"
+    assert engine.reader.tuned[-1] == CONTROL_HZ + TUNE_OFFSET_HZ
+    assert not engine._trunk_fence.is_set()
+    assert engine._trunk.decoder.listening is None
+    # The hunt counts from the moment of the return, not from the last frame.
+    assert engine._trunk_hunt.arrived == pytest.approx(engine._trunk_follow.last.seconds)
+    # The decoder is kept for the next call rather than started again.
+    assert not voice.made[-1].stopped
+
+
+def test_silence_after_the_voice_ends_the_call(voice):
+    engine = _following()
+    _settle(engine)
+    played = _play(engine, voice, 1.0)
+    assert played > 0
+    _play(engine, voice, 2.0, loud=False)
+    assert engine._trunk_follow.following is None
+    engine._trunk_published = 0.0  # the mailbox is throttled on the wall clock
+    engine._feed_trunk(_voice_block(), fresh=True)
+    outcome = engine.trunk_update().outcome
+    assert outcome.talkgroup == 3101 and outcome.reason == "ended"
+    assert outcome.heard_s == pytest.approx(0.9, abs=0.15)
+
+
+def test_the_decoders_word_that_the_call_ended_is_taken(voice):
+    engine = _following()
+    _settle(engine)
+    _play(engine, voice, 0.3)
+    voice.made[-1].slot = SlotState(0, 3, talkgroup=3101)
+    engine._feed_trunk(_voice_block(), fresh=True)
+    assert engine._trunk_follow.following is None
+    assert engine._trunk_follow.last.reason == "ended"
+
+
+def test_a_long_call_does_not_make_the_session_think_the_control_channel_died(voice):
+    """Three seconds without a frame is a lost control channel - but not when
+    the radio has been away playing a call, and not straight after it comes
+    back, while it finds the frame sync again."""
+    engine = _trunking()
+    engine.set_trunk_follow(ON)
+    messages = [
+        PLAN,
+        synth_p25.secondary_control(1, 5, 1, 300),
+        synth_p25.grant(400, 3101, 1010166),
+    ] * 4
+    engine._feed_trunk(_control_channel(messages))
+    assert len(engine._trunk_hunt.candidates) == 2
+    assert engine._trunk_follow.following is not None
+    _settle(engine)
+    _play(engine, voice, 8.0)
+    assert engine._trunk_hunt.current_hz == CONTROL_HZ
+    _play(engine, voice, 2.0, loud=False)
+    assert engine._trunk_follow.following is None
+    # Back, and given the patience of an arrival before anything is judged:
+    # longer without a frame than a lost channel is allowed, and no hop.
+    _settle(engine)
+    rng = np.random.default_rng(2)
+    n = int(TRUNK_SAMPLE_RATE_HZ * 3.5)
+    quiet = (0.01 * (rng.standard_normal(n) + 1j * rng.standard_normal(n))).astype(
+        np.complex64
+    )
+    engine._feed_trunk(quiet)
+    assert engine._trunk.seconds - engine._trunk.last_frame > p25_LOST_S
+    assert engine._trunk_hunt.hops == 0
+    assert engine._trunk_hunt.current_hz == CONTROL_HZ
+
+
+def test_turning_calls_off_brings_the_radio_straight_back(voice):
+    engine = _following()
+    _settle(engine)
+    _play(engine, voice, 0.3)
+    engine.set_trunk_follow(engine_module.FollowPrefs())
+    engine._feed_trunk(_voice_block(), fresh=True)
+    assert engine._trunk_follow.following is None
+    assert engine._trunk_follow.last.reason == "stopped"
+    assert engine.reader.tuned[-1] == CONTROL_HZ + TUNE_OFFSET_HZ
+
+
+def test_a_decoder_that_will_not_start_is_said_once_and_not_retried(voice):
+    voice.refuse = "Windows would not start dsd-neo.exe."
+    engine = _following()
+    assert engine._trunk_follow.following is None
+    assert engine.reader.tuned[-1] == CONTROL_HZ + TUNE_OFFSET_HZ
+    assert engine._trunk_voice is None
+    starts = sum(made.starts for made in voice.made)
+    engine._trunk_published = 0.0
+    engine._feed_trunk(_control_channel([PLAN, synth_p25.grant(400, 3101, 1010166)] * 4))
+    assert sum(made.starts for made in voice.made) == starts
+    assert engine.trunk_update().voice_error == voice.refuse
+    # The page unticks its button; the reason outlasts that.
+    engine.set_trunk_follow(engine_module.FollowPrefs())
+    engine._feed_trunk(_control_channel([PLAN, synth_p25.grant(400, 3101, 1010166)] * 4))
+    assert engine._trunk_voice_error == voice.refuse
+    # A new choice from the user is a new attempt, and clears the message.
+    voice.refuse = ""
+    engine.set_trunk_follow(engine_module.FollowPrefs(enabled=True))
+    engine._feed_trunk(_control_channel([PLAN, synth_p25.grant(401, 3102, 1010166)] * 4))
+    assert engine._trunk_follow.following is not None
+    assert engine._trunk_voice_error == ""
+
+
+def test_the_next_call_reuses_the_running_decoder(voice):
+    engine = _following()
+    _settle(engine)
+    _play(engine, voice, 3.5, loud=False)
+    _settle(engine)
+    engine._feed_trunk(_control_channel([PLAN, synth_p25.grant(401, 3102, 1010166)] * 4))
+    assert engine._trunk_follow.following.talkgroup == 3102
+    assert len(voice.made) == 1 and voice.made[0].starts == 1
+    assert voice.made[0].begun == [None]
+
+
+def test_ending_the_session_during_a_call_gives_everything_back(voice):
+    engine = _following()
+    _settle(engine)
+    _play(engine, voice, 0.5)
+    engine._end_trunk()
+    assert engine.reader.tuned[-1] == 94_900_000
+    assert engine.sample_rate == 2_400_000
+    assert voice.made[-1].stopped
+    assert engine._trunk_voice is None
+    assert not engine._trunk_playing
+    assert engine._trunk_follow.following is None
+
+
+def test_moving_to_another_system_forgets_the_call(voice):
+    engine = _following()
+    _settle(engine)
+    engine._move_trunk(852_000_000)
+    assert engine._trunk_follow.following is None
+    assert engine.reader.tuned[-1] == 852_000_000 + TUNE_OFFSET_HZ
+
+
+# -- recording calls -------------------------------------------------------------
+#
+# The Trunked screen's recorder: the follower as its squelch, the talkgroup as
+# its station, silence between calls. Run through `_trunk_audio`, which is the
+# loop's trunked branch less the sound card, against a clock the test moves.
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1_000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _recording(tmp_path, **settings) -> tuple[Engine, _Clock]:
+    """A session following talkgroup 3101, recording on a clock of its own."""
+    engine = _following()
+    _settle(engine)
+    clock = _Clock()
+    wanted = {"file_format": "wav", "hang_s": 5.0, "max_session_s": 0.0, **settings}
+    engine.trunk_repro_settings = ReproSettings(**wanted)
+    engine._trunk_repro = ReproRadio(
+        tmp_path, engine.trunk_repro_settings, rate=48_000, clock=clock
+    )
+    engine._begin_trunk_repro()
+    return engine, clock
+
+
+def _run(engine: Engine, voice, clock: _Clock, seconds: float, loud: bool = True) -> int:
+    """The loop's trunked branch for `seconds`; how many blocks were between calls."""
+    between = 0
+    for _ in range(int(round(seconds / 0.1))):
+        following = engine._trunk_follow.following is not None
+        if loud and following:
+            voice.made[-1].pending = np.full(4_800, 0.2, dtype=np.float32)
+        engine._trunk_audio(_voice_block(), fresh=True)
+        if engine._trunk_follow.following is None:
+            between += 1
+        clock.now += 0.1
+    return between
+
+
+def _notes(folder: Path, index: int = 0):
+    return sessionlog.read(sorted(folder.glob("RR-*.rrlog"))[index])
+
+
+def test_recording_calls_needs_a_session():
+    engine = Engine()
+    engine._begin_trunk_repro()
+    assert not engine.trunk_recording.enabled
+
+
+def test_a_call_is_recorded_as_it_plays_with_the_quiet_after_it(tmp_path, voice):
+    engine, clock = _recording(tmp_path)
+    _run(engine, voice, clock, 1.0)
+    status = engine.trunk_recording
+    assert status.recording and status.station == "Talkgroup 3101"
+    between = _run(engine, voice, clock, 2.0, loud=False)
+    # The call has been let go, and the file is held open for a reply.
+    assert engine._trunk_follow.following is None and between > 0
+    assert engine.trunk_recording.recording
+    engine._end_trunk()
+    assert not engine.trunk_recording.enabled
+    assert not list(tmp_path.glob("*-recording.*"))
+    notes = _notes(tmp_path)
+    assert notes.meta["station"] == "Talkgroup 3101"
+    assert notes.meta["source"] == sessionlog.SOURCE_P25
+    assert notes.meta["center_hz"] == CONTROL_HZ
+    assert notes.meta["system"]["nac"] == 0x293
+    (call,) = notes.of(sessionlog.CALL)
+    assert (call.get("talkgroup"), call.get("radio")) == (3101, 1010166)
+    assert call.get("frequency_hz") == VOICE_HZ
+    edges = [(e.t, e.get("open")) for e in notes.of(sessionlog.SQUELCH)]
+    assert edges == [(0.0, True), (pytest.approx(1.0), False)]
+    # The call as it played, then a tenth of a second of quiet for every
+    # block the radio spent back on the control channel.
+    assert notes.ended.t == pytest.approx(1.0 + 0.1 * between)
+    assert notes.ended.get("reason") == sessionlog.ENDED_STOPPED
+
+
+def test_a_named_talkgroup_is_recorded_under_its_name(tmp_path, voice):
+    """The system only sends the number; the notes carry the user's name too."""
+    engine, clock = _recording(tmp_path)
+    engine.set_trunk_names({3101: "Fire Dispatch"})
+    _run(engine, voice, clock, 1.0)
+    assert engine.trunk_recording.station == "Fire Dispatch"
+    engine._end_trunk()
+    notes = _notes(tmp_path)
+    assert notes.meta["station"] == "Fire Dispatch"
+    (call,) = notes.of(sessionlog.CALL)
+    assert (call.get("talkgroup"), call.get("name")) == (3101, "Fire Dispatch")
+
+
+def test_a_talkgroup_with_no_name_writes_no_name(tmp_path, voice):
+    engine, clock = _recording(tmp_path)
+    engine.set_trunk_names({9999: "Somebody else"})
+    _run(engine, voice, clock, 1.0)
+    engine._end_trunk()
+    (call,) = _notes(tmp_path).of(sessionlog.CALL)
+    assert call.get("name") is None
+
+
+def test_a_recording_waits_for_the_next_call_once_the_reply_window_closes(
+    tmp_path, voice
+):
+    engine, clock = _recording(tmp_path, hang_s=1.0)
+    _run(engine, voice, clock, 1.0)
+    _run(engine, voice, clock, 4.0, loud=False)
+    status = engine.trunk_recording
+    assert status.enabled and not status.recording
+    assert status.clips == 1
+    assert _notes(tmp_path).ended.get("reason") == sessionlog.ENDED_SQUELCH
+
+
+def test_another_site_is_another_recording(tmp_path, voice):
+    """Go there moves the session, and a file named for one control channel
+    must not hold another's calls."""
+    engine, clock = _recording(tmp_path)
+    _run(engine, voice, clock, 1.0)
+    engine._move_trunk(852_000_000)
+    _run(engine, voice, clock, 0.2, loud=False)
+    status = engine.trunk_recording
+    assert status.enabled and not status.recording
+    assert _notes(tmp_path).ended.get("reason") == sessionlog.ENDED_RETUNED
+
+
+def test_the_listening_screens_recorder_is_left_alone(tmp_path, voice):
+    engine, clock = _recording(tmp_path)
+    _run(engine, voice, clock, 1.0)
+    assert engine._repro is None
+    assert not engine.repro.enabled
 
 
 # -- HD Radio ----------------------------------------------------------------

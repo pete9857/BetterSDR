@@ -305,14 +305,15 @@ class RangePicker(QWidget):
             self._quiet = False
         self._refresh_summary()
 
-    def set_band(self, band: bandplan.Band | None) -> None:
-        """Tick the entry for one band and nothing else, silently.
+    def set_bands(self, bands: Iterable[bandplan.Band]) -> None:
+        """Tick the entries for a chip's bands and nothing else, silently.
 
         The bridge between the two pickers: arriving at Expert with FM Radio
         chosen on the chips should show FM Radio ticked here, not an empty
-        list and a disabled Scan button.
+        list and a disabled Scan button. A chip can be more than one band -
+        Trunked Radio is two stretches - and then each is ticked.
         """
-        self.set_keys(() if band is None else (bandplan.Segment.of(band).key,))
+        self.set_keys(tuple(bandplan.Segment.of(band).key for band in bands))
 
     def clear(self) -> None:
         self._set_all(False)

@@ -74,6 +74,7 @@ class Station:
         block_s: float = BLOCK_S,
         song: tuple[str, str, str] = ("", "", ""),
         named_by: str = "",
+        call: rr.CallNote | None = None,
     ) -> None:
         frames = int(block_s * RATE)
         artist, title, album = song
@@ -94,6 +95,7 @@ class Station:
                 title=title,
                 album=album,
                 source=named_by,
+                call=call,
             )
             self.clock.now += block_s
 
@@ -141,6 +143,18 @@ def test_the_name_says_where_and_when():
         rr.clip_name(98.5e6, start, end)
         == "RR-98.500MHz-0831143012-0831143145.mp3"
     )
+
+
+def test_a_trunked_channel_is_named_to_the_raster_it_sits_on():
+    """Three places would call 854.4875 854.487, which is not a channel."""
+    assert rr.mhz_text(162_550_000) == "162.550"
+    assert rr.mhz_text(94_900_000) == "94.900"
+    assert rr.mhz_text(854_487_500) == "854.48750"
+    assert rr.mhz_text(769_356_250) == "769.35625"
+    # A kilohertz raster keeps its three places, so no name already on disk
+    # would have been written any differently.
+    assert rr.mhz_text(1_090_000_000) == "1090.000"
+    assert rr.mhz_text(27_185_000) == "27.185"
 
 
 def test_a_recording_in_progress_says_so_in_its_name():
@@ -705,3 +719,139 @@ def test_notes_that_cannot_be_written_do_not_stop_the_recording(station, monkeyp
     assert len(clips(folder)) == 1
     assert logs(folder) == []
     assert "notes" in radio.status.message
+
+
+# -- a trunked system ------------------------------------------------------------
+#
+# The Trunked screen's recorder is this one, with the follower as its squelch:
+# open while a call plays, shut between calls, and handed silence rather than
+# nothing then. What it adds is the talkgroup, which is what a recording of a
+# trunked system is *of*.
+
+CONTROL_HZ = 854_487_500
+SYSTEM = {"wacn": 0xA1B2C, "system_id": 0x1F4, "nac": 0x293, "rfss": 1, "site": 5}
+
+
+def talkgroup(number: int = 3101, radio: int | None = 1010166) -> rr.CallNote:
+    return rr.CallNote(number, radio, 853_475_000, 2, 1, system=SYSTEM)
+
+
+def trunked(play, seconds, source=SPEECH, *, number=3101, radio=1010166, on=True):
+    """A call on `number` for `seconds`, or with `on` false the quiet after it."""
+    play.play(
+        seconds,
+        source if on else QUIET,
+        squelch=on,
+        center_hz=CONTROL_HZ,
+        station=f"Talkgroup {number}",
+        named_by=sl.SOURCE_P25,
+        call=talkgroup(number, radio) if on else None,
+    )
+
+
+def test_a_call_and_the_reply_to_it_are_one_recording(station):
+    """The hang is the reply window: the answer belongs with the question."""
+    play, radio, folder = station(hang_s=5.0)
+    trunked(play, 4.0, radio=1)
+    trunked(play, 3.0, on=False)
+    trunked(play, 4.0, radio=2)
+    radio.stop()
+    assert len(clips(folder)) == 1
+    log = log_of(folder)
+    calls = [(e.t, e.get("talkgroup"), e.get("radio")) for e in log.of(sl.CALL)]
+    assert calls == [(0.0, 3101, 1), (7.0, 3101, 2)]
+    edges = [(e.t, e.get("open")) for e in log.of(sl.SQUELCH)]
+    assert edges == [(0.0, True), (4.0, False), (7.0, True)]
+    # The quiet between them is in the file, as long as it was.
+    assert log.ended.t == pytest.approx(11.0)
+
+
+def test_another_talkgroup_is_another_recording_even_inside_the_hang(station):
+    play, radio, folder = station(hang_s=5.0)
+    trunked(play, 4.0, number=3101)
+    trunked(play, 1.0, on=False)
+    trunked(play, 4.0, number=205)
+    radio.stop()
+    assert len(clips(folder)) == 2
+    first, second = log_of(folder, 0), log_of(folder, 1)
+    assert first.meta["station"] == "Talkgroup 3101"
+    assert first.ended.get("reason") == sl.ENDED_TALKGROUP
+    assert first.ended.t == pytest.approx(5.0)
+    assert second.meta["station"] == "Talkgroup 205"
+    assert [e.get("talkgroup") for e in second.of(sl.CALL)] == [205]
+    assert list(second.of(sl.STATION)) == []
+
+
+def test_the_same_radio_keying_up_again_is_a_call_of_its_own(station):
+    """A call is noted at every transmission, not only when its fields change."""
+    play, radio, folder = station(hang_s=5.0)
+    trunked(play, 3.0)
+    trunked(play, 2.0, on=False)
+    trunked(play, 3.0)
+    radio.stop()
+    assert [e.t for e in log_of(folder).of(sl.CALL)] == [0.0, 5.0]
+
+
+def test_a_call_is_noted_with_everything_the_control_channel_said(station):
+    play, radio, folder = station(hang_s=1.0)
+    trunked(play, 3.0)
+    radio.stop()
+    log = log_of(folder)
+    (call,) = log.of(sl.CALL)
+    assert dict(call.fields) == {
+        "talkgroup": 3101,
+        "radio": 1010166,
+        "frequency_hz": 853_475_000,
+        "phase": 2,
+        "slot": 1,
+        "emergency": False,
+    }
+    # The talkgroup's number means something only on the system that
+    # numbered it, so the system is in the first line.
+    assert log.meta["system"] == SYSTEM
+    assert log.meta["source"] == sl.SOURCE_P25
+    assert log.meta["center_hz"] == CONTROL_HZ
+    assert clips(folder)[0].startswith("RR-854.48750MHz-")
+
+
+def test_a_recording_that_is_not_trunked_says_nothing_about_a_system(station):
+    play, radio, folder = station(hang_s=1.0)
+    play.play(3.0, SPEECH, squelch=True)
+    radio.stop()
+    log = log_of(folder)
+    assert "system" not in log.meta
+    assert list(log.of(sl.CALL)) == []
+
+
+def test_the_status_names_the_talkgroup_being_recorded(station):
+    play, radio, folder = station(hang_s=2.0)
+    trunked(play, 3.0)
+    assert radio.status.station == "Talkgroup 3101"
+    trunked(play, 4.0, on=False)
+    assert not radio.status.recording
+    assert radio.status.station == ""
+
+
+def test_a_gate_held_open_with_nothing_to_write_still_holds_the_recording(station):
+    """A trunked call's decoder gives nothing for the second and a half the
+    radio waits after the voice before leaving. The reply window counts from
+    when the call was let go, not from its last sound."""
+    play, radio, folder = station(hang_s=2.0)
+    trunked(play, 2.0)
+    for _ in range(3):
+        radio.feed(
+            np.zeros(0, dtype=np.float32),
+            squelch_open=True,
+            center_hz=CONTROL_HZ,
+            station="Talkgroup 3101",
+            source=sl.SOURCE_P25,
+            call=talkgroup(),
+        )
+        play.clock.now += 1.0
+    trunked(play, 1.0, on=False)
+    assert radio.status.recording
+    trunked(play, 2.0, on=False)
+    assert not radio.status.recording
+    # Nothing was written for the three empty seconds, and the hang ran from
+    # the last of them: two seconds of call, two of quiet.
+    assert log_of(folder).ended.t == pytest.approx(4.0)

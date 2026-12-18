@@ -766,7 +766,7 @@ class SongPane(QWidget):
         return grid
 
     def _caption(self, text: str) -> QWidget:
-        label = label_for(text, "song-review")
+        label = label_for(text, topic="song-review")
         if hasattr(label, "helpRequested"):
             label.helpRequested.connect(self.helpRequested.emit)
         return label

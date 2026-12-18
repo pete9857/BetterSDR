@@ -68,6 +68,7 @@ from .widgets.pagerlog import PagerLog
 from .widgets.panel import ControlPanel
 from .widgets.spectrum import BandRibbon, SpectrumWidget
 from .widgets.stationpanel import StationPanel, station_info
+from .widgets.trunknotice import TrunkNotice
 from .widgets.waterfall import WaterfallWidget
 
 REFRESH_HZ = 30
@@ -366,32 +367,12 @@ def _spin(
     return box
 
 
-# What the recorder's two caps offer, in minutes. Fixed choices rather than a
-# pair of hours-and-minutes spin boxes: two numbers per cap is four fields in a
-# 272 px column, and nobody has ever wanted a recording that runs for 1 h 47 m.
-_REPRO_CLIP_LIMITS: tuple[tuple[str, int], ...] = (
-    ("5 minutes", 5),
-    ("15 minutes", 15),
-    ("30 minutes", 30),
-    ("1 hour", 60),
-    ("2 hours", 120),
-    ("4 hours", 240),
-)
-# What the recorder writes. Two entries and no more: the trade is size against
-# fidelity and everything else - the bit rate, the band limit, the tags - is
-# decided from that one answer rather than offered as four more rows.
-_REPRO_FORMATS: tuple[tuple[str, str], ...] = (
-    ("Compressed (.mp3)", repro.FORMAT_MP3),
-    ("Raw (.wav)", repro.FORMAT_WAV),
-)
-_REPRO_SESSION_LIMITS: tuple[tuple[str, int], ...] = (
-    ("30 minutes", 30),
-    ("1 hour", 60),
-    ("2 hours", 120),
-    ("4 hours", 240),
-    ("8 hours", 480),
-    ("12 hours", 720),
-)
+# What the recorder offers - how long a file, how long a session, which
+# format. The lists live with the recorder, because the Trunked screen offers
+# the same choices and two copies would come to differ.
+_REPRO_CLIP_LIMITS = repro.CLIP_LIMIT_CHOICES
+_REPRO_FORMATS = repro.FORMAT_CHOICES
+_REPRO_SESSION_LIMITS = repro.SESSION_LIMIT_CHOICES
 
 
 # How much of a RadioText message fits on the status line beside everything
@@ -437,6 +418,11 @@ class ListenView(QWidget):
     # Recordings screen. Same shape, for the same reason: what is made from
     # a recording is a page of its own, and this view does not know which.
     recordingsRequested = QtSignal()
+    # Somebody pressed Open on the Trunked screen under a control channel
+    # this screen recognised, with the frequency it is on. The same crossing
+    # a Discover card's Open system makes, and this view knows no more about
+    # where it goes than the Discover screen does.
+    trunkRequested = QtSignal(float)
 
     def __init__(
         self,
@@ -459,6 +445,8 @@ class ListenView(QWidget):
         # the controls is given opening sizes the once rather than every
         # frame - see `_refresh_pager`.
         self._pager_shown = False
+        # The same, for the word that this is a trunked control channel.
+        self._trunk_shown = False
         # The GainChoice currently shown in the spin box, so the display
         # can follow the engine re-picking without fighting the user.
         self._shown_gain: GainChoice | None = None
@@ -706,11 +694,19 @@ class ListenView(QWidget):
         # reader decides how much of the column the messages get - and so
         # the controls keep their own scroll position when one arrives.
         self.pager_log = PagerLog(self.level)
+        # The word that the channel is a trunked system's control channel,
+        # under the pager log, for the same reasons: it appears only when the
+        # engine has read one, and it is a thing to read rather than a control.
+        self.trunk_notice = TrunkNotice(self.level)
+        self.trunk_notice.openRequested.connect(self.trunkRequested.emit)
+        self.trunk_notice.helpRequested.connect(self.helpRequested.emit)
         self._column = QSplitter(Qt.Orientation.Vertical)
         self._column.addWidget(self.panel)
         self._column.addWidget(self.pager_log)
+        self._column.addWidget(self.trunk_notice)
         self._column.setStretchFactor(0, 1)
         self._column.setStretchFactor(1, 0)
+        self._column.setStretchFactor(2, 0)
         self._column.setCollapsible(0, False)
         self._column.setHandleWidth(2)
         return self._column
@@ -1322,6 +1318,7 @@ class ListenView(QWidget):
         self.level = level
         self.panel.set_level(level)
         self.pager_log.set_level(level)
+        self.trunk_notice.set_level(level)
         # The station panel says more from Standard up - the callsign behind
         # the name, and where the name came from - and more again at Expert,
         # where it carries how well the subcarrier is being read.
@@ -2108,6 +2105,27 @@ class ListenView(QWidget):
             height = min(PAGER_HEIGHT, total // 2)
             self._column.setSizes([total - height, height])
 
+    def _refresh_trunk(self, frame: DisplayFrame) -> None:
+        """Say so when the channel is a trunked system's control channel.
+
+        Given the height it asks for when it first appears and left alone
+        afterwards, for the reason `_refresh_pager` gives. Taken from the
+        controls above it rather than from the pager log, whose height the
+        reader may have chosen.
+        """
+        self.trunk_notice.update_state(frame.p25, frame.center_hz)
+        shown = not self.trunk_notice.isHidden()
+        if shown == self._trunk_shown:
+            return
+        self._trunk_shown = shown
+        if shown:
+            sizes = self._column.sizes()
+            total = max(1, sum(sizes))
+            height = min(self.trunk_notice.sizeHint().height(), total // 3)
+            self._column.setSizes(
+                [max(1, sizes[0] - height), sizes[1], height]
+            )
+
     def _refresh_recording(self) -> None:
         """Follow the engine rather than assume the button is the truth.
 
@@ -2377,6 +2395,7 @@ class ListenView(QWidget):
             self._refresh_repro()
             self._update_status(frame)
             self._refresh_pager(frame)
+            self._refresh_trunk(frame)
             # After `_update_status`, which is where `_station_name` is set
             # from whichever decoder found it. A name read off the air is
             # what turns "94.9 MHz" in the recent list into "KUOW".

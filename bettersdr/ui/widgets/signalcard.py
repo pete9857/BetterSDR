@@ -30,6 +30,30 @@ BARS = 4
 BAR_ON = QColor("#5ad1ff")
 BAR_OFF = QColor("#2b323b")
 
+# What a card offers in place of Listen when the channel is a trunked system's
+# control channel: the listening screen would play a buzz, and the Trunked
+# screen is where that channel means something. Shared with the monitor's card.
+OPEN_SYSTEM = "Open system"
+OPEN_SYSTEM_TIP = (
+    "Read this control channel on the Trunked screen: who is talking, on which "
+    "talkgroup, and - with voice set up - the calls themselves."
+)
+
+
+def fit_both_labels(button: QPushButton) -> None:
+    """Wide enough for Open system whichever it says, so the bars line up.
+
+    A list of cards is read down the right-hand edge, and a button that is
+    wider on some cards than others walks the strength bars in and out. The
+    monitor's card also changes its label in place, which would move them.
+    Measured from the font, with the stylesheet's padding and a bold face's
+    extra on top, because the sheet is not applied until the card is shown.
+    """
+    metrics = button.fontMetrics()
+    text = max(metrics.horizontalAdvance(label) for label in (OPEN_SYSTEM, "Listen"))
+    button.setMinimumWidth(text + 2 * 18 + 14)
+
+
 CARD_STYLE = """
 QFrame#card { background: #10151c; border: 1px solid #1d232b; border-radius: 6px; }
 QFrame#card:hover { border-color: #2b323b; }
@@ -94,9 +118,15 @@ class StrengthBars(QWidget):
 
 
 class SignalCard(QFrame):
-    """One signal: what it is, how strong, and a button to hear it."""
+    """One signal: what it is, how strong, and a button to hear it.
+
+    Or, for a trunked system's control channel, a button to open the system:
+    `trunkRequested` carries the frequency, and where it goes is the main
+    window's business, as it is for Listen.
+    """
 
     listenRequested = QtSignal(object)
+    trunkRequested = QtSignal(float)
 
     def __init__(self, signal: Signal, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -163,12 +193,22 @@ class SignalCard(QFrame):
 
         row.addWidget(StrengthBars(signal.strength))
 
-        listen = QPushButton("Listen")
-        listen.setObjectName("listen")
-        listen.setCursor(Qt.CursorShape.PointingHandCursor)
-        listen.clicked.connect(lambda: self.listenRequested.emit(self.signal))
-        row.addWidget(listen)
+        self.listen = QPushButton("Listen")
+        self.listen.setObjectName("listen")
+        self.listen.setCursor(Qt.CursorShape.PointingHandCursor)
+        fit_both_labels(self.listen)
+        if signal.trunk_control:
+            self.listen.setText(OPEN_SYSTEM)
+            self.listen.setToolTip(OPEN_SYSTEM_TIP)
+        self.listen.clicked.connect(self._listen_clicked)
+        row.addWidget(self.listen)
         return row
+
+    def _listen_clicked(self) -> None:
+        if self.signal.trunk_control:
+            self.trunkRequested.emit(float(self.signal.frequency_hz))
+        else:
+            self.listenRequested.emit(self.signal)
 
     def _toggle(self) -> None:
         showing = not self.about.isVisible()
@@ -176,4 +216,10 @@ class SignalCard(QFrame):
         self.explain.setText("Hide" if showing else "What is this?")
 
 
-__all__ = ["SignalCard", "StrengthBars"]
+__all__ = [
+    "OPEN_SYSTEM",
+    "OPEN_SYSTEM_TIP",
+    "SignalCard",
+    "StrengthBars",
+    "fit_both_labels",
+]

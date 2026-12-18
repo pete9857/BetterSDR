@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pytest
 
-from bettersdr.core import native
+from bettersdr.core import native, plugins
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -441,8 +441,9 @@ def test_no_remedy_tells_the_user_to_turn_smart_app_control_off(
     That is what makes it tempting: switching Smart App Control off clears
     every block in this file. It is still the wrong thing to print for this
     audience - Windows will not let it be switched back on again without
-    reinstalling - so each remedy says *try it again* instead, and all four
-    places are read here rather than only the two that were wrong.
+    reinstalling - so each remedy says *try it again* instead, and every
+    place is read here rather than only the two that were wrong - the voice
+    decoder's included, which is the one program the app fetches itself.
     """
     driver = native.driver_dir() / "rtlsdr.dll"
 
@@ -455,8 +456,9 @@ def test_no_remedy_tells_the_user_to_turn_smart_app_control_off(
     dependency = capsys.readouterr().out
 
     instructions = (ROOT / "Getting Started.txt").read_text(encoding="utf-8")
+    voice = plugins.blocked_remedy("dsd-neo.exe")
 
-    for remedy in (downloaded, cloned, dependency, instructions):
+    for remedy in (downloaded, cloned, dependency, instructions, voice):
         # Joined up first: every one of these is wrapped to a column, and
         # the sentence was split across two lines in both of the originals.
         spoken = " ".join(remedy.lower().split())

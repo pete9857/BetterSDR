@@ -70,6 +70,15 @@ SONG = "song"
 STATION = "station"
 SOURCE_RDS = "rds"
 SOURCE_HD = "hd"
+# A trunked system's control channel, which names no station: what it names
+# is the talkgroup each call is on, and that is what `station` carries in a
+# recording made on the Trunked screen.
+SOURCE_P25 = "p25"
+# A trunked call began: which talkgroup, from which radio, on which frequency,
+# as the control channel announced it. Written at the start of every
+# transmission, just after the squelch line that opens it, because a reply on
+# the same talkgroup is usually somebody else talking.
+CALL = "call"
 # What the audio sounded like over the window ending at `t`.
 VERDICT = "v"
 # The squelch opened or shut, at the block it happened in. `open` is None
@@ -91,6 +100,9 @@ ENDED_STOPPED = "stopped"
 ENDED_RETUNED = "retuned"
 ENDED_INTERRUPTED = "interrupted"
 ENDED_RECORDER = "recorder"
+# A call on another talkgroup began, and a trunked recording is one
+# talkgroup's conversation.
+ENDED_TALKGROUP = "talkgroup"
 
 
 def app_version() -> str:

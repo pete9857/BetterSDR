@@ -146,29 +146,11 @@ WANTED_PROPERTY = "panelWanted"
 OPEN_GLYPH = "▾"
 CLOSED_GLYPH = "▸"
 
-PANEL_STYLE = """
-QWidget#panelContent { background: #10151c; }
-QWidget#panelContent QLabel { color: #8b98a5; background: transparent; }
-QLabel#sectionTitle {
-    color: #5ad1ff; font-size: 10px; font-weight: 700;
-    border-top: 1px solid #1d232b;
-    padding: 12px 0 4px 0; margin-top: 6px;
-}
-QLabel#sectionTitle[firstSection="true"] {
-    border-top: none; padding-top: 2px; margin-top: 0px;
-}
-QLabel#sectionTitle:hover { color: #a8e9ff; }
-QWidget#panelContent QCheckBox {
-    color: #8b98a5; background: transparent; padding: 2px 0;
-}
-QComboBox, QDoubleSpinBox, QSpinBox, QLineEdit {
-    background: #161b22; color: #e6edf3;
-    border: 1px solid #2b323b; border-radius: 3px; padding: 2px 6px;
-    min-height: 18px;
-}
-QComboBox:disabled, QDoubleSpinBox:disabled, QSpinBox:disabled {
-    color: #5a6672; border-color: #1d232b;
-}
+# The spin box arrows, stacked and filling the right-hand edge - see the
+# module notes for what the Windows 11 style does without them. Shared: any
+# stylesheet that styles a spin box itself has to carry these too, or its
+# boxes get the side-by-side buttons back.
+SPIN_ARROWS = """
 QDoubleSpinBox::up-button, QSpinBox::up-button,
 QDoubleSpinBox::down-button, QSpinBox::down-button {
     subcontrol-origin: border;
@@ -207,6 +189,31 @@ QDoubleSpinBox::down-arrow, QSpinBox::down-arrow {
     image: url(:/qt-project.org/styles/commonstyle/images/arrow-down-16.png);
     width: 9px; height: 9px;
 }
+"""
+
+PANEL_STYLE = """
+QWidget#panelContent { background: #10151c; }
+QWidget#panelContent QLabel { color: #8b98a5; background: transparent; }
+QLabel#sectionTitle {
+    color: #5ad1ff; font-size: 10px; font-weight: 700;
+    border-top: 1px solid #1d232b;
+    padding: 12px 0 4px 0; margin-top: 6px;
+}
+QLabel#sectionTitle[firstSection="true"] {
+    border-top: none; padding-top: 2px; margin-top: 0px;
+}
+QLabel#sectionTitle:hover { color: #a8e9ff; }
+QWidget#panelContent QCheckBox {
+    color: #8b98a5; background: transparent; padding: 2px 0;
+}
+QComboBox, QDoubleSpinBox, QSpinBox, QLineEdit {
+    background: #161b22; color: #e6edf3;
+    border: 1px solid #2b323b; border-radius: 3px; padding: 2px 6px;
+    min-height: 18px;
+}
+QComboBox:disabled, QDoubleSpinBox:disabled, QSpinBox:disabled {
+    color: #5a6672; border-color: #1d232b;
+}
 QPushButton#panelButton {
     background: #1b222c; color: #cbd5e0;
     border: 1px solid #2b323b; border-radius: 3px;
@@ -226,7 +233,7 @@ QWidget#panelContent QSlider::handle:horizontal {
     background: #e6edf3; border: none; border-radius: 6px;
     width: 12px; margin: -5px 0;
 }
-"""
+""" + SPIN_ARROWS
 
 
 def section_key(title: str) -> str:
@@ -817,6 +824,7 @@ __all__ = [
     "PANEL_STYLE",
     "PANEL_WIDTH",
     "ROW_PROPERTY",
+    "SPIN_ARROWS",
     "WANTED_PROPERTY",
     "ControlPanel",
     "Section",

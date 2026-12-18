@@ -26,6 +26,7 @@ from .core.device import device_count
 from .core.engine import Engine
 from .core.history import History
 from .core.settings import Settings
+from .core.talkgroups import TalkgroupBook
 from .ui.assets import declare_app_id, icon_path
 from .ui.levels import Level
 from .ui.main_window import MainWindow
@@ -125,6 +126,7 @@ def main(argv: list[str] | None = None) -> int:
         # that flag is about the remembered *preferences*, and what was
         # listened to is the user's own list rather than a setting.
         history=History.open(),
+        talkgroups=TalkgroupBook.open(),
     )
     window.show()
     return app.exec()

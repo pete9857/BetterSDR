@@ -29,6 +29,7 @@ GLYPHS = {
     "shield": "\N{SHIELD}",
     "key": "\N{KEY}",
     "walkie": "\N{PUBLIC ADDRESS LOUDSPEAKER}",
+    "speaker": "\N{SPEAKER WITH THREE SOUND WAVES}",
     "pager": "\N{PAGER}",
     "chip": "\N{ANTENNA WITH BARS}",
     "wave": "\N{WAVY DASH}",

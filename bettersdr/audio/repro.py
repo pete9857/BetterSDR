@@ -10,6 +10,13 @@ afternoon it covers. On a broadcast station, where nothing ever closes
 the squelch, this is simply a continuous recording cut into pieces by the
 per-recording time cap.
 
+**A trunked system is recorded the same way, with the follower as the
+squelch.** The Trunked screen has a recorder of its own, open while a call is
+being played and shut while the radio reads the control channel, and handed
+silence between calls rather than nothing, because nothing is what the radio
+being borrowed looks like. Its files are named for the control channel, and
+each one is one talkgroup's conversation - see `CallNote`.
+
 **Either format, and the choice is the user's.** MP3 for a night of it, WAV
 for anything anybody might later measure - see `FORMAT_MP3` for the sizes.
 The two recorders share `record._Recorder`, so the caps, the disk guard and
@@ -72,10 +79,11 @@ from __future__ import annotations
 
 import time
 from collections import deque
-from collections.abc import Callable
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -104,6 +112,36 @@ AUDIO_RATE = 48_000
 FORMAT_MP3 = "mp3"
 FORMAT_WAV = "wav"
 FORMATS: tuple[str, ...] = (FORMAT_MP3, FORMAT_WAV)
+
+# How the choice is offered, wherever a recording can be started - the
+# listening screen's Recording section and the Trunked screen's Recording box.
+# Two entries and no more: the trade is size against fidelity, and everything
+# else - the bit rate, the band limit, the tags - is decided from that one
+# answer rather than offered as four more rows. Here rather than in either
+# screen, so the two cannot come to offer different lists.
+FORMAT_CHOICES: tuple[tuple[str, str], ...] = (
+    ("Compressed (.mp3)", FORMAT_MP3),
+    ("Raw (.wav)", FORMAT_WAV),
+)
+# What the two caps offer, in minutes. Fixed choices rather than a pair of
+# hours-and-minutes spin boxes: two numbers per cap is four fields in a 272 px
+# column, and nobody has ever wanted a recording that runs for 1 h 47 m.
+CLIP_LIMIT_CHOICES: tuple[tuple[str, int], ...] = (
+    ("5 minutes", 5),
+    ("15 minutes", 15),
+    ("30 minutes", 30),
+    ("1 hour", 60),
+    ("2 hours", 120),
+    ("4 hours", 240),
+)
+SESSION_LIMIT_CHOICES: tuple[tuple[str, int], ...] = (
+    ("30 minutes", 30),
+    ("1 hour", 60),
+    ("2 hours", 120),
+    ("4 hours", 240),
+    ("8 hours", 480),
+    ("12 hours", 720),
+)
 
 # -- clips -------------------------------------------------------------------
 
@@ -156,6 +194,22 @@ VERDICT_WINDOW_S = 0.8
 RECENT_S = 2 * VERDICT_WINDOW_S
 
 
+def mhz_text(center_hz: float) -> str:
+    """A recording's frequency in its name: `162.550`, or `854.48750`.
+
+    Three decimal places, because every band-plan raster is a whole number
+    of kilohertz and three is what a person reads at a glance - and five
+    where three would name a different frequency. A trunked system sits on
+    a 6.25 kHz raster, and three places turn its control channel 854.4875
+    into 854.487, which is not a channel anybody can look up - the fault
+    the Discover cards once had. Five is what `trunkcard.mhz` writes.
+    """
+    text = f"{center_hz / 1e6:.3f}"
+    if abs(float(text) * 1e6 - center_hz) > 1.0:
+        text = f"{center_hz / 1e6:.5f}"
+    return text
+
+
 def clip_name(
     center_hz: float,
     start: datetime,
@@ -164,9 +218,9 @@ def clip_name(
 ) -> str:
     """`RR-98.500MHz-0831143012-0831143145.mp3`.
 
-    Three decimal places on the megahertz because that is the finest raster in
-    the band plan - 5 kHz - rounded to something a person reads at a glance,
-    and because a fixed number of digits is what makes a folder sort properly.
+    Three decimal places on the megahertz, where that says the frequency,
+    and five where it would not - see `mhz_text`. Within one frequency the
+    names are the same length, which is what makes them sort by time.
 
     The timestamp is month, day, hour, minute and second, two digits each, in
     **local** time. The year is left out because the only thing a name has to
@@ -186,7 +240,7 @@ def clip_name(
     stamp = "%m%d%H%M%S"
     tail = end.astimezone().strftime(stamp) if end is not None else "recording"
     head = start.astimezone().strftime(stamp)
-    return f"RR-{center_hz / 1e6:.3f}MHz-{head}-{tail}.{extension}"
+    return f"RR-{mhz_text(center_hz)}MHz-{head}-{tail}.{extension}"
 
 
 @dataclass(frozen=True)
@@ -210,6 +264,48 @@ class ReproSettings:
 
 
 @dataclass(frozen=True)
+class CallNote:
+    """The trunked call a block of audio belongs to, as its control channel said.
+
+    A trunked system has no station. It hands each call whichever frequency
+    is free, so what a recording of one is *of* is the talkgroup. A call on
+    another talkgroup closes the open recording and starts the next, so one
+    file holds one conversation - a call and the replies to it - and nothing
+    else, and the screen listing recordings can say whose it is.
+
+    The fields go into the notes at the start of every transmission, as a
+    `call` event. `system` goes into the first line, because a talkgroup's
+    number means something only within the system that numbered it, and a
+    list of names for them is keyed by that.
+    """
+
+    talkgroup: int
+    radio: int | None = None
+    frequency_hz: int = 0
+    phase: int = 1
+    slot: int | None = None
+    emergency: bool = False
+    system: Mapping[str, Any] = field(default_factory=dict, compare=False)
+    # What the user calls the talkgroup (`core/talkgroups.py`), or "" for a
+    # talkgroup with no name. The system never sends one, so this is the
+    # user's word at the time of the call, written down beside the number.
+    name: str = ""
+
+    def fields(self) -> dict[str, Any]:
+        fields = {
+            "talkgroup": int(self.talkgroup),
+            "radio": None if self.radio is None else int(self.radio),
+            "frequency_hz": int(self.frequency_hz),
+            "phase": int(self.phase),
+            "slot": None if self.slot is None else int(self.slot),
+            "emergency": bool(self.emergency),
+        }
+        if self.name:
+            fields["name"] = self.name
+        return fields
+
+
+@dataclass(frozen=True)
 class _Heard:
     """What arrived with one block, besides the audio.
 
@@ -230,6 +326,9 @@ class _Heard:
     album: str = ""
     # Which signal is doing the naming: `sessionlog.SOURCE_RDS` or `_HD`.
     source: str = ""
+    # The trunked call being played, or None - between calls, and anywhere
+    # that is not a trunked system.
+    call: CallNote | None = None
 
     @property
     def song(self) -> tuple[str, str, str]:
@@ -259,6 +358,9 @@ class ReproStatus:
     # which is also the visible sign that the notes beside the recording
     # have something in them worth cutting songs out of later.
     radio_text: str = ""
+    # What the open recording's notes last called the station - on the
+    # Trunked screen, the talkgroup - or nothing with no recording open.
+    station: str = ""
     message: str | None = None
 
 
@@ -360,10 +462,14 @@ class ReproRadio:
         self._clip_open_until = 0.0
         self._clip_signal_s = 0.0
         self._clips = 0
+        # The talkgroup the open recording is of, on a trunked system; None
+        # anywhere else. See `CallNote`.
+        self._clip_talkgroup: int | None = None
         # The notes beside the open recording, and the last state of each
         # thing they record a change of, so a change is written once.
         self._log: SessionLog | None = None
         self._noted_gate: object = _UNSEEN
+        self._noted_call: CallNote | None = None
         self._noted_text = ""
         self._noted_song: tuple[str, str, str] = ("", "", "")
         self._noted_station: tuple[str, int | None, str, str] = ("", None, "", "")
@@ -483,6 +589,7 @@ class ReproRadio:
         title: str = "",
         album: str = "",
         source: str = "",
+        call: CallNote | None = None,
     ) -> None:
         """One block of audio, taken *before* volume and mute are applied.
 
@@ -499,6 +606,11 @@ class ReproRadio:
         `artist`, `title` and `album` are the same thing said in labelled
         fields, which is what HD Radio sends instead of a text line; `source`
         says which of the two signals is speaking.
+
+        `call` is the one exception to deciding nothing: on a trunked system
+        it is what a recording is of, and a call on another talkgroup ends
+        the open recording - see `CallNote`. It is None between calls, which
+        changes nothing.
         """
         if not self.settings.enabled or self._session_started is None:
             return
@@ -527,14 +639,43 @@ class ReproRadio:
             self.interrupt()
         self._center_hz = center_hz
         if audio.size == 0:
+            # Nothing to write, but a gate held open still holds the recording
+            # open: the hang counts from the last moment the signal was there,
+            # not from the last block that happened to carry audio. A trunked
+            # call's decoder answers in bursts, and gives nothing at all for
+            # the second and a half the radio waits after the voice before it
+            # leaves - which would otherwise come off the reply window.
+            if self._clip is not None and squelch_open is not False:
+                self._clip_open_until = now + max(0.0, self.settings.hang_s)
             return
 
         heard = _Heard(
-            squelch_open, station, pi, genre, radio_text, artist, title, album, source
+            squelch_open,
+            station,
+            pi,
+            genre,
+            radio_text,
+            artist,
+            title,
+            album,
+            source,
+            call,
         )
         self._radio_text = radio_text or " - ".join(
             part for part in (artist.strip(), title.strip()) if part
         )
+        if (
+            call is not None
+            and self._clip is not None
+            and call.talkgroup != self._clip_talkgroup
+        ):
+            # Another talkgroup is another conversation, and another file -
+            # even inside the hang, which is there for the reply. The audio
+            # held for the verdict goes too, as at a retune: a reading taken
+            # across the change would be half of each.
+            self._close_clip(sessionlog.ENDED_TALKGROUP)
+            self._recent.clear()
+            self._last_verdict_at = 0.0
         self._recent.push(audio)
         self._service_clip(audio, heard, center_hz, now, mode, bandwidth_hz)
         if self._clip is not None:
@@ -612,32 +753,35 @@ class ReproRadio:
         self._clip_started_wall = started
         self._clip_center_hz = center_hz
         self._clip_extension = extension
+        self._clip_talkgroup = None if heard.call is None else heard.call.talkgroup
         # The notes. What is known about the station at this instant goes in
         # the first line; anything that changes after it is an event.
         self._noted_gate = _UNSEEN
+        self._noted_call = None
         self._noted_text = ""
         self._noted_song = ("", "", "")
         self._noted_station = (heard.station, heard.pi, heard.genre, heard.source)
-        self._log = SessionLog(sessionlog.log_path(path), self.rate).start(
-            {
-                "format": extension,
-                "rate": self.rate,
-                "channels": channels,
-                "center_hz": float(center_hz),
-                "mode": mode,
-                "bandwidth_hz": float(bandwidth_hz),
-                "started": started.astimezone().isoformat(timespec="seconds"),
-                "station": heard.station,
-                "pi": heard.pi,
-                "genre": heard.genre,
-                "source": heard.source,
-                "settings": {
-                    "hang_s": self.settings.hang_s,
-                    "max_clip_s": self.settings.max_clip_s,
-                    "max_session_s": self.settings.max_session_s,
-                },
-            }
-        )
+        header: dict[str, Any] = {
+            "format": extension,
+            "rate": self.rate,
+            "channels": channels,
+            "center_hz": float(center_hz),
+            "mode": mode,
+            "bandwidth_hz": float(bandwidth_hz),
+            "started": started.astimezone().isoformat(timespec="seconds"),
+            "station": heard.station,
+            "pi": heard.pi,
+            "genre": heard.genre,
+            "source": heard.source,
+            "settings": {
+                "hang_s": self.settings.hang_s,
+                "max_clip_s": self.settings.max_clip_s,
+                "max_session_s": self.settings.max_session_s,
+            },
+        }
+        if heard.call is not None:
+            header["system"] = dict(heard.call.system)
+        self._log = SessionLog(sessionlog.log_path(path), self.rate).start(header)
 
     @property
     def _clip_frames(self) -> int:
@@ -653,6 +797,12 @@ class ReproRadio:
         if heard.gate != self._noted_gate:
             self._noted_gate = heard.gate
             log.write(sessionlog.SQUELCH, at, open=heard.gate)
+        if heard.call != self._noted_call:
+            # Forgotten between calls, so the next call is written down even
+            # when it is the same radio again on the same talkgroup.
+            self._noted_call = heard.call
+            if heard.call is not None:
+                log.write(sessionlog.CALL, at, **heard.call.fields())
         if heard.text != self._noted_text:
             self._noted_text = heard.text
             log.write(sessionlog.TEXT, at, text=heard.text)
@@ -764,6 +914,7 @@ class ReproRadio:
             session_seconds=elapsed,
             session_remaining=max(0.0, limit - elapsed) if limit else None,
             radio_text=self._radio_text,
+            station="" if self._clip is None else self._noted_station[0],
             message=self._message,
         )
 
@@ -790,9 +941,13 @@ def free_path(path: Path) -> Path:
 
 
 __all__ = [
+    "CLIP_LIMIT_CHOICES",
     "FORMATS",
+    "FORMAT_CHOICES",
     "FORMAT_MP3",
     "FORMAT_WAV",
+    "SESSION_LIMIT_CHOICES",
+    "CallNote",
     "DEFAULT_HANG_S",
     "DEFAULT_MAX_CLIP_S",
     "DEFAULT_MAX_SESSION_S",
@@ -805,4 +960,5 @@ __all__ = [
     "ReproStatus",
     "clip_name",
     "free_path",
+    "mhz_text",
 ]

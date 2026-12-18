@@ -19,6 +19,52 @@ The measurements behind every design decision: **[docs/FACTS.md](docs/FACTS.md)*
 Phases 0–6 are all complete. Phase-by-phase detail, the remaining gaps and the
 manual hardware checklist are in docs/PLAN.md.
 
+**Just built, and heard on air on both systems: trunked voice**, step 7 of Amendment 25
+(2026-12-17). The Trunked page can fetch dsd-neo on request
+(`core/plugins.py`). With *Play calls* on, the engine leaves the control
+channel for each call (`decode/p25follow.py`), hands dsd-neo the channel's
+IQ over a loopback socket, and plays what comes back (`decode/p25voice.py`).
+Everything was built against `tests/fake_dsdneo.py`, a stand-in written from
+dsd-neo's documentation and source. **The same day it was reported working
+on air**: Windows ran the downloaded program, and people could be heard
+talking. Which system that was, and whether the reply rule held, were not
+reported. That first session also found the frequency box's up arrow dead
+and a Hold with no way to release it; both are fixed, and a *Talkgroups*
+Learn article was added. **A second report the same day** had the Motorola
+system working well and voices on the L3Harris one too, and came with a
+screenshot. From it, the top of the Trunked page was regrouped into a
+*Control channel* box and a *Voice* box heading the left column. The
+neighbouring sites now say what a site is, have a Learn article and a *Back*
+after *Go there*. Discover gained a *Trunked Radio* chip at Standard. Read
+the step 7 progress notes before touching any of the three modules.
+**A third report the same day** answered the Phase question: the L3Harris
+calls were badged PHASE II too, so no Phase I call has played here and the
+`-mq` guess is still untested. **And Discover now recognises a control
+channel** (step 5's Discover half). The sweep reads the frame headers of
+every narrow channel (`p25.Sniffer`), so a control channel's card reads
+*Trunked radio control channel*. *Open system* replaces Listen on it and
+opens the Trunked page on that channel. The page waits for the sweep to
+let go of the radio. This was swept on air headless and through the real
+window offscreen; the user has not tried it yet. **Then two refinements,
+asked for the same day and driven offscreen only:** a call's card now
+lingers 2 s after the call leaves the list, greyed and in the past tense
+(`trunkcard.CallLinger`), and the Voice box can hold a talkgroup typed in
+by number, for one looked up on RadioReference. A hold from a card shows
+in that same field, lit, with *Stop holding* beside it, in place of the
+line that used to say what was held.
+**Then steps 4-6 of Amendment 25 were finished, the same day.** Talkgroups
+can be named (`core/talkgroups.py`): on a card, in Heard, or by importing a
+RadioReference CSV. Names are kept per system. The listening screen
+recognises a control channel tuned by hand (`p25.ControlWatch`) and says
+so under the pager log, with *Open on the Trunked screen*. Discover has a
+*Public Safety* chip for the conventional VHF and UHF channels. Monitor no
+longer auditions control channels. Learn has three new trunked articles,
+and the call badges link to them. The watch and the chip were run on air
+headless and through the real window offscreen; names were driven
+offscreen only. **Record calls** on the Trunked page was built earlier
+that day without being written down; it is in the amendment now and has
+never met air.
+
 **Just built, untested on air: Amendment 24** in docs/PLAN.md — songs stopped
 being identified live and are extracted from a finished recording and a
 companion log instead, a "remove silence/static" feature comes off the same
@@ -56,9 +102,10 @@ measured — see the step 5 progress note.
 | **1** Listen (demod, audio, spectrum/waterfall) | Verified on hardware |
 | **2** Discovery (sweep, detect, classify) | Verified on hardware |
 | **3** SDR# parity | Verified on hardware; small gaps listed in docs/PLAN.md |
-| **4** Decoders and UI | RDS, FM stereo, ADS-B with map, HD Radio, POCSAG and FLEX pagers, favourites and history, stereo blend, channel names, zoom/pan/click-to-tune, the Learn tab (80 articles), Monitor mode and voice detection, the whole dial at Expert |
+| **4** Decoders and UI | RDS, FM stereo, ADS-B with map, HD Radio, POCSAG and FLEX pagers, favourites and history, stereo blend, channel names, zoom/pan/click-to-tune, the Learn tab (87 articles), Monitor mode and voice detection, the whole dial at Expert |
 | **5** Packaging | Clone-and-run via `BetterSDR.cmd`, reshaped around Zadig; the frozen build ships but is unverified |
 | **6** Recording | Squelch-gated MP3/WAV recording with notes beside every file (verified on air), and songs or dead air cut out of a finished recording from the Recordings screen (Amendment 24; never run on a real recording) |
+| **7** Trunked radio | P25 control channel read off air on both local systems (`decode/p25.py`), a trunked session in the engine and the Trunked page - steps 1-3 of Amendment 25, the page live at Standard on one system. Voice (step 7) is built: dsd-neo is fetched on request and fed over loopback sockets, and it has played real calls on both systems. Discover has a Trunked Radio chip at Standard, and recognises a control channel there with *Open system* to the page; the listening screen recognises one too. Talkgroup names, a Public Safety chip and the Learn articles finish steps 4-6. Calls can be recorded, never on air |
 
 **What has shipped but has never met real air.** Say so rather than implying these
 are proven:
@@ -106,6 +153,75 @@ are proven:
   seconds of the channel's own quiet between them, not a hard splice - and
   *Leave between transmissions* at 5 s should make that five. Then the same
   with squelch set, per transmission.
+- **The Trunked page** — read the Motorola system live through the real
+  window at Standard; Simple and Expert only on synthetic data, the L3Harris
+  system read whole but showed no calls, and following the system to a
+  standby control channel has never met a channel going away. Check: open
+  Trunked, type 854.4875 and press Listen; within a few seconds the header
+  should name the system and *Talking now* fill. Switch to Expert and the
+  message log should scroll. Press *Go there* on a neighbour and the status
+  line should name its frequency within five seconds; *Back to site N*
+  beside Stop should then return to the first. The two boxes along the top
+  and the neighbours' grid, as regrouped on 2026-12-17, have only been
+  driven offscreen.
+- **The Trunked Radio chip and Open system on Discover** — swept on air
+  (2026-12-17), headless and through the real window offscreen, but never
+  by the user. Check:
+  1. At Standard, pick Trunked Radio and Scan.
+  2. About fifteen cards should read *Trunked radio control channel*, with
+     *Open system* in place of Listen. 854.4875 and 769.35625 should be
+     among them, and near the top.
+  3. Press *Open system* on 854.4875 while the scan is still running. The
+     Trunked page should say it is waiting for the scan, then name the
+     system within a few seconds.
+  4. Do the same from Monitor. Its control-channel cards should carry no
+     Static badge.
+  5. The chip should vanish at Simple.
+- **Trunked voice** — built against a stand-in for dsd-neo
+  (`tests/fake_dsdneo.py`) that speaks its interface as read from its
+  source. **The install and calls on both systems have met real air**
+  (2026-12-17): Windows ran the program, and people could be heard talking
+  on the Motorola system and the L3Harris one. Still open:
+  - **Check the reply rule:** an answer on the same talkgroup within 5 s
+    should be the next call played.
+  - **Check the Phase I guess:** the L3Harris calls heard were badged
+    PHASE II (2026-12-17), like the Motorola ones, so no Phase I call has
+    played anywhere here. A PHASE I call that plays, at Standard, is still
+    what would test the `-mq` guess.
+  - **Check Hold's release:** hold a talkgroup and let its call end. The
+    Voice box should keep its number lit beside *Holding talkgroup:*, and
+    *Stop holding* beside it should put every talkgroup back.
+  - **Check the linger:** a card should stay about two seconds after its
+    call ends, greyed, saying *Ended a moment ago* (or *Just finished* if
+    it played), and light up again in place if the talkgroup answers.
+    After Stop, Talking now should empty.
+  - **Check the typed hold:** type a busy talkgroup's number beside *Hold
+    a talkgroup* and press Hold with Play calls off. Play calls should
+    turn on, and only that talkgroup's calls should play. Hold on a card
+    should put its number in the same field, lit.
+- **Talkgroup names** — driven offscreen against a stub engine; never with
+  a real system or a real downloaded list. Check:
+  1. On the Motorola system, press *Name...* on a call and type a name.
+     The card should read *Name (number)* at Standard, and Heard the same.
+  2. Download the system's talkgroups from RadioReference as CSV and press
+     *Import names...* under Heard. The line beside it should say how many
+     it took, and most calls should then carry names.
+  3. Go to the L3Harris system. None of those names should appear there.
+- **The listening screen's control-channel notice** — run on air headless
+  and through the real window offscreen (2026-12-17), never by the user.
+  Check: on Listen, type 854.4875. Within a few seconds a box under the
+  controls should read *Trunked radio control channel* and name the system.
+  *Open on the Trunked screen* should open that page reading it. Then tune
+  to 94.9; the box should go.
+- **The Public Safety chip** — one scan on air, headless. Check: scan it,
+  then Monitor it for ten minutes; the channels Monitor stops on should be
+  dispatch, in plain speech.
+- **Record calls** on the Trunked page — never met air; no recording of a
+  call exists. Check:
+  1. With voice set up, press *Record calls* and leave it ten minutes.
+  2. `~/BetterSDR Recordings` should hold one playable file per
+     conversation, named for the talkgroup.
+  3. Each file's `.rrlog` should have a `call` line per call.
 - **Zoom, panning, click-to-tune and the Learn tab** — driven through the real
   widgets offscreen; never with a dongle attached, never read by a beginner.
 - **The PyInstaller build** — Smart App Control blocks the unsigned executable
@@ -317,6 +433,30 @@ rule applies: don't re-derive it. The headlines, so you know when to go and look
   granted on attach. This network keys in bursts of two or three frames and is
   silent between them: judge the decoder by codewords inside the frames it reads,
   never by frames per second.
+- **P25 trunked radio** — the local public-safety air is P25: a simulcast
+  L3Harris system on 769.35625 MHz and a Motorola one on 854.4875 MHz whose
+  voice is Phase II TDMA. Only the control channel is read. **Read the
+  symbols as the phase step across one symbol, never as FM deviation** — the
+  simulcast system gave the discriminator 8 messages whole and the phase step
+  53 frames of 53, and the synthetic two-tower model cannot show the
+  difference. The sync sets each frame's scale *and* offset; the carrier
+  follows the decoded frames once there are any. OP25's BCH generator is
+  x^i at index i, and the block interleave writes across rows and reads
+  down columns — both fail every check the other way round. The trellis
+  needs a soft Viterbi, and it corrects a symbol on the next level, not
+  one flipped in sign - which is what a phase wrap past 180 degrees is. The
+  control channel needs the gapless stream: 0 messages from 101 frames
+  through `read_sync`. **A retune leaves the old frequency in the ring**: a
+  session that changes channel fences it, or the new receiver takes the old
+  system's NAC from stale samples and rejects every frame of the new one.
+  A call's grant repeats every 0.3 s. 2.9% of a core at 240 kS/s, 14.7% at
+  2.4 MS/s. **A sweep's look reads a frame's header, never the frame**, and
+  the 800 MHz system's 75 ms frame wants a 100 ms look where the 700 MHz
+  one is read in 50 ms; synthetic C4FM matches the sync worse than real
+  air, so tests that sweep for a control channel use CQPSK. The voice
+  decoder's interface - dsd-neo's IQ socket, its audio
+  layout per mode, its `-X` seed and its control API - is written down there
+  too, **read from its source and not measured**: it has never run here.
 - **Monitor and voice detection** — a power spectrum cannot tell a conversation from
   a pager, so `scan/voice.py` reads the *audio*, through the mode the classifier
   already chose. Pitch **wander** is the one measurement that separates a bit stream
@@ -430,9 +570,20 @@ bettersdr/
     settings.py   persisted preferences, atomic JSON, defaults on any fault
     bookmarks.py  named frequencies with groups, favourites and CSV
                   exchange (no Qt)
+    talkgroups.py the user's names for a trunked system's talkgroups, kept
+                  per system (WACN and system ID), because nothing on the
+                  air names one. Same shape as bookmarks, and its CSV reader
+                  takes RadioReference's columns by their headings
     history.py    what was actually listened to: a dwell gate, the recent
                   list, and this session's trail behind the Back button
     calibrate.py  ppm measurement against a known carrier
+    plugins.py    programs BetterSDR does not ship, fetched only when a
+                  button is pressed: the trunked voice decoder. The newest
+                  stable release, its published checksum, the size before
+                  the download, an unpack that cannot escape its folder, a
+                  swap, and whether Windows will run the result. Standard
+                  library only, and the one module that connects to
+                  anything beyond this computer
   dsp/
     convert.py    uint8 -> complex64 LUT
     filters.py    streaming FIR decimation, rational resampling,
@@ -449,7 +600,9 @@ bettersdr/
                   of the demodulator
   scan/
     bandplan/     us.yaml + loader; feeds the ribbon, the classifier and the
-                  Discover band chips (`scan: true`). Also the named channels
+                  Discover band chips (`scan: true`, or `scan: standard` to
+                  keep one off Simple; bands sharing a name are one chip,
+                  `scan_choices`). Also the named channels
                   inside a band - "Channel 16", "WX1" - and a second list
                   saying what the space between the bands is licensed for.
                   `coverage` joins the two into the whole tunable dial as a
@@ -459,7 +612,10 @@ bettersdr/
     classifier.py band plan + shape features -> a labelled, explained Signal
     sweeper.py    step planning, the scan state machine, stitching. A
                   sweep is a list of `SweepRange`s, each with its own window,
-                  because a selection spanning AM and FM cannot share one
+                  because a selection spanning AM and FM cannot share one.
+                  A band may ask for a longer look (`dwell_ms`), and every
+                  narrow channel is asked whether it is P25, with the most
+                  telling answer kept across passes
     voice.py      what a demodulated channel sounded like: voice, music, a
                   tone, data or static, and why. Audio in, a verdict out; no
                   Qt, no device, no spectrum
@@ -493,6 +649,27 @@ bettersdr/
                   and the other can only be answered from elapsed time. Also
                   the smaller question HD Radio's labelled fields leave -
                   whether they hold a song at all
+    p25.py        a P25 trunked system's control channel: the channel cut out
+                  of the window, phase steps at 4800 symbols/s, frame sync,
+                  BCH(63,16) by nearest codeword, soft Viterbi, CRC - then
+                  the decoder, which is pure logic: the system and site, its
+                  channel plans, neighbouring sites, the calls in progress
+                  and every talkgroup heard - and `ControlHunt`, which
+                  standby control channel to try when the one being read
+                  goes quiet. And `Sniffer`: a sweep's short look read for
+                  frame headers only, which is enough to call a channel a
+                  control channel and too short for any message. And
+                  `ControlWatch`: the listening path's narrow FM channel,
+                  looked at every 2 s and read once it is one, which earns
+                  the gapless stream as FLEX does. The voice is the next two
+    p25voice.py   the calls made audible: dsd-neo as a child process, the
+                  call's channel IQ handed to it over a loopback socket, the
+                  audio back up its stdout, and a control link for the slot
+                  and the call's own state. Never blocks the DSP thread
+    p25follow.py  which call to follow and when to come back, with one
+                  dongle: pure logic on the receiver's sample clock, like
+                  `ControlHunt` - and every call's reason for not being the
+                  one playing, which the page says
 vendor/nrsc5/     the NRSC-5 decoder itself - a separate GPL-3 program,
                   bundled and spoken to over pipes, never linked
   audio/
@@ -538,7 +715,8 @@ vendor/nrsc5/     the NRSC-5 decoder itself - a separate GPL-3 program,
                   every threshold lives
   ui/
     app shell     main_window.py, levels.py, listen_view.py, discover_view.py,
-                  aircraft_view.py, recordings.py, learn_view.py
+                  aircraft_view.py, trunk_view.py, recordings.py,
+                  learn_view.py
     results.py    ordering and filtering the Discover list: the sort orders,
                   the per-type chips and their counts, and the step from one
                   found signal to the next. No Qt
@@ -550,6 +728,27 @@ vendor/nrsc5/     the NRSC-5 decoder itself - a separate GPL-3 program,
                   the aircraft map draws on - filled areas, not an outline.
                   Data, like the band plan; a second region is a second file
     freq_manager.py  the bookmark window
+    trunk_view.py    the Trunked screen, the sixth page: a control channel
+                  typed in, the system it belongs to, *Talking now* as cards
+                  updated in place, *Heard* as a sortable ledger, and from
+                  Standard the neighbouring sites with a button to go to
+                  each. The engine holds the radio for the session; leaving
+                  the page gives it back, like the aircraft screen. Two
+                  boxes head the left column: *Control channel* (the
+                  frequency, the system's name, how well it reads, and Back
+                  after Go there) and *Voice* (set up, Play calls, what is
+                  playing). Hold and Skip are on each call. The Voice box
+                  holds a talkgroup typed in by number, and shows the hold
+                  however it was set: the number lit in that field, with
+                  Stop holding beside it. Skips are listed beside Stop
+                  skipping. Both stay because the card goes when its call
+                  does.
+                  Discover's *Open system* arrives through `open_system`,
+                  and the page waits for the sweep to let go of the radio.
+                  The listening screen's notice arrives the same way.
+                  Talkgroups are named on a card, in Heard or by CSV
+                  import, and a *Recording* box records each call as it
+                  plays, one conversation to a file
     recordings.py    the Recordings screen, the fifth page: the folder's
                   sessions off their notes in a sortable list, multi-select,
                   and under it two tabs - the Songs pane and Remove silence -
@@ -570,6 +769,14 @@ vendor/nrsc5/     the NRSC-5 decoder itself - a separate GPL-3 program,
                   it: the wheel, a click on the top or bottom half of a
                   digit, and the step buttons the view puts either side),
                   colormaps.py, axes.py, signalcard.py, aircraftcard.py,
+                  trunkcard.py (one call on a trunked system, and every
+                  word the Trunked page says, as plain functions - which
+                  badge, why it is silent, what the status line reads -
+                  and `CallLinger`, how long an ended call's card stays;
+                  its badges are links into Learn),
+                  trunknotice.py (the listening screen's word that the
+                  channel is a control channel, under the pager log, with
+                  the way to the Trunked page),
                   activitycard.py (one watched channel: how busy, what it
                   sounded like, Hold and Skip - updated rather than rebuilt,
                   because its numbers change five times a second and its
@@ -633,7 +840,12 @@ tools/
 tests/
   synth.py        synthetic IQ generator — most tests need no hardware
   synth_adsb.py   Mode S bursts; synth_pocsag.py  pager transmissions;
-                  synth_flex.py  a FLEX frame in any of the four modes
+                  synth_flex.py  a FLEX frame in any of the four modes;
+                  synth_p25.py  a P25 control channel, C4FM or the simulcast
+                  form, at any window rate
+  fake_dsdneo.py  a stand-in for the voice decoder, run as a real child
+                  process: the IQ socket, the audio layout and the control
+                  API as dsd-neo's source describes them
   synth_audio.py  what a demodulator hands over: speech with a syllable
                   rhythm and a wandering pitch, sustained music, a tone, an
                   FSK bit stream, static and a dead carrier. Also what a
@@ -734,9 +946,11 @@ Device control calls are serialised through a command queue consumed by the read
   different — a new band, a new window, a card clicked in Discover — re-measures.
   `Engine.auto_gain` de-duplicates, so callers may ask freely.
 - **A feature that borrows the radio gives back everything it took, and changes
-  nothing the user can see while it holds it.** A sweep and the aircraft screen both
-  park the tuner somewhere else; neither may move `center_hz`, `mode` or the audio
-  path, because a view arriving mid-excursion reads exactly those to set itself up.
+  nothing the user can see while it holds it.** A sweep, the aircraft screen and a
+  trunked session all park the tuner somewhere else; none may move `center_hz`,
+  `mode` or the audio path, because a view arriving mid-excursion reads exactly
+  those to set itself up. A retune does not empty the ring, so anything that
+  decodes across one fences out what was captured before it.
   What was borrowed is restored in the order it was taken — window, then frequency,
   then a fresh gain measurement at the frequency being returned to.
 - **The window width is a correctness setting, not a display preference.**
@@ -830,6 +1044,17 @@ Device control calls are serialised through a command queue consumed by the read
   package, not tiles — because a tile is a network request, a service that can go
   away and an attribution obligation, in an application whose whole claim is that it
   works off a dongle and a laptop. Same bargain as `drivers/win-x64/`.
+  **There is one exception, and it is a button.** The trunked voice decoder,
+  dsd-neo, is released every week or two, so it is not committed. The
+  Trunked page's *Set up voice...* fetches the newest stable release from its
+  authors' GitHub, never `nightly`. It asks one confirmation first, stating
+  the version, the download, the room it takes, the folder and the licence,
+  and it checks the download against the published sha256 before unpacking.
+  Nothing else is fetched, nothing is fetched without that press, and the
+  request names the app and nobody else (User-Agent `BetterSDR`). It is
+  also the one new binary the app puts on disk and runs, so a refusal by
+  Smart App Control is reported in setup's words, on the page that
+  installed it.
 
 ### The interface
 
@@ -899,7 +1124,14 @@ Device control calls are serialised through a command queue consumed by the read
   list of busy, legal, interesting bands is the right way in and the wrong ceiling.
   At Expert `bandplan.coverage` replaces the chips with every stretch between
   500 kHz and 1.766 GHz — replaces, because two selections on one screen with no way
-  to tell which one Scan is about to use is worse than either alone.
+  to tell which one Scan is about to use is worse than either alone. A chip is
+  levelled like any other control (`scan: standard`), and one levelled out of
+  sight hands the selection back to FM Radio rather than staying chosen unseen.
+  **A chip is a name, not a band**: Trunked Radio is two bands, because the
+  towers transmit at 769-775 and 851-861 MHz and one band spanning both
+  would sweep 75 MHz of phones nobody pressed it for. Public Safety is two
+  as well, 150.8-156 and 450-462.5 MHz, and its trunked half is the other
+  chip.
 - **A selection of ranges is what the user asked for; a sweep plan is not the same
   thing.** `bandplan.sweep_ranges` is the step between them. Touching stretches are
   merged, because stepping them separately covers the boundary twice; stretches that
@@ -945,6 +1177,10 @@ Device control calls are serialised through a command queue consumed by the read
   stylesheet touches a spin box Qt takes over laying its buttons out, and the
   Windows 11 style puts them *side by side*, up to the left of down, with four dead
   pixels above and below, so aiming at the top right corner steps the wrong way.
+  It does the same with no stylesheet at all, so this is every page's problem,
+  not the column's: any page with a spin box carries `panel.SPIN_ARROWS`, and
+  `tests/test_spin_arrows.py` clicks each page's arrows under Windows 11. The
+  Trunked page's frequency box was reported dead on hardware for want of it.
   The step can be too small to see: 1 kHz of a bandwidth box that runs to 2500 is
   two hundred presses to double 200 kHz, so `proportional_step` makes it about a
   twentieth of the value, on a 1-2-5 ladder. The step can be finer than the hardware:
@@ -1081,4 +1317,6 @@ Ask rather than committing.
 The DLLs in `drivers/win-x64/` are committed deliberately; bundling them is the whole point of the absolute-path load strategy.
 So are `vendor/nrsc5/win-x64/nrsc5.exe` and `bettersdr/ui/assets/bettersdr.ico`,
 for the same reason: what the program needs, it carries. `dist/` and `build/`
-are not - they are outputs, and both are ignored.
+are not - they are outputs, and both are ignored. Nor is dsd-neo: it is
+fetched on request into `%LOCALAPPDATA%\BetterSDR\plugins`, never into the
+repository.

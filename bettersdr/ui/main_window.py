@@ -26,6 +26,7 @@ from ..core.bookmarks import Bookmark, BookmarkStore
 from ..core.engine import Engine
 from ..core.history import History
 from ..core.settings import Settings
+from ..core.talkgroups import TalkgroupBook
 from ..scan.classifier import Signal
 from .aircraft_view import AircraftView
 from .discover_view import DiscoverView
@@ -33,6 +34,7 @@ from .learn_view import LearnView
 from .levels import Level
 from .listen_view import ListenView
 from .recordings import RecordingsView
+from .trunk_view import TrunkView
 
 WINDOW_STYLE = """
 QMainWindow, QWidget#root { background: #0b0e13; }
@@ -85,8 +87,8 @@ class MainWindow(QMainWindow):
     # numbered at the call sites: adding Learn made a literal `1` meaning the
     # listening screen the sort of thing that is right until it silently is
     # not.
-    PAGES = ("Discover", "Listen", "Aircraft", "Recordings", "Learn")
-    DISCOVER, LISTEN, AIRCRAFT, RECORDINGS, LEARN = range(len(PAGES))
+    PAGES = ("Discover", "Listen", "Aircraft", "Trunked", "Recordings", "Learn")
+    DISCOVER, LISTEN, AIRCRAFT, TRUNKED, RECORDINGS, LEARN = range(len(PAGES))
 
     def __init__(
         self,
@@ -95,6 +97,7 @@ class MainWindow(QMainWindow):
         settings: Settings | None = None,
         bookmarks: BookmarkStore | None = None,
         history: History | None = None,
+        talkgroups: TalkgroupBook | None = None,
     ) -> None:
         super().__init__()
         self.setWindowTitle("BetterSDR")
@@ -118,9 +121,15 @@ class MainWindow(QMainWindow):
         # Recently played section, and two copies would have that section
         # offering a station the radio left minutes ago.
         self.history = history if history is not None else History.open()
+        # The user's names for trunked talkgroups, which the Trunked screen
+        # edits and saves as they change.
+        self.talkgroups = (
+            talkgroups if talkgroups is not None else TalkgroupBook.open()
+        )
         self.view: ListenView | None = None
         self.discover: DiscoverView | None = None
         self.aircraft: AircraftView | None = None
+        self.trunked: TrunkView | None = None
         self.recordings: RecordingsView | None = None
         self.learn = LearnView(level=level)
         self._stack: QStackedWidget | None = None
@@ -164,6 +173,9 @@ class MainWindow(QMainWindow):
                 history=self.history,
             )
             self.aircraft = AircraftView(engine, level=level)
+            self.trunked = TrunkView(
+                engine, level=level, settings=settings, talkgroups=self.talkgroups
+            )
             self.recordings = RecordingsView(engine.recording_dir, level=level)
             self.discover.listenRequested.connect(self._listen_to)
             # The Recording section of the control column offers the way to
@@ -176,6 +188,12 @@ class MainWindow(QMainWindow):
             # list window goes the same way a card does: to the listening
             # screen, with what it was saved with.
             self.discover.tuneRequested.connect(self._listen_to_bookmark)
+            # A control channel's card goes to the Trunked screen instead,
+            # because what the listening screen would make of it is a buzz.
+            self.discover.trunkRequested.connect(self._open_system)
+            # And so does the listening screen's word that the channel it is
+            # on is one, which is the same request from somewhere else.
+            self.view.trunkRequested.connect(self._open_system)
             # The step buttons either side of the frequency readout walk the
             # Discover list, so the listening screen is told what that list
             # currently is rather than reaching across to ask. Primed here as
@@ -190,11 +208,13 @@ class MainWindow(QMainWindow):
             self.discover.helpRequested.connect(self._explain)
             self.view.helpRequested.connect(self._explain)
             self.recordings.helpRequested.connect(self._explain)
+            self.trunked.helpRequested.connect(self._explain)
             self.learn.backRequested.connect(self._leave_learn)
             self._stack = QStackedWidget()
             self._stack.addWidget(self.discover)
             self._stack.addWidget(self.view)
             self._stack.addWidget(self.aircraft)
+            self._stack.addWidget(self.trunked)
             self._stack.addWidget(self.recordings)
             self._stack.addWidget(self.learn)
             layout.addWidget(self._stack, 1)
@@ -300,8 +320,9 @@ class MainWindow(QMainWindow):
         scan for progress after the user has walked away from it.
 
         Stopping comes first, and that is not tidiness. A page can have the
-        radio on loan - the aircraft screen parks it at 1090 MHz - and the
-        page arriving reads the radio's state to set itself up. Started first,
+        radio on loan - the aircraft screen parks it at 1090 MHz, the trunked
+        screen beside a control channel - and the page arriving reads the
+        radio's state to set itself up. Started first,
         the listening screen took the band plan's aircraft entry and applied
         it to the FM station underneath.
         """
@@ -336,7 +357,14 @@ class MainWindow(QMainWindow):
     @property
     def _pages(self) -> tuple:
         """Every page, in nav order. `None` where the radio never started."""
-        return (self.discover, self.view, self.aircraft, self.recordings, self.learn)
+        return (
+            self.discover,
+            self.view,
+            self.aircraft,
+            self.trunked,
+            self.recordings,
+            self.learn,
+        )
 
     def _nav_clicked(self, index: int) -> None:
         """A nav button, as opposed to the app switching pages on its own.
@@ -397,6 +425,25 @@ class MainWindow(QMainWindow):
         # with.
         self._show_page(self.LISTEN)
         self.view.tune_to(entry.frequency_hz, entry.mode, entry.bandwidth_hz)
+
+    def _open_system(self, control_hz: float) -> None:
+        """Somebody pressed Open system on a control channel's card.
+
+        Or Open on the Trunked screen, on the listening screen, under a
+        control channel it recognised; nothing borrows the radio there, so
+        the session starts at once.
+
+        The sweep is stopped as it is for Listen, and leaving Discover stops
+        a monitor session. Both stop on the DSP thread a moment later, and a
+        trunked session cannot start until they have - the Trunked screen
+        waits for that itself rather than being refused.
+        """
+        if self.trunked is None:
+            return
+        if self.engine is not None and self.engine.scanning:
+            self.engine.stop_scan()
+        self._show_page(self.TRUNKED)
+        self.trunked.open_system(control_hz)
 
     def _show_status(self) -> None:
         if self.engine is None:

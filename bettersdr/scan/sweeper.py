@@ -41,9 +41,10 @@ from typing import Protocol
 
 import numpy as np
 
+from ..decode.p25 import P25Sniff, Sniffer
 from ..dsp.features import HD_REFERENCE_LO_HZ, HdRadio, detect_hd_radio
 from ..dsp.psd import DEFAULT_FFT_SIZE, Spectrum
-from .bandplan import DEFAULT_REGION
+from .bandplan import DEFAULT_REGION, find, load
 from .classifier import Shape, Signal, classify, measure_shape
 from .detector import (
     DEFAULT_THRESHOLD_DB,
@@ -78,6 +79,18 @@ EDGE_GUARD = 0.45
 # 5, 10, 12.5, 25 or 200 kHz - so no standard channel can land on it. Small
 # next to the 1.2 MHz half-window, so the tile stays comfortably in view.
 TUNE_OFFSET_HZ = 37_000
+
+# The widths a P25 channel can measure at. It occupies about 9 kHz of its
+# 12.5 kHz channel; a weak one shows only its middle above the noise, and two
+# side by side can be measured as one. Anything outside this is not looked
+# at, which is most of the dial: broadcast stations, the airband's carriers.
+P25_MIN_WIDTH_HZ = 3_000.0
+P25_MAX_WIDTH_HZ = 25_000.0
+
+
+def _telling(found: P25Sniff) -> tuple[bool, bool, int]:
+    """Which of two readings of one channel says more: control, then voice."""
+    return (found.control_channel, found.voice > 0, found.frames)
 
 
 def usable_span(
@@ -202,6 +215,7 @@ class _Sighting:
     detection: Detection
     shape: Shape
     hd: HdRadio | None = None
+    p25: P25Sniff | None = None
 
 
 @dataclass
@@ -258,6 +272,7 @@ class Sweeper:
         detect_hd: bool = True,
         tune_offset_hz: float = TUNE_OFFSET_HZ,
         ranges: Sequence[SweepRange] | None = None,
+        detect_p25: bool = True,
     ) -> None:
         self.threshold_db = float(threshold_db)
         self.overlap = float(overlap)
@@ -266,6 +281,7 @@ class Sweeper:
         self.passes = max(1, int(passes))
         self.region = region
         self.detect_hd = bool(detect_hd)
+        self.detect_p25 = bool(detect_p25)
         self.fft_size = int(fft_size)
 
         # One range unless told otherwise, which is what every caller before
@@ -306,6 +322,16 @@ class Sweeper:
             usable_span(span.sample_rate, overlap, self.tune_offset_hz)
             for span in self.ranges
         )
+        # How long each step looks. The default everywhere, except where a
+        # band the tile reaches into asks for longer - see `Band.dwell_s`.
+        self._dwells = tuple(
+            self._dwell_for(tile, owner)
+            for tile, owner in zip(self.steps, self._owner, strict=True)
+        )
+        # Every narrow channel is asked whether it is P25, and what any pass
+        # read of it stays read: see `_p25` and `_remember`.
+        self._sniffer = Sniffer()
+        self._heard: list[tuple[float, P25Sniff]] = []
         # One transform per distinct rate rather than one per range: the
         # design depends on the rate and nothing else, and a selection of
         # sixty stretches of dial is two or three windows between them.
@@ -347,9 +373,28 @@ class Sweeper:
         about to be measured, not at the rate the sweep started on - the same
         rule everything else sized for 2.4 MS/s has to follow.
         """
-        wanted = int(self.current_rate * self.dwell_s)
+        dwell = self._dwells[min(self._step_index, len(self.steps) - 1)]
+        wanted = int(self.current_rate * dwell)
         frames = max(1, round(wanted / self.fft_size))
         return frames * self.fft_size
+
+    def _dwell_for(self, tile_hz: int, index: int) -> float:
+        """The longest look any band in this step's tile asks for.
+
+        The tile rather than the tuner's whole window, because the tile is
+        what the step is responsible for: a band at the edge of the window
+        is measured properly by the step that has it in the middle.
+        """
+        span = self.ranges[index]
+        half = self._tile_hz[index] / 2.0
+        low = max(tile_hz - half, span.low_hz)
+        high = min(tile_hz + half, span.high_hz)
+        wanted = [
+            band.dwell_s
+            for band in load(self.region)
+            if band.dwell_s and band.start_hz < high and band.end_hz > low
+        ]
+        return max([self.dwell_s, *wanted])
 
     @property
     def current_range_index(self) -> int:
@@ -410,7 +455,7 @@ class Sweeper:
         spectrum_db = self._spectra[span.sample_rate].process(iq)
         if spectrum_db.size:
             self._measure(
-                spectrum_db, float(self.current_hz), self.current_tile_hz, span
+                spectrum_db, float(self.current_hz), self.current_tile_hz, span, iq
             )
 
         self._step_index += 1
@@ -423,6 +468,7 @@ class Sweeper:
         center: float,
         tile_center: float,
         span: SweepRange,
+        iq: np.ndarray | None = None,
     ) -> None:
         """Find and measure everything in one step's dwell.
 
@@ -430,7 +476,9 @@ class Sweeper:
         index into a frequency. `tile_center` is the stretch this step owns,
         which is what stops two overlapping steps reporting the same station.
         `span` is the selected range the step belongs to: what its window
-        width is, and what the detections from it are clipped to.
+        width is, and what the detections from it are clipped to. `iq` is
+        the dwell itself, for the one question a spectrum cannot answer -
+        whether a narrow channel is a trunked system's control channel.
         """
         bin_width = self._spectra[span.sample_rate].bin_width_hz
         tile_hz = self._tile_hz[self._owner[min(self._step_index, len(self.steps) - 1)]]
@@ -460,8 +508,55 @@ class Sweeper:
                     detection=detection,
                     shape=measure_shape(spectrum_db, bin_width, center, detection),
                     hd=self._hd(spectrum_db, bin_width, offset, detection),
+                    p25=self._p25(iq, span, offset, detection),
                 )
             )
+
+    def _p25(
+        self,
+        iq: np.ndarray | None,
+        span: SweepRange,
+        offset: float,
+        detection: Detection,
+    ) -> P25Sniff | None:
+        """What P25 frames a narrow channel is carrying, if it carries any.
+
+        Only asked where the answer could be yes: a channel as wide as a
+        two-way radio's, somewhere the band plan expects narrow FM or has
+        nothing to say. P25 systems live in allocations the band plan does
+        not name as bands as well as in the ones it does, so an unnamed
+        stretch is asked too. Each look is a few milliseconds.
+
+        What a look finds is remembered by frequency for the rest of the
+        sweep, because a look can miss a header that is there - it lands
+        between two, or the sync is too weak that once - and the pass that
+        saw one may be the pass the persistence gate has not confirmed yet.
+        """
+        if iq is None or not self.detect_p25:
+            return None
+        if not P25_MIN_WIDTH_HZ <= detection.bandwidth_hz <= P25_MAX_WIDTH_HZ:
+            return None
+        band = find(detection.center_hz, self.region)
+        if band is not None and band.mode != "nfm":
+            return None
+        found = self._sniffer.sniff(iq, span.sample_rate, offset)
+        if not found.frames:
+            return None
+        for index, (hz, known) in enumerate(self._heard):
+            if abs(hz - detection.center_hz) <= PERSISTENCE_TOLERANCE_HZ:
+                if _telling(found) > _telling(known):
+                    self._heard[index] = (hz, found)
+                break
+        else:
+            self._heard.append((detection.center_hz, found))
+        return found
+
+    def _known_p25(self, frequency_hz: float) -> P25Sniff | None:
+        """The most telling P25 reading of this channel this sweep, if any."""
+        for hz, found in self._heard:
+            if abs(hz - frequency_hz) <= PERSISTENCE_TOLERANCE_HZ:
+                return found
+        return None
 
     def _hd(
         self,
@@ -577,6 +672,10 @@ class Sweeper:
                 shape=sighting.shape,
                 hd=sighting.hd,
                 region=self.region,
+                # Whatever any look at this channel read, not only this pass's.
+                # A control channel does not stop being one between passes;
+                # this look merely missed the header.
+                p25=self._known_p25(sighting.detection.center_hz) or sighting.p25,
             )
             # Keyed on the channel alone, never on the channel *and* the label.
             # One transmitter classifies differently from pass to pass - an FM

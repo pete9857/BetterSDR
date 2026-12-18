@@ -20,6 +20,10 @@ import yaml
 
 BANDPLAN_DIR = Path(__file__).resolve().parent
 DEFAULT_REGION = "us"
+# The levels a band's scan chip can be offered from, by name: the band plan
+# is data and knows nothing of the interface's `Level`, and these are the
+# words it uses for them.
+SCAN_LEVELS = ("simple", "standard", "expert")
 
 
 @dataclass(frozen=True)
@@ -152,12 +156,21 @@ class Band:
     # empty, encrypted or silent most of the time teaches them the app does
     # not work - so which ones appear is part of the data, not a UI decision.
     scan: bool = False
+    # From which level that chip is offered: `scan: true` is every level, and
+    # `scan: standard` keeps a band off Simple. One of `SCAN_LEVELS`.
+    scan_level: str = "simple"
     # How wide a window to look through in this band, when the default 2.4 MHz
     # is the wrong answer. AM broadcast is the case that forced it: a 2.4 MHz
     # window at 710 kHz reaches below 0 Hz, where the upconverter's local
     # oscillator leak dominates the ADC, and even once that is avoided the
     # band is crowded enough that a narrow window is worth 30 dB of audio.
     sample_rate_hz: int | None = None
+    # How long a sweep looks at each step here, when the default 50 ms is too
+    # short to answer the question the band is swept for. The trunked bands
+    # forced it: a control channel sending three messages to a frame repeats
+    # its header every 75 ms, so a 50 ms look reads one about half the time.
+    # Written in the YAML as `dwell_ms`.
+    dwell_s: float | None = None
     # True where stations transmit around the clock. It decides what a bare
     # carrier means: AM and FM broadcasters radiate one continuously and their
     # sidebands rise and fall with the programme, so a short dwell between
@@ -269,8 +282,12 @@ def load(region: str = DEFAULT_REGION) -> tuple[Band, ...]:
                 else None
             ),
             scan=bool(entry.get("scan", False)),
+            scan_level=_scan_level(entry.get("scan", False)),
             sample_rate_hz=(
                 int(entry["sample_rate_hz"]) if entry.get("sample_rate_hz") else None
+            ),
+            dwell_s=(
+                float(entry["dwell_ms"]) / 1000.0 if entry.get("dwell_ms") else None
             ),
             continuous=bool(entry.get("continuous", False)),
             channels=_channels(entry),
@@ -299,9 +316,29 @@ def allocations(region: str = DEFAULT_REGION) -> tuple[Allocation, ...]:
     )
 
 
+def _scan_level(value: object) -> str:
+    """`scan: true` is every level; `scan: standard` names the lowest one."""
+    return value if isinstance(value, str) else SCAN_LEVELS[0]
+
+
 def scannable(region: str = DEFAULT_REGION) -> tuple[Band, ...]:
     """The bands offered as one-click scan targets, in frequency order."""
     return tuple(band for band in load(region) if band.scan)
+
+
+def scan_choices(region: str = DEFAULT_REGION) -> tuple[tuple[Band, ...], ...]:
+    """The scan chips: one per name, in frequency order, and a name may be several bands.
+
+    Trunked Radio is the case that forced it. Its towers transmit in two
+    stretches, 769-775 and 851-861 MHz, with mobile phones and the radios'
+    own transmitters in between, so one band spanning both would sweep 75 MHz
+    that nobody pressed the chip for. Two bands with one name are one chip,
+    and scanning it sweeps both.
+    """
+    groups: dict[str, list[Band]] = {}
+    for band in scannable(region):
+        groups.setdefault(band.name, []).append(band)
+    return tuple(tuple(group) for group in groups.values())
 
 
 def _gaps(
@@ -502,6 +539,7 @@ __all__ = [
     "Band",
     "Channel",
     "DEFAULT_REGION",
+    "SCAN_LEVELS",
     "Segment",
     "allocations",
     "coverage",
@@ -511,6 +549,7 @@ __all__ = [
     "official",
     "overlapping",
     "overlapping_allocations",
+    "scan_choices",
     "scannable",
     "sweep_ranges",
 ]

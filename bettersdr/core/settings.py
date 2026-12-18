@@ -152,6 +152,18 @@ DEFAULTS: dict[str, Any] = {
     "repro_hang_s": 3.0,
     "repro_max_clip_minutes": 60,
     "repro_max_session_minutes": 240,
+    # The control channel the trunked screen last read, so it opens on the
+    # system somebody follows rather than on a starting point they have to
+    # type over every time. A frequency and nothing else: whether a session
+    # was running is not remembered, for the same reason Repro-Radio's is
+    # not - taking the radio away on launch is a surprise.
+    "trunk_control_hz": None,
+    # How the Trunked screen records calls. Its own keys rather than the
+    # listening screen's: that screen writes its choices back from its own
+    # controls when the window closes, and would overwrite a choice made
+    # here. Whether it was recording is not remembered, like Repro-Radio.
+    "trunk_record_format": "mp3",
+    "trunk_record_session_minutes": 240,
 }
 
 

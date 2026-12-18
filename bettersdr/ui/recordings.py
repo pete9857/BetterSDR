@@ -138,7 +138,17 @@ QWidget#recordings { background: #0b0e13; }
 QLabel#heading { color: #e6edf3; font-size: 19px; font-weight: 600; }
 QLabel#subheading { color: #8b98a5; font-size: 12px; }
 QSplitter::handle { background: #161c25; height: 3px; }
+/* The Remove silence numbers, drawn as the control column draws its own. */
+QDoubleSpinBox {
+    background: #161b22; color: #e6edf3;
+    border: 1px solid #2b323b; border-radius: 3px; padding: 2px 6px;
+    min-height: 18px;
+}
+QDoubleSpinBox:disabled { color: #5a6672; border-color: #1d232b; }
 """
+    # Left to itself the Windows 11 style puts a spin box's arrows side by
+    # side, up to the left of down; these stack them, as the column does.
+    + panel.SPIN_ARROWS
 )
 
 
@@ -503,7 +513,7 @@ class RecordingsView(QWidget):
         self, grid: QGridLayout, caption: str, widget: QWidget, level: Level
     ) -> None:
         row = grid.rowCount()
-        label = label_for(caption, "recordings")
+        label = label_for(caption, topic="recordings")
         if hasattr(label, "helpRequested"):
             label.helpRequested.connect(self.helpRequested.emit)
         for child in widget.findChildren(QWidget) + [widget]:

@@ -154,6 +154,7 @@ def test_get_and_has_never_raise_on_an_unknown_slug():
         ("flex", "flex"),
         ("pager", "pager"),
         ("de-emphasis", "deemphasis"),
+        ("talkgroup", "talkgroups"),
     ],
 )
 def test_the_obvious_query_puts_its_article_first(query, expected):
@@ -250,3 +251,22 @@ def test_the_discover_screen_explains_the_controls_that_need_it_most():
         "monitor-mode",
         "voice-detection",
     } <= named
+
+
+def test_the_trunked_screen_explains_its_own_ideas():
+    """The control channel, the voice and the talkgroup: the three words the
+    screen is built from, none of which a newcomer has met before."""
+    named = _topics_named_in(UI_DIR / "trunk_view.py")
+    assert {"trunked", "control-channel", "trunked-voice", "talkgroups"} <= named
+    # And the neighbouring sites, which the first person to see them on air
+    # asked about.
+    assert "trunked-sites" in named
+
+
+def test_every_badge_on_a_call_and_the_listening_screens_notice_lead_somewhere():
+    """Named in constants rather than `topic=`, so the scan above cannot see them."""
+    from bettersdr.ui.widgets import trunkcard, trunknotice
+
+    for badge, topic in trunkcard.BADGE_TOPICS.items():
+        assert learn.has(topic), badge
+    assert learn.has(trunknotice.TOPIC)

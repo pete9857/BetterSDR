@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
 from ...scan import voice
 from ...scan.monitor import Activity
 from .icons import glyph
-from .signalcard import StrengthBars
+from .signalcard import OPEN_SYSTEM, OPEN_SYSTEM_TIP, StrengthBars, fit_both_labels
 
 # What each verdict is worth saying in colour. Voice is the one anybody came
 # for, so it is the only one that gets the accent; data is worth noticing and
@@ -105,6 +105,8 @@ class ActivityCard(QFrame):
     """One channel the monitor is watching: how busy, how strong, what it is."""
 
     listenRequested = QtSignal(object)
+    # A control channel's card opens the system instead; see `SignalCard`.
+    trunkRequested = QtSignal(float)
     holdRequested = QtSignal(float)
     releaseRequested = QtSignal(float)
     skipRequested = QtSignal(float)
@@ -200,11 +202,12 @@ class ActivityCard(QFrame):
         self.skip_button.clicked.connect(self._skip_clicked)
         row.addWidget(self.skip_button)
 
-        listen = QPushButton("Listen")
-        listen.setObjectName("listen")
-        listen.setCursor(Qt.CursorShape.PointingHandCursor)
-        listen.clicked.connect(lambda: self.listenRequested.emit(self.activity.signal))
-        row.addWidget(listen)
+        self.listen_button = QPushButton("Listen")
+        self.listen_button.setObjectName("listen")
+        self.listen_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        fit_both_labels(self.listen_button)
+        self.listen_button.clicked.connect(self._listen_clicked)
+        row.addWidget(self.listen_button)
         return row
 
     # -- keeping up with the ledger ---------------------------------------
@@ -226,7 +229,7 @@ class ActivityCard(QFrame):
             f"{heard_phrase(activity.silent_for)}"
         )
 
-        verdict = activity.verdict
+        verdict = self._sound(activity)
         if verdict is None:
             self.sound.setText("")
             self.sound.setVisible(False)
@@ -237,6 +240,13 @@ class ActivityCard(QFrame):
             self.sound.setText(f"{glyph(verdict.icon)} {verdict.label}{mark}")
             self.sound.setStyleSheet(f"color: {colour}; font-size: 11px;")
             self.sound.setToolTip(verdict.explanation)
+
+        # Relabelled rather than rebuilt, like everything else here. A channel
+        # is often seen several times before one look reads a control
+        # channel's frame header, and the button changes then.
+        control = signal.trunk_control
+        self.listen_button.setText(OPEN_SYSTEM if control else "Listen")
+        self.listen_button.setToolTip(OPEN_SYSTEM_TIP if control else "")
 
         self.playing.setVisible(playing)
         self.skipped.setVisible(activity.skipped)
@@ -251,6 +261,17 @@ class ActivityCard(QFrame):
         self.about.setText(self._explanation(activity))
 
     @staticmethod
+    def _sound(activity: Activity) -> voice.Verdict | None:
+        """What listening found, unless reading the channel has said better.
+
+        A control channel heard through FM is a buzz, and the voice detector
+        files it under static or data, often unsure. Its frames have been
+        read, which is the direct measurement, so the guess from the sound
+        goes rather than sitting beside it on the card.
+        """
+        return None if activity.signal.trunk_control else activity.verdict
+
+    @staticmethod
     def _explanation(activity: Activity) -> str:
         """Everything the app knows about this channel, in prose.
 
@@ -261,11 +282,12 @@ class ActivityCard(QFrame):
         """
         signal = activity.signal
         parts = [signal.description, "", f"Why we think so: {signal.explanation}"]
-        if activity.verdict is not None:
-            hedge = "" if activity.verdict.certain else " - though not certainly"
+        verdict = ActivityCard._sound(activity)
+        if verdict is not None:
+            hedge = "" if verdict.certain else " - though not certainly"
             parts += [
                 "",
-                f"Listening to it: {activity.verdict.explanation}{hedge}.",
+                f"Listening to it: {verdict.explanation}{hedge}.",
             ]
         parts += [
             "",
@@ -276,6 +298,13 @@ class ActivityCard(QFrame):
         return "\n".join(parts)
 
     # -- the buttons -------------------------------------------------------
+
+    def _listen_clicked(self) -> None:
+        signal = self.activity.signal
+        if signal.trunk_control:
+            self.trunkRequested.emit(float(signal.frequency_hz))
+        else:
+            self.listenRequested.emit(signal)
 
     def _hold_clicked(self) -> None:
         if self.activity.held:
