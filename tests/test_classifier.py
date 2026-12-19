@@ -11,11 +11,15 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from bettersdr.decode import dmr
+from bettersdr.decode.dmr import DmrSniff
 from bettersdr.decode.p25 import P25Sniff
 from bettersdr.dsp.features import HdRadio
 from bettersdr.dsp.psd import Spectrum
 from bettersdr.scan.classifier import (
     CONTROL_CHANNEL,
+    DIGITAL_CONTROL,
+    DIGITAL_RADIO,
     Shape,
     Strength,
     classify,
@@ -371,3 +375,69 @@ def test_a_channel_with_nothing_read_is_not_a_control_channel():
     assert signal.label == "Trunked Radio"
     assert not signal.trunk_control
     assert signal.p25 is None
+
+
+# -- DMR -------------------------------------------------------------------
+
+
+def _dmr(**fields) -> DmrSniff:
+    colour = fields.pop("colour_code", None)
+    system = fields.pop("system", None)
+    if colour is not None:
+        counts = [0] * 16
+        counts[colour] = 5
+        fields["colour_codes"] = tuple(counts)
+    if system is not None:
+        systems = [0] * len(dmr.SYSTEMS)
+        systems[dmr.SYSTEMS.index(system)] = 5
+        fields["systems"] = tuple(systems)
+    return DmrSniff(**fields)
+
+
+def test_a_channel_whose_bursts_read_as_dmr_is_a_digital_two_way_radio():
+    """Read off the air, so it outranks the band - which at 464 MHz says
+    walkie-talkies, and a business DMR repeater is not one."""
+    detection = at(464_875_300.0, 9_000.0, snr=30.0)
+    signal = classify(
+        detection, shape=WIDE, dmr=_dmr(data=12, colour_code=1, source="repeater")
+    )
+    assert signal.label == DIGITAL_RADIO
+    assert signal.certain
+    assert signal.digital_voice and not signal.data_only
+    assert signal.frequency_hz == 464_875_000
+    joined = " ".join(signal.reasons)
+    assert "DMR" in joined and "from a repeater" in joined
+    assert "two conversations can share it" in joined
+
+
+def test_a_capacity_plus_channel_says_it_is_one_channel_of_a_system():
+    signal = classify(
+        at(464_875_000.0, 9_000.0, snr=30.0),
+        shape=WIDE,
+        dmr=_dmr(data=12, csbks=10, source="repeater", system=dmr.CAPACITY_PLUS),
+    )
+    assert signal.label == DIGITAL_RADIO
+    assert signal.digital_voice
+    assert "Capacity Plus" in " ".join(signal.reasons)
+    assert "other channels are not heard" in signal.description
+
+
+@pytest.mark.parametrize("system", [dmr.TIER_III, dmr.CONNECT_PLUS])
+def test_a_dmr_control_channel_is_data_only_and_not_a_p25_one(system):
+    signal = classify(
+        at(454_206_250.0, 9_000.0, snr=30.0),
+        shape=WIDE,
+        dmr=_dmr(data=30, csbks=30, source="repeater", system=system),
+    )
+    assert signal.label == DIGITAL_CONTROL
+    assert signal.data_only
+    assert not signal.digital_voice
+    # The Trunked screen reads P25 alone, so there is nothing to open.
+    assert not signal.trunk_control
+
+
+def test_a_dmr_voice_sync_alone_is_a_best_guess():
+    signal = classify(at(452_275_000.0, 9_000.0, snr=30.0), shape=WIDE, dmr=_dmr(voice=1))
+    assert signal.label == DIGITAL_RADIO
+    assert not signal.certain
+    assert not signal.digital_voice

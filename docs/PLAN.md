@@ -5157,7 +5157,9 @@ air: no recording of a call exists yet.
   first thing to try if a weak system reads badly.
 - Only P25. DMR, NXDN, Motorola Type II (SmartNet) and EDACS control
   channels are not read; none was found here. One steady channel at
-  935.3246 MHz was not examined.
+  935.3246 MHz was not examined. (Amendment 26's survey read it on
+  2026-12-18: a P25 control channel of a third system. A fourth is at
+  167-173 MHz.)
 - Extended messages sent as multi-block PDUs (DUID 0xC) are not read; the
   Motorola system's grants all arrived as single control messages, so
   nothing is known to be missing yet.
@@ -5165,3 +5167,448 @@ air: no recording of a call exists yet.
   system sends) are counted and ignored.
 - 851.4125 MHz on the Motorola system transmits link-control terminators
   continuously. Why is not known.
+
+## Amendment 26 — Digital voice on the listening screen, starting with DMR (2026-12-18)
+
+*Written in the shape of Amendment 25: why, what is known about the air,
+what the decoder says it does, what is decided, and the steps. Nothing is
+built.*
+
+### Why
+
+The Public Safety band's own description already says it: much of it "is
+now digital and sounds like a harsh buzz". The same is true on 70 cm, where
+radio amateurs run DMR, D-STAR and Fusion repeaters, and on the business
+channels that schools, hotels, warehouses and security firms use. Today the
+buzz is all the app gives:
+- the listening screen plays the discriminator;
+- Discover lists the channel under its band's name;
+- Monitor's voice detector calls it data, which is true and not the
+  interesting answer (Amendment 25 used the same words about a control
+  channel).
+
+Amendment 25 has already put a decoder for all of these on the user's
+machine. dsd-neo, fetched from the Trunked page, decodes DMR, NXDN, D-STAR,
+Yaesu System Fusion and dPMR as well as P25, and it has played real calls
+here. What is missing is the app knowing that a channel carries one of them,
+and handing the channel over.
+
+This is the easier half of digital voice. A conventional channel has no
+control channel and no list of calls to follow. A DMR repeater is a
+frequency, like an analog one: somebody tunes to it and hears it. That is
+the listening screen's job, so this goes there, not on a new page.
+
+### What the air here looks like
+
+Not known.
+- Amendment 25's survey swept 150.8-174, 450-470, 769-775, 851-869 and
+  935-941 MHz, but it looked only for P25's frame sync. "Nothing else
+  trunked" says nothing about DMR.
+- The Public Safety chip's one scan on air found 42 channels, 27 of them
+  modulated. None was examined.
+- A steady channel at 935.3246 MHz, in the 900 MHz business band, was never
+  examined. Steady is what a repeater's rest channel or a trunked DMR or
+  NXDN control channel looks like, among other things.
+
+So step 1 is a survey, and what it finds may reorder everything after it.
+
+### What the decoder says it does
+
+Read on 2026-12-18 from dsd-neo v2.14.1's `docs/cli.md`, `docs/api.md` and
+`docs/network-audio.md`, and not seen. That is the footing FACTS.md's
+dsd-neo section was on before Amendment 25 ran the program. Items marked
+*(summary)* came from a summary of the page rather than its text, so they
+are the first to check.
+- **Modes:**
+  - `-fs` is DMR with both slots, and `-fr` is DMR single-slot mono;
+  - `-fi` is NXDN48 (6.25 kHz) and `-fn` NXDN96 (12.5 kHz);
+  - `-fd` is D-STAR, `-fy` Fusion and `-fm` dPMR;
+  - `-fa`, the default, is auto: "every digital mode except TETRA".
+    Whether auto searches on an I/Q stream is not said. The one line that
+    comes close, in the P25 hunt section, is "An I/Q replay never
+    searches".
+- **Rate:** the `iqtcp` rate may be 8 kHz to 3.2 MHz. Below 16 kHz for
+  most digital modes, or 12 kHz for NXDN48 or dPMR alone, it warns. The
+  48 kHz stream `decode/p25voice.py` already sends covers every mode.
+- **Audio:** `-o -` writes 16-bit audio at 8 kHz, "often stereo (2
+  channels, interleaved) by default".
+  - For DMR, `-z` names a preferred slot, which "plays alone, in both
+    ears"; auto plays both.
+  - One-channel output sums the slots.
+  - `-V` is the slot mask the Trunked page already uses.
+  - Which ear carries which slot is not documented.
+- **Modulation:** `-mc` is C4FM, `-mg` GFSK and `-mq` CQPSK *(summary)*.
+  The trunk-scan table gives DMR and NXDN "auto or gfsk". The defaults are
+  not documented, so nothing is locked for these modes. `-xr` marks a DMR
+  transmitter as inverted and `-xd` a dPMR one *(summary)*.
+- **The API:**
+  - a `call` slot carries `slot`, `state`, `tg_id`, `src_id`, `enc`,
+    `emergency` and `protocol_label`, among others;
+  - `event` rows carry the colour code (`access_code_kind` 1, DMR 0-15),
+    NXDN's RAN (kind 3), a talker `alias` and `gps`;
+  - the Trunked page subscribes to `call` only.
+- **Trunking:** dsd-neo can follow DMR Tier III, Capacity Plus, Connect
+  Plus and NXDN trunking itself, with `-T`. It refuses `-T` on an I/Q
+  stream.
+- **Keys:** there are a dozen flags for them (`-b`, `-H`, `-k`,
+  `--dmr-tg-key-csv` and more).
+
+### Decided
+
+**The same decoder, and the same install.** No second download. The
+Trunked page's *Set up voice...* is the one install, and the listening
+screen offers the same button, through the same `core/plugins.py`, where it
+finds a digital channel and no decoder. The patent position does not
+change. DMR, NXDN and Fusion's ordinary voice use the AMBE+2 vocoder that
+P25 Phase II already plays here; D-STAR uses the older AMBE. dsd-neo's own
+patent record ships inside the plugin
+(`share/doc/dsd-neo/licenses/mbelib-neo/legal/patents.md`, reviewed by its
+authors 2026-10-17). It lists US 8,359,197 as active, projected to
+2028-05-20, which is the patent Amendment 25 found. As before, the app
+ships none of it: the user's press fetches it.
+
+**The app names the mode; the decoder does not hunt.** The channel is
+recognised from its frame headers, the way a P25 channel already is
+(Amendment 25, step 5). So the card and the screen can say why: *4800
+symbols/s, DMR repeater frames, colour code 1*. The decoder is then started
+in that one mode, never `-fa`. The reason on screen stays the app's own
+measurement, and a decoder hunting across modes is one more thing that can
+lock onto the wrong answer. Where the decoder's own `protocol_label`
+disagrees, the decoder wins and the screen says so, because a later and
+more direct measurement beats an earlier inference.
+
+**Conventional only.** A trunked DMR or NXDN system is named as one, if its
+headers can tell, and not followed. dsd-neo will not trunk an I/Q stream, so
+following one would be the engine's job, as it is for P25. That is a later
+amendment.
+
+**No keys.** dsd-neo takes a dozen kinds of key. The app passes none and
+offers no field for one. An encrypted call is said to be encrypted and not
+played, in the Trunked page's words. A key belongs to whoever encrypted the
+channel.
+
+**Two slots, one voice.** A DMR repeater carries two conversations at once.
+Summing them, which is dsd-neo's one-channel output, plays two people
+talking over each other. So the slot that started first plays, and the
+screen says the other is busy too. From Standard it can be switched,
+through `slots_onoff_set`, the way the Trunked page switches a Phase II
+slot, without a restart.
+
+**It earns the gapless stream, like FLEX and a control channel.** A DMR
+burst is 30 ms and a block read 27 ms. If P25's control channel is any
+guide, voice will not survive `read_sync`'s gaps. Step 1 measures that
+rather than assuming it. The watch that recognises the channel is what
+earns the stream: a third term in `_pager_stream_wanted`.
+
+### The steps
+
+1. **A survey, with the decoder's own word as the reference.** No app
+   code; a scratch run, as Amendment 25's was.
+   - **Sweep** four passes each of the chips that carry two-way radio
+     (both halves of Public Safety, 2 m and 70 cm Amateur, Walkie-Talkies)
+     and of the stretches with no chip: 162.55-174 MHz (Public Service),
+     467.725-470 MHz (business radio) and 896-901 and 935-940 MHz (the
+     900 MHz business band).
+   - **Capture** 20 s of every channel that was up in at least two passes,
+     at 240 kS/s, through the gapless stream.
+   - **Ask the decoder.** Feed each capture to dsd-neo in auto, through the
+     `VoiceDecoder` plumbing that exists (the IQ socket and the control
+     link). Keep its `protocol_label`, the colour code or RAN, whether any
+     voice came out, and whether it was encrypted. That is the ground truth
+     step 3 is checked against, and it comes off the air rather than off a
+     synthetic transmitter. FACTS.md has the reason: synthetic C4FM matched
+     P25's sync worse than any real transmitter. If auto does not search on
+     an I/Q stream, run each capture once per mode instead.
+   - **Measure** on one busy DMR channel: how many voice frames survive
+     block reads against the gapless stream, and what dsd-neo costs at
+     48 kHz.
+   - **Listen** to a sample of each kind.
+
+   It writes a FACTS.md section, *Conventional digital voice*, in the shape
+   of the P25 one: what is here and in which bands, how many channels, the
+   share encrypted, and whether the stream is needed. The order of steps 3
+   and 6 follows from it. A mode nobody transmits here goes to *What is not
+   covered*.
+
+2. **The decoder, for every mode.** `decode/dsdneo.py` (new),
+   `decode/p25voice.py`, `tests/fake_dsdneo.py`.
+   - **A move first.** The child process, the sockets, the control link and
+     `_Layout` move out of `p25voice.py` into `decode/dsdneo.py`
+     unchanged. `p25voice.py` keeps only what is P25's: the `-X` seed and
+     Phase I's `-mq`. Every existing voice, follower and engine test passes
+     unchanged, which is what proves a move. The Trunked page then plays a
+     call on air again before anything is built on top.
+   - **`VoiceSetup` takes a mode instead of a phase.** The arguments and the
+     expected channel count are one table:
+
+     | Mode | Arguments | Channels |
+     |---|---|---|
+     | P25 Phase I | `-f1 -mq` | 1 |
+     | P25 Phase II | `-f2`, `-X` | 2 |
+     | DMR | `-fs` | 2 |
+     | NXDN48 / NXDN96 | `-fi` / `-fn` | step 1 |
+     | Fusion | `-fy` | step 1 |
+     | D-STAR | `-fd` | step 1 |
+     | dPMR | `-fm` | step 1 |
+
+     For the modes after DMR the documentation says only "often stereo", so
+     `_Layout`'s check on the audio decides, and the table records what
+     step 1 saw.
+   - **DMR's single-slot `-fr` is not used** unless step 1 finds a direct
+     (radio-to-radio) channel that `-fs` cannot play.
+   - **The control link also subscribes to `event`**, for the colour code,
+     NXDN's RAN and a talker alias where a radio sends one.
+   - **The fake learns the new modes** as documented.
+
+3. **Recognising DMR.** `decode/dmr.py`, `tests/synth_dmr.py`,
+   `tests/test_dmr.py`.
+   - **The front end is shared, not copied.** DMR is four-level FSK at
+     4800 symbols/s with P25's dibit mapping. So the phase-step front end,
+     the sync hunt and the timing refinement in `decode/p25.py` serve both.
+     DMR brings its own sync words and what follows them.
+   - **A header is a sync and, behind a data sync, the slot type.** That is
+     20 bits under Golay(20,8), holding the colour code and the data type.
+     A slot type that decodes is the confirmation that P25's NID is, so one
+     look is enough, and it gives the colour code too.
+     - A voice sync carries no slot type. Alone it makes the channel *BEST
+       GUESS*, not certain.
+     - A repeater fills an idle slot with idle bursts, which carry data
+       syncs, so most looks at one get the certain answer.
+     - The hard case is both slots carrying voice at once: one voice sync
+       per slot every 360 ms, which a 100 ms look will often miss. A
+       channel read once stays read, across passes and across the watch's
+       looks.
+   - **Which sync was seen says who is transmitting.** Base-station syncs
+     mean a repeater; mobile and direct-mode syncs mean radios talking to
+     each other. Both are worth saying.
+   - **An inverted transmitter** correlates with the sign reversed. The
+     reader reads it either way and records which, so the decoder can be
+     told (`-xr`, *(summary)*) rather than left to find out.
+   - **The tables** come from ETSI TS 102 361-1 and are checked against a
+     second, independent source before any test is written against them.
+     Two of P25's tables were wrong one way round and only the CRC could
+     tell (FACTS.md). Here the Golay check is the CRC.
+   - **`synth_dmr.py`** builds repeater and direct bursts, with idle and
+     voice slots, and shares no arithmetic with the receiver. The
+     thresholds are set from step 1's captures and from measured noise,
+     never from the synthetic signal alone.
+   - **Wired in where P25's look already runs.** `Sniffer` answers with the
+     mode beside P25's headers, the sweep keeps the most telling look per
+     channel, and the listening path's watch (`ControlWatch`, or a watch
+     beside it on the same look) recognises the channel. A look's cost is
+     measured at 2.4 MS/s and at 240 kS/s.
+   - **Check on air:** a sweep names every DMR channel step 1 found, most
+     of them in one look, and names nothing the decoder called something
+     else.
+
+4. **Playing it.** The engine, `ui/listen_view.py`,
+   `ui/widgets/stationpanel.py`.
+   - **The audio.** When the watch recognises a DMR channel and the decoder
+     is installed, the engine starts dsd-neo in that mode and feeds it the
+     channel cut out of the window at 48 kHz (`VoiceChannel`, as for a
+     trunked call).
+     - Its audio takes the demodulator's place in front of `AudioChain`,
+       where HD Radio's does (`Engine._run`, beside `_feed_hd`). Volume,
+       mute, the AGC and the recorder follow with no new code.
+     - The demodulator keeps running for the meter, the squelch and the
+       pager tap. Only its audio is set aside.
+     - Between transmissions the decoder is silent, which is the honest
+       sound of a digital channel with nobody on it.
+   - **Giving it back.** When the watch stops recognising the channel (no
+     frame for `WATCH_LOST_S`), the decoder stops and the analog audio
+     returns.
+     - One process at a time, for the listening path or for a trunked
+       session, never both. Anything that borrows the radio stops it where
+       `_end_hd` is called.
+     - A retune or a change of mode means a new process, behind the fence
+       a retune already needs.
+   - **The slot and encryption rules** from *Decided*.
+   - **The screen.** The station panel is the place for it: it is "what
+     the station says about itself", and a DMR channel says a lot.
+     - The first line is who: *DMR repeater, colour code 1*.
+     - The second is what is being said: the talkgroup, the radio, the
+       talker alias if one was sent, the slot, and the other slot if it is
+       busy.
+     - Its badge follows the HD badge's rule: hollow while the channel is
+       recognised and not being played (no decoder, or encrypted), filled
+       while it is.
+   - **No decoder yet:** the panel says what the channel is and offers *Set
+     up voice...*, with the Trunked page's confirmation.
+   - **A tick box from Standard, *Play digital voice***, on by default and
+     remembered, for anybody who wants to hear the signal itself.
+   - **Recording.** Repro-Radio records what is played. Each file's notes
+     get a `call` event per transmission (talkgroup, radio, slot, colour
+     code), the shape Record calls already writes.
+   - **Check on air:**
+     1. Tune to a DMR repeater from step 1.
+     2. Within a few seconds of the first transmission, the panel should
+        name it and the voice should be heard: intelligible, at the right
+        speed.
+     3. Mute and volume should work on it.
+     4. When the repeater goes quiet, the panel should say nobody is
+        talking and nothing should play.
+     5. Tune away and back; it should be recognised again.
+
+5. **The words.** The classifier, Discover, Learn.
+   - **The card** reads *Digital two-way radio* at Simple. From Standard it
+     gives the kind and the colour code, *DMR repeater, colour code 1*:
+     the same progressive disclosure the channel names use, and no
+     acronyms at Simple.
+     - Its reasons are in the app's own words, such as "carrying DMR
+       frames from a repeater" and "two conversations can share it".
+     - Listen goes to the listening screen, which plays it.
+   - **Monitor's card drops "Data?"** once the frames are read, as it does
+     for P25.
+   - **The results filter gets the kind for free**, because the kind is the
+     classifier's label.
+   - **Public Safety's band description** stops calling digital "a harsh
+     buzz" once the buzz can be heard.
+   - **Learn:**
+     - *digital-voice*: what DMR, NXDN, D-STAR and Fusion are, who uses
+       each, why each sounds like a buzz on FM, and why some never plays;
+     - *dmr-slots*: two conversations on one channel, and what the colour
+       code is;
+     - *trunked-voice* points at the first;
+     - the panel's caption and badge link to both.
+
+6. **The other modes, in the order step 1 puts them.** Each is a header
+   reader beside DMR's and a row in step 2's table. Nothing on the screen
+   changes shape.
+   - **Fusion:** 4800 symbols/s like DMR, a 40-bit sync, and a FICH under
+     Golay(24,12). The same front end and the same kind of confirmation.
+   - **NXDN96:** 4800 symbols/s, a 20-bit sync once per 80 ms frame, and a
+     LICH guarded by one parity bit. One hit proves little, so the
+     confirmation is the sync again at its 80 ms period. A 100 ms look can
+     hold it once and a 200 ms look twice; the look's length is measured,
+     as P25's was.
+   - **NXDN48 and dPMR:** 2400 symbols/s, so a second front end at half the
+     rate. Only if step 1 finds either.
+   - **D-STAR:** two-level GMSK, with a voice sync every 420 ms, longer
+     than any look. It is not recognised from its headers. If step 1 shows
+     that auto does search on an I/Q stream, a channel that looks digital
+     and that no reader names can be offered to the decoder in auto, and
+     its `protocol_label` believed, with the reason saying whose word it
+     is.
+
+7. **Monitor - decided after step 4 has met air.** Monitor already stops
+   on channels and listens through the voice detector, which hears DMR as
+   data. Playing digital voice there means starting the decoder for every
+   audition and holding the gapless stream through a session that retunes
+   constantly, which `_pager_stream_wanted` keeps out of a monitor today.
+   It is worth doing only if step 4 shows the decoder locks fast enough to
+   be worth stopping for.
+
+### What is not covered
+
+- **Trunked DMR and NXDN** (Capacity Plus, Connect Plus, Tier III, NXDN
+  trunking): named at most, never followed.
+- **Talkgroup names on a conventional channel.** `core/talkgroups.py` keys
+  a name by a P25 system's identity, which a DMR repeater does not have;
+  the key would be the frequency and the colour code. Not planned until
+  asked for.
+- **Who a radio ID belongs to.** Amateur radio IDs map to callsigns in a
+  public database, which is a download the app does not make. The talker
+  alias some radios send is shown instead.
+- **Positions** some radios send (`gps`, the API's `positions` topic). They
+  could go on the aircraft map one day.
+- **A repeater carrying both analog and digital**, such as Fusion's
+  automatic mode select. It is handled only by step 4's lost-channel rule.
+- **Encrypted calls**, by decision.
+- **Everything about dsd-neo's behaviour** in this amendment is read from
+  its documentation and not seen, as Amendment 25's was before the program
+  ran.
+
+### Progress
+
+**Step 1 is done** (2026-12-18), except the listening. The numbers are in
+FACTS.md, *Conventional digital voice facts*. It was a scratch run, as
+planned: no app code changed.
+- **What it found.** Of 51 recorded channels:
+  - 14 carry DMR, and all but one are trunked:
+    - nine are Capacity Plus channels;
+    - three are Capacity Max or Connect Plus control channels;
+    - one is too weak to say.
+  - **The one conventional repeater, 452.275 MHz, sent idle bursts for
+    about 4 s in three minutes and no voice.**
+  - NXDN is one trunked system's two control channels.
+  - P25 adds seven more control channels.
+  - **No Fusion, D-STAR, dPMR or NXDN96.**
+- **What it confirmed.**
+  - The decoder plays DMR from the 48 kHz stream that exists, unencrypted
+    here, at 2-3% of a core.
+  - It writes nothing between calls.
+  - DMR's audio is two channels, one slot to an ear when both are busy.
+  - Block reads lose 3.5-7.4% of bursts at their best, so the stream is
+    earned, as decided.
+  - Every transmitter is normal polarity.
+- **What it settled about *Decided*.** Auto does hunt
+  on an I/Q stream, so step 6's D-STAR fallback is possible. But it reports
+  invented NXDN, IDAS and dPMR syncs on every analog channel, at a rate a
+  reader of its `status` would believe. "The decoder does not hunt" stands
+  on a measurement now.
+- **What follows by the amendment's own rule.** Fusion, D-STAR, dPMR and
+  NXDN96 go to *What is not covered* until somebody here transmits them.
+  So step 6 is empty, and NXDN48 waits on trunking.
+- **Open, and the user's to decide: "Conventional only" leaves almost
+  nothing to hear here.** Its one channel was on air for 4 s in three
+  minutes. A Capacity Plus channel, though, *is* a repeater, and dsd-neo
+  plays it in `-fs` exactly as it would a conventional one: 464.875 MHz
+  gave 95 s of voice in three minutes.
+  - The proposal is to treat one Capacity Plus channel the way a
+    conventional channel is treated, and to say what that misses: *one
+    channel of a trunked system; calls on its other channels are not
+    heard*. Steps 2-5 then stand as written.
+  - Telling the two apart needs more than the slot type step 3 planned on.
+    The conventional repeater's idle bursts were IDLE, and the Capacity
+    Plus channels sent CSBKs whose content names the system. So the CSBK
+    itself has to be read: BPTC(196,96) and its CRC.
+  - Following a Capacity Plus system from channel to channel is a later
+    amendment. Each channel announces the rest channel by logical number,
+    never by frequency, so the map would have to be learned off the air or
+    imported.
+- **Found on the way, for step 5.**
+  - The classifier called two continuous digital channels *Unmodulated
+    carrier*.
+  - Business DMR at 463-465 MHz is named *Walkie-Talkies*.
+- **Not done: listening.** A sample is 134 s of 464.875 MHz decoded, both
+  slots, in the scratch folder of the session that ran the survey. It is
+  temporary. The app's voice detector heard speech in it; nobody has.
+
+**Steps 2-5 are built** (2026-12-18), on the user's decision that a
+Capacity Plus channel is played like a conventional one, with the screen
+saying what that misses: *one channel of a trunked system; calls on its
+other channels are not heard*.
+- **Step 2:** `decode/dsdneo.py` holds the child process for every mode;
+  `p25voice.py` keeps what is P25's. DMR is `-fs`, with `-xr` for an
+  inverted transmitter. The control link reads the colour code from `call`
+  and a talker alias from `event`.
+- **Step 3:** `decode/dmr.py` reads the bursts. The front end is not
+  P25's phase step after all, and the control block has to be read whole
+  to name the system (FACTS.md). `Sniffer` gives the sweep both answers in
+  one look, the classifier names *Digital two-way radio* and *Digital radio
+  control channel*, Monitor never auditions either, and the two-way bands
+  ask for a 100 ms look.
+- **Step 4:** `dmr.DmrWatch` recognises the channel on the listening path,
+  beside `ControlWatch`, and waits out a retune before its first look. The
+  engine starts dsd-neo for a channel worth playing, and its audio takes
+  the demodulator's place in front of the audio chain. The sound card is
+  parked between transmissions, and the decoder earns the stream. A retune,
+  a new window or anything that borrows the radio lets the decoder go, off
+  the DSP thread. `decode/dmrvoice.py` picks the slot: the first to talk,
+  never an encrypted one, or the one chosen under *Slot to hear*.
+  Repro-Radio records it a transmission at a time, gated by the voice, with
+  a `call` line carrying the colour code. The station panel names the
+  channel and who is talking, with a DMR badge, and a box under the
+  controls (`widgets/digitalnotice.py`) offers *Set up voice...* with the
+  Trunked page's confirmation. *Play digital voice* is remembered.
+- **Step 5:** the card words, the Public Safety description, and two Learn
+  articles, *digital-voice* and *dmr-slots*.
+- **On air:** headless and silent, seven channels, recognised and decoded;
+  the conventional repeater played a transmission (FACTS.md). The screen
+  was driven offscreen only, and nobody has listened.
+- **Check on air** (step 4's list, unchanged): tune to 452.275 MHz and
+  wait for a transmission; the panel should name it and the voice play.
+  Tune to a Capacity Plus channel at a busy hour (464.875 MHz gave 95 s of
+  voice in three minutes during the survey) and listen to a call or two.
+  Untick *Play digital voice* and the buzz should come back.
+

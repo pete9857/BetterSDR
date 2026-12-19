@@ -41,6 +41,7 @@ from bettersdr.ui.widgets import (
     rangepicker,
     stationpanel,
 )
+from bettersdr.ui.widgets.flow import wrap_rows
 from bettersdr.ui.widgets.frequency import (
     DIGITS,
     digit_step_hz,
@@ -1651,7 +1652,12 @@ def test_the_stereo_badge_follows_the_audio_and_not_the_pilot():
 def test_every_article_the_panel_offers_exists():
     """A renamed slug would leave the caption looking normal and offering
     nothing, which is the failure nobody reports."""
-    for topic in (stationpanel.TOPIC_RDS, stationpanel.TOPIC_HD):
+    for topic in (
+        stationpanel.TOPIC_RDS,
+        stationpanel.TOPIC_HD,
+        stationpanel.TOPIC_DIGITAL,
+        stationpanel.TOPIC_SLOTS,
+    ):
         assert learn.has(topic), topic
 
 
@@ -2003,3 +2009,137 @@ def test_the_strip_smooths_the_flicker_without_moving_a_real_boundary():
     (_, first, kind), (edge, _, after) = smooth
     assert (kind, after) == (voice.MUSIC, voice.VOICE)
     assert edge == pytest.approx(120, abs=SMOOTH_COLUMNS)
+
+
+# -- The wrapping chip row ---------------------------------------------------
+
+
+def test_chips_that_fit_stay_on_one_row():
+    assert wrap_rows([100, 120, 90], available=400, spacing=6) == [[0, 1, 2]]
+    # Exactly full is full, not overflowing: 100 + 6 + 120 + 6 + 90 = 322.
+    assert wrap_rows([100, 120, 90], available=322, spacing=6) == [[0, 1, 2]]
+
+
+def test_a_chip_that_does_not_fit_starts_the_next_row():
+    assert wrap_rows([100, 120, 90], available=321, spacing=6) == [[0, 1], [2]]
+    assert wrap_rows([100, 120, 90], available=100, spacing=6) == [[0], [1], [2]]
+
+
+def test_order_is_kept_even_where_a_later_chip_would_fill_a_gap():
+    """The chips are in frequency order; a short one never jumps the queue."""
+    assert wrap_rows([150, 200, 40], available=250, spacing=6) == [[0], [1, 2]]
+
+
+def test_a_chip_wider_than_the_row_still_gets_a_row_of_its_own():
+    assert wrap_rows([500, 50], available=300, spacing=6) == [[0], [1]]
+    assert wrap_rows([], available=300, spacing=6) == []
+
+
+# -- a DMR channel on the station panel ---------------------------------------
+
+
+def _dmr_status(**fields):
+    from bettersdr.decode.dmr import DmrSniff
+    from bettersdr.decode.dmrvoice import DmrStatus
+    from bettersdr.decode.dsdneo import VoiceState
+
+    reading = fields.pop(
+        "reading",
+        DmrSniff(data=4, colour_codes=(0,) * 13 + (4, 0, 0), source="repeater"),
+    )
+    voice = fields.pop("voice", VoiceState(running=True, connected=True))
+    return DmrStatus(reading, voice=voice, **fields)
+
+
+def _talking(slot, **fields):
+    from bettersdr.decode.dsdneo import CALL_ACTIVE, SlotState
+
+    return SlotState(slot=slot, state=CALL_ACTIVE, **fields)
+
+
+def test_a_dmr_channel_is_named_in_plain_words_at_simple():
+    info = stationpanel.station_info(None, None, Level.SIMPLE, dmr=_dmr_status())
+    assert info.present
+    assert info.caption == stationpanel.PLAIN_CAPTION
+    assert info.name == "Digital two-way radio"
+    assert info.detail == ""
+    assert info.text == "Nobody talking at the moment."
+    (badge,) = info.badges
+    assert (badge.text, badge.kind) == ("DIGITAL", stationpanel.BADGE_DIGITAL_IDLE)
+
+
+def test_from_standard_it_is_a_dmr_repeater_with_its_colour_code():
+    info = stationpanel.station_info(None, None, Level.STANDARD, dmr=_dmr_status())
+    assert (info.caption, info.name) == ("DMR", "Repeater")
+    assert info.detail == "Colour code 13"
+    assert info.topic == stationpanel.TOPIC_DIGITAL
+    (badge,) = info.badges
+    assert badge.text == "DMR"
+
+
+def test_whoever_is_talking_is_the_second_line_and_the_badge_fills():
+    from bettersdr.decode.dsdneo import VoiceState
+
+    voice = VoiceState(
+        running=True,
+        connected=True,
+        slots=(
+            _talking(0, talkgroup=8, source=31, alias="Unit 12"),
+            _talking(1, talkgroup=9),
+        ),
+    )
+    status = _dmr_status(voice=voice, slot=0, audible=True)
+    info = stationpanel.station_info(None, None, Level.STANDARD, dmr=status)
+    join = stationpanel.JOIN
+    assert info.text == (
+        f"Talkgroup 8{join}radio 31{join}\N{LEFT DOUBLE QUOTATION MARK}Unit 12"
+        f"\N{RIGHT DOUBLE QUOTATION MARK}{join}slot 1{join}Slot 2 busy too"
+    )
+    assert info.badges[0].kind == stationpanel.BADGE_DIGITAL
+    simple = stationpanel.station_info(None, None, Level.SIMPLE, dmr=status)
+    assert simple.text.startswith("Somebody is talking.")
+    assert "Another conversation" in simple.text
+
+
+def test_a_shared_channel_says_what_listening_to_it_alone_misses():
+    from bettersdr.decode.dmr import DmrSniff
+
+    reading = DmrSniff(data=2, csbks=3, source="repeater", systems=(3, 0, 0))
+    info = stationpanel.station_info(
+        None, None, Level.STANDARD, dmr=_dmr_status(reading=reading)
+    )
+    assert "Capacity Plus trunked system" in info.detail
+    assert stationpanel.SHARED_CHANNEL in info.text
+
+
+def test_a_dmr_control_channel_says_it_is_data():
+    from bettersdr.decode.dmr import DmrSniff
+
+    reading = DmrSniff(data=4, csbks=4, source="repeater", systems=(0, 4, 0))
+    info = stationpanel.station_info(
+        None, None, Level.STANDARD, dmr=_dmr_status(reading=reading, voice=None)
+    )
+    assert info.name == "Control channel"
+    assert info.text.startswith("Data, not anybody talking")
+
+
+def test_the_panel_says_why_nothing_plays():
+    def text(**fields):
+        installed = fields.pop("installed", True)
+        return stationpanel.station_info(
+            None,
+            None,
+            Level.STANDARD,
+            dmr=_dmr_status(**fields),
+            voice_installed=installed,
+        ).text
+
+    assert "Set up voice" in text(installed=False, voice=None)
+    assert "Play digital voice is off" in text(enabled=False, voice=None)
+    assert "not running" in text(error="Windows would not run it.", voice=None)
+    from bettersdr.decode.dsdneo import VoiceState
+
+    secret = VoiceState(
+        running=True, connected=True, slots=(_talking(0, encrypted=True),)
+    )
+    assert text(voice=secret).startswith("An encrypted call")

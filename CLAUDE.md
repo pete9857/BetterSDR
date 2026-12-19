@@ -19,6 +19,20 @@ The measurements behind every design decision: **[docs/FACTS.md](docs/FACTS.md)*
 Phases 0–6 are all complete. Phase-by-phase detail, the remaining gaps and the
 manual hardware checklist are in docs/PLAN.md.
 
+**Just built, decoded on air headless, never heard: DMR voice on the
+listening screen**, steps 1-5 of Amendment 26 in docs/PLAN.md (2026-12-18).
+The survey found local DMR nearly all trunked, mostly Capacity Plus, and
+the user decided a Capacity Plus channel plays like a conventional one, the
+screen saying calls on its other channels are not heard. `decode/dmr.py`
+reads the bursts, for the sweep (a *Digital two-way radio* card) and for
+the listening path (`DmrWatch`). The engine then plays the channel through
+dsd-neo (`decode/dsdneo.py`, `decode/dmrvoice.py`) in place of the buzz.
+The station panel names it, and a box under the controls offers *Set up
+voice...*. Headless on air, seven channels were recognised and decoded, and
+the conventional repeater played a transmission; the screen was driven
+offscreen only. Fusion, D-STAR, dPMR and NXDN96 are not here and not built.
+Read the amendment before touching `decode/dsdneo.py` or `decode/dmr.py`.
+
 **Just built, and heard on air on both systems: trunked voice**, step 7 of Amendment 25
 (2026-12-17). The Trunked page can fetch dsd-neo on request
 (`core/plugins.py`). With *Play calls* on, the engine leaves the control
@@ -213,6 +227,24 @@ are proven:
   controls should read *Trunked radio control channel* and name the system.
   *Open on the Trunked screen* should open that page reading it. Then tune
   to 94.9; the box should go.
+- **The CB Radio chip** (2026-12-18) — swept on air headless the same day,
+  never through the window. Five sweeps each found one AM signal, on
+  channel 27 (once 28). Check: at Simple, pick CB Radio and Monitor it
+  for ten minutes near a highway. Channel 19 should be among the channels it
+  stops on, as voice. The chips should wrap onto a second row on a narrow
+  window rather than widening it (`widgets/flow.py`).
+- **DMR voice on the listening screen** (2026-12-18) — the engine path
+  ran on air headless and silent: seven channels recognised and decoded,
+  one transmission played. The screen was driven offscreen only, and nobody
+  has listened. Check:
+  1. Tune to 452.275 MHz and wait for a transmission. The panel should
+     read *DMR · Repeater · Colour code ...*, the badge fill, and the voice
+     play, intelligible and at the right speed.
+  2. Mute and volume should work on it; between transmissions it is silent.
+  3. On a Capacity Plus channel at a busy hour (464.875 MHz), the panel
+     should say it is one channel of a trunked system.
+  4. Untick *Play digital voice*; the buzz should come back.
+  5. At Simple it should read *Digital two-way radio*, with no acronyms.
 - **The Public Safety chip** — one scan on air, headless. Check: scan it,
   then Monitor it for ten minutes; the channels Monitor stops on should be
   dispatch, in plain speech.
@@ -456,7 +488,17 @@ rule applies: don't re-derive it. The headlines, so you know when to go and look
   air, so tests that sweep for a control channel use CQPSK. The voice
   decoder's interface - dsd-neo's IQ socket, its audio
   layout per mode, its `-X` seed and its control API - is written down there
-  too, **read from its source and not measured**: it has never run here.
+  too, **read from its source and not measured** at the time. It has since
+  played calls on both systems, and Amendment 26's survey ran it directly on
+  recordings (below).
+- **Conventional digital voice** — the DMR here is trunked, nearly all of
+  it, mostly Capacity Plus. One conventional repeater was found, and no
+  Fusion, D-STAR, dPMR or NXDN96. **dsd-neo's auto mode invents** NXDN,
+  IDAS and dPMR syncs on every analog channel, so a mode is believed only
+  in the hundreds of syncs. DMR plays from the existing 48 kHz stream at
+  2-3% of a core. Nothing comes out between calls. Block reads lose 3.5-7%
+  of bursts even unloaded. The survey also found two more P25 systems, at
+  167-173 and 935.325 MHz.
 - **Monitor and voice detection** — a power spectrum cannot tell a conversation from
   a pager, so `scan/voice.py` reads the *audio*, through the mode the classifier
   already chose. Pitch **wander** is the one measurement that separates a bit stream
@@ -662,6 +704,19 @@ bettersdr/
                   `ControlWatch`: the listening path's narrow FM channel,
                   looked at every 2 s and read once it is one, which earns
                   the gapless stream as FLEX does. The voice is the next two
+    dmr.py        DMR's frame headers: the channel cut as P25's is, but read
+                  through a discriminator and a matched filter with the
+                  look's carrier error removed; syncs found loosely and
+                  believed on a Golay slot type or a control block whole
+                  (BPTC and CRC), which also names the system - Capacity
+                  Plus, Capacity Max or Connect Plus. `Sniffer` is the
+                  sweep's look at P25 and DMR at once, `DmrWatch` the
+                  listening path's
+    dmrvoice.py   a DMR channel made audible: which slot is heard (the first
+                  to talk, never an encrypted one, or the user's), and the
+                  `DmrStatus` the screen is told
+    dsdneo.py     dsd-neo as a child process for every mode it plays: the
+                  IQ socket, the audio, the control link and its telemetry
     p25voice.py   the calls made audible: dsd-neo as a child process, the
                   call's channel IQ handed to it over a loopback socket, the
                   audio back up its stdout, and a control link for the slot
@@ -774,6 +829,9 @@ vendor/nrsc5/     the NRSC-5 decoder itself - a separate GPL-3 program,
                   badge, why it is silent, what the status line reads -
                   and `CallLinger`, how long an ended call's card stays;
                   its badges are links into Learn),
+                  digitalnotice.py (the listening screen's offer to set
+                  up the voice decoder on a digital channel that has none,
+                  with the Trunked page's confirmation),
                   trunknotice.py (the listening screen's word that the
                   channel is a control channel, under the pager log, with
                   the way to the Trunked page),
@@ -791,6 +849,9 @@ vendor/nrsc5/     the NRSC-5 decoder itself - a separate GPL-3 program,
                   clock, because a per-frame measurement painted 30 times
                   a second strobes),
                   planemap.py, pagerlog.py, icons.py,
+                  flow.py (a row of buttons that wraps rather than widening
+                  the window - the Discover band chips, which side by side
+                  were 1312 px of a 900 px window),
                   panel.py (the sectioned, level-gated control column: it
                   measures the width its widest row needs and is a splitter
                   pane the user can widen from there. Each heading also

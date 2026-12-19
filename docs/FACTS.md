@@ -483,7 +483,10 @@ dsd-neo (below).
   with a **TDMA slot** - exactly the on-and-off channels the sweep found -
   and 853.875 MHz showed a **6000 symbols/s line 43 dB** up: **Phase II**
   voice. Its system and site identities are deliberately not recorded here,
-  because together they name the place.
+  because together they name the place. **Two more systems** turned up in
+  Amendment 26's survey (2026-12-18): one at 167-173 MHz and one at
+  935.325 MHz, the steady channel Amendment 25 left unexamined. Both are
+  recorded at the end of *Conventional digital voice facts*.
 - **The FM discriminator cannot read the simulcast system.** On two seconds
   of 769.35625 MHz, 26 dB above the noise, the discriminator read 25 of 46
   frame headers and **8** control messages whole. The phase step across one
@@ -657,6 +660,12 @@ system and, in a second report the same day, on the L3Harris one. So the
 install path, the IQ socket and the audio layout work on both. No line below
 has been checked one at a time, so each one still says what it said.
 
+**And on 2026-12-18 it was run directly**, on recordings, for Amendment
+26's survey. Two lines below were seen: the `iqtcp` input and the API's
+auth and subscribe. The rest of what that run saw is in *Conventional
+digital voice facts*: auto mode hunting, its invented syncs, the API's
+topics and fields, the DMR audio layout and the cost.
+
 **The L3Harris system announces a TDMA channel plan.** The page's header
 read *P25 Phase II* on 769.35625 MHz, which it says only once a plan with
 time slots has been heard. Earlier notes call this system Phase I, which
@@ -719,6 +728,175 @@ were was not reported, so the `-mq` line below is still unchecked.
     published at most every 250 ms.
   - `slots_onoff_set {value: mask}` takes the same mask as `-V`. Commands
     are answered `{"ok": true, "status": "queued"}`.
+
+## Conventional digital voice facts
+
+Measured on this machine on 2026-12-18, off air, for step 1 of **Amendment
+26** in docs/PLAN.md. dsd-neo v2.14.1 was run on recordings, and its word is
+the reference. The scratch scripts sent the recordings over its `iqtcp`
+input, the same path `decode/p25voice.py` uses. Same rule: don't
+re-derive them. As in the P25 section, system, site and network
+identities, colour codes and talkgroups are deliberately not recorded,
+because together they name the place.
+
+- **The survey.**
+  - Four sweeps (22 s each) covered 144-148, 150.8-156, 162.55-174,
+    420-470, 896-901 and 935-940 MHz. They found 266 channels, 165 of them
+    up in two passes or more.
+  - 51 of those were 4-40 kHz wide. The rest were the 420-424 MHz comb of
+    1-2 kHz carriers about 39 kHz apart, and the like.
+  - Each of the 51 was recorded for 20 s at 2.4 MS/s through the gapless
+    stream: 20.00 s of radio in 20.26 s of wall time, every window. Each
+    was cut to 48 kHz by `VoiceChannel` and handed to dsd-neo in auto.
+  - The busiest were then recorded for 180 s.
+- **The DMR here is trunked, nearly all of it.** DMR is on 14 of the 51:
+  - nine channels of Motorola **Capacity Plus** systems, at 151-153 and
+    462-465 MHz;
+  - three **control channels**: two Capacity Max and one Connect Plus;
+  - one **conventional** repeater, 452.275 MHz. It sent idle bursts only:
+    about 3% of 20 s and 4 s of 180 s. No voice was heard on it.
+  - one too weak to say which kind (463.45 MHz).
+- **Nothing else is conventional either.**
+  - NXDN48 is two control channels of one NXDN Type-C trunked system,
+    454.25 and 461.125 MHz.
+  - **No Fusion, D-STAR, dPMR or NXDN96 was found.** Every amateur repeater
+    in the survey was analog.
+  - The P25 found is at the end of this section. All of it is control
+    channels.
+- **A Capacity Plus channel plays like a conventional one.** 180 s of
+  464.875 MHz in `-fs`:
+  - 95 s of decoded voice in 27 call events, often on both slots at once
+    with a different talkgroup on each, and none encrypted;
+  - the app's own voice detector called 27 and 23 of 44 three-second
+    windows Voice (one ear each), and none data or static.
+
+  New calls land on whichever channel is the rest channel. Every channel's
+  status messages say which channel that is, by logical number, never by
+  frequency. One channel listened to hears the calls that land on it and
+  misses the others.
+- **Two systems can share a channel.** 464.575 MHz showed two colour codes
+  in one 20 s look. 464.875 MHz showed one colour code and site in its
+  20 s look and another in the 180 s recording.
+- **Capacity Max and NXDN Type-C grant calls to numbered channels, and the
+  numbers' frequencies are not sent.** dsd-neo says so itself: "channel N
+  has no frequency; dsd-neo cannot retune to its calls". One 1.2 s Capacity
+  Max call played on the control channel's own second slot.
+- **dsd-neo's auto mode does hunt on an I/Q stream.**
+  - It cycles 2400, 4800, 6000 and 9600 symbols/s ("SPS hunt: trying 20
+    sps").
+  - **It also invents.** Every analog or empty channel gave 1-10 NXDN48,
+    IDAS or dPMR syncs per 20 s, most with no error marked on the line, and
+    the `status` topic's `protocol` names whatever it last saw.
+  - A real digital channel gives 150-450 syncs per 20 s, and a DMR channel
+    that never unkeys gives 333 per slot, one each 60 ms. Real NXDN lines
+    carry a RAN; the invented ones do not.
+  - So a word from dsd-neo about the mode is evidence only in the hundreds.
+    That is the measurement behind Amendment 26's "the app names the mode".
+- **Fixed mode reads more than auto where the channel comes and goes.** On
+  151.918 MHz, `-fs` read 164 DMR syncs and auto 120. On a channel that
+  never unkeys, auto locks and reads the same as `-fs`, 331 and 331.
+- **Every DMR sync was normal polarity** (`+DMR`). No inverted transmitter
+  is here, so `-xr` has not been needed or tried.
+- **Block reads lose DMR bursts even at their best.** 454.50625 MHz was
+  recorded for 20 s each way, alternately, twice. Clean syncs, of 666
+  expected:
+
+  | | Round 1 | Round 2 |
+  |---|---|---|
+  | Block reads at 128 KB, tight loop, nothing else running | 643 | 617 |
+  | Gapless stream | 662 | 664 |
+
+  That is 3.5-7.4% lost against 0.3-0.6%. In the app the reader also
+  shares the GIL with the DSP thread, which is what took P25's control
+  channel to 0 messages through block reads. So the stream stays required.
+- **dsd-neo costs 2-3% of one core at 48 kHz.**
+  - 0.53 s of CPU for 20 s of idle DMR fed in real time, or 2.6%;
+  - 3.62 s of CPU for 180 s of radio with voice on both slots, or 2.0%.
+- **Feeding a recording faster than real time changes nothing.** At four
+  times real time the sync counts were identical to real time. That
+  matters to surveys and tests only.
+- **The audio.**
+  - DMR in `-fs`, with `-V` at its default of both slots, is two channels
+    at 8 kHz. One busy slot plays in both ears. With both busy, the ears
+    differ, one slot in each; which slot is in which ear was not checked.
+  - **Nothing is written between calls**: 2.2 s of audio came out of 20 s
+    of a control channel that carried one call.
+- **The control API says more than the read-not-measured list above.**
+  - The welcome line offers eight topics: `call`, `event`, `system`,
+    `metrics`, `quality`, `status`, `result` and `positions`.
+  - A `call` slot carries:
+    - `protocol_label` ("DMR");
+    - `receive_kind` and `receive_value`, which are 1 and the colour code
+      for DMR;
+    - `tg_id`, `src_id`, `enc`, `algid`, `kid` and `kind`.
+  - `status` carries `protocol`.
+  - `metrics` carries `symbol_rate_hz`, `symbol_levels` and `snr_db`.
+- **The classifier calls continuous digital channels unmodulated
+  carriers.** 462.375 MHz (Capacity Plus) and 461.125 MHz (NXDN48 control)
+  were both an *Unmodulated carrier*. Business DMR at 463.375-464.875 MHz
+  is named *Walkie-Talkies*, because the band of that name runs
+  462.5-467.725 MHz.
+
+**The P25 found, as an addendum to the P25 section.**
+- The sweep's look read **935.325 MHz as a P25 control channel in all four
+  passes**. That is the steady channel Amendments 25 and 26 left
+  unexamined.
+- It read **six more at 167-173 MHz**, one system with a site per
+  channel.
+- dsd-neo read every one of the seven as Phase I control channels, at
+  350-450 control frames per 20 s each.
+- A sweep's single look can miss one. 167.6125 and 171.1875 MHz were read
+  as control in only one pass of four each. In the other passes they were
+  read as some other P25 frame, or not at all.
+
+**Reading DMR's headers, measured off the survey's recordings
+(2026-12-18, Amendment 26 steps 2-5).**
+- **P25's phase step loses weak DMR.** Read as the phase step over one
+  symbol, the survey's channels gave sync scores no better than 0.88 and
+  few syncs. What reads them is P25's 6 kHz channel cut, then the look's
+  own carrier error removed (the mean phase step), a 5 kHz low-pass, an FM
+  discriminator and a root-raised-cosine matched filter (beta 0.2, span 4)
+  scaled so 1944 Hz is three levels. Against dsd-neo's word, that reads
+  every channel dsd-neo called DMR, one it missed, and nothing on any
+  channel it called analog, P25 or NXDN.
+- **The carrier error is not optional.** The one conventional repeater sat
+  3 kHz below where the sweep put it, which the 5 kHz filter clipped.
+  Measured per look, it read 419 bursts in 180 s.
+- **The slot type is Golay(20,8), believed with at most one error.** ETSI
+  Table B.11's generator matches the receiver's division for all eight
+  rows. BPTC(196,96) is the 13 by 15 product code, and Tables B.14 and B.15
+  agree with a second, independent source.
+- **Capacity Max keys its control blocks.** Every one carries reserved bits
+  `100` and fails CRC-CCITT with mask A5A5, which every other system's
+  passes. That is Motorola's restricted access, which dsd-neo's source
+  treats the same way. A block with the bits set is believed when its
+  BPTC is clean and needed at most three corrections.
+- **What names the system** is the control block's feature set and opcode:
+  Capacity Plus sends a status block that Capacity Max and Connect Plus
+  never do, and each control channel sends its own. A distant co-channel
+  repeater shows up as a second colour code, so colour codes are counted
+  and the most-heard is reported.
+- **Look length.** A 50 ms look confirms DMR in nearly every look while the
+  channel is on the air, but names the system in only 17-73% of them; a
+  100 ms look names it in 47-100%. The two-way bands ask for 100 ms.
+- **The conventional repeater was on the air about 20 s in three minutes**,
+  not the 4 s step 1's own reading said, once the carrier error was taken
+  out. Four channels are Capacity Max or Connect Plus control channels, and
+  ten are Capacity Plus.
+
+**Playing it through the engine, on air (2026-12-18).** Headless and
+silent, the listening path on seven of the survey's channels:
+- Every one was recognised, six of them at the first look, one second in;
+  a weak one took 21 s.
+- dsd-neo started for each, connected, answered its control link, and read
+  every channel's colour code and control blocks. Seven retunes in a row
+  each let one decoder go and started the next.
+- On the six Capacity Plus channels it played nothing, and dsd-neo's own
+  reading of the system's channel status said why: every channel idle, at
+  four in the afternoon.
+- The conventional repeater played a transmission: 5.3 s of audio,
+  unencrypted, with the slot and colour code in the telemetry.
+- Underruns and ring overruns stayed at zero.
 
 ## Monitor and voice-detection facts
 

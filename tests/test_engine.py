@@ -33,6 +33,7 @@ from bettersdr.core.engine import (
 )
 from bettersdr.core.ringbuffer import RingBuffer
 from bettersdr.decode import flex
+from bettersdr.decode.dsdneo import CALL_ACTIVE, DMR
 from bettersdr.decode.hdradio import SAMPLE_RATE_HZ as HD_RATE
 from bettersdr.decode.hdradio import HdState
 from bettersdr.decode.p25 import LOST_S as p25_LOST_S
@@ -40,7 +41,7 @@ from bettersdr.decode.p25voice import SlotState
 from bettersdr.dsp.psd import DEFAULT_FFT_SIZE
 from bettersdr.scan.sweeper import TUNE_OFFSET_HZ
 from tests import synth_adsb as gen
-from tests import synth_flex, synth_p25
+from tests import synth_dmr, synth_flex, synth_p25
 
 
 def frame(bins: int = 8, center_hz: float = 100e6, rate: float = 2.4e6) -> DisplayFrame:
@@ -1613,6 +1614,11 @@ class FakeVoice:
         self.pending = np.zeros(0, dtype=np.float32)
         self.slot = None
         self.stopped = False
+        # The listening path's DMR: every slot's telemetry, the slot masks it
+        # was told to play, and whether audio has come out in the last second.
+        self.slot_states: tuple = ()
+        self.played_slots: list = []
+        self.playing = False
         FakeVoice.made.append(self)
 
     def start(self, setup, slot=None) -> bool:
@@ -1638,9 +1644,18 @@ class FakeVoice:
     def slot_state(self, slot):
         return self.slot
 
+    def slots(self):
+        return self.slot_states
+
+    def play_slots(self, slot) -> None:
+        self.played_slots.append(slot)
+
     def snapshot(self):
         return engine_module.VoiceState(
-            running=self.running, setup=self.setup, error=FakeVoice.refuse
+            running=self.running,
+            setup=self.setup,
+            slots=self.slot_states,
+            error=FakeVoice.refuse,
         )
 
     def stop(self) -> None:
@@ -2498,3 +2513,241 @@ def test_repro_notes_carry_what_only_the_engine_knows(tmp_path):
     _drain(engine)
     assert not sessionlog.log_path(clip).exists()
     assert len(list(tmp_path.glob("*.rrlog"))) == 1
+
+
+# -- a DMR channel being listened to -------------------------------------------
+#
+# The listening path recognises a DMR channel for itself and plays it through
+# the decoder in place of the buzz. What these check is the engine's half:
+# when the decoder is started and let go, what the speakers get instead of
+# the demodulator, the stream it earns, and what the notes say. The reader of
+# the bursts is `tests/test_dmr.py`'s, and the decoder is a stand-in.
+
+DMR_HZ = 452_275_000
+
+
+def _on_a_dmr_channel(rate: int = 240_000) -> Engine:
+    engine = Engine(sample_rate=rate)
+    engine.reader = FakeScanReader()
+    engine.center_hz = DMR_HZ
+    engine._rebuild("nfm", 12_500.0)
+    return engine
+
+
+def _dmr_window(channel: np.ndarray | None = None, rate: int = 240_000) -> np.ndarray:
+    """A DMR channel at the centre of the window, as the front end leaves it."""
+    if channel is None:
+        channel = synth_dmr.conventional(3.0, colour_code=13)
+    return synth_p25.window(channel, rate=rate, offset_hz=0.0)
+
+
+def _hear_dmr(engine: Engine, iq: np.ndarray | None = None) -> list[np.ndarray]:
+    """Hand the listening path its blocks, as `_run` does; what each gave to play."""
+    iq = _dmr_window() if iq is None else iq
+    step = int(engine.sample_rate * 0.0137)
+    return [engine._listen(iq[at : at + step]) for at in range(0, iq.size, step)]
+
+
+def _one_block() -> np.ndarray:
+    return _dmr_window(synth_dmr.conventional(0.01))[: int(240_000 * 0.0137)]
+
+
+def test_a_dmr_channel_is_recognised_its_decoder_started_and_the_stream_earned(voice):
+    engine = _on_a_dmr_channel()
+    assert engine._dmr_watch is not None
+    _hear_dmr(engine)
+    assert engine._dmr_watch.recognised
+    (decoder,) = voice.made
+    assert decoder.setup == engine_module.VoiceSetup(DMR)
+    # Cut out of the window at the stream rate, and streamed whole: block
+    # reads lose a share of the bursts even unloaded.
+    assert decoder.fed > 0
+    assert engine.reader.gapless == [True]
+    status = engine._dmr_status()
+    assert status is not None and status.reading.colour_code == 13
+    assert status.enabled and status.voice is not None
+
+
+def test_the_decoders_audio_takes_the_demodulators_place(voice):
+    engine = _on_a_dmr_channel()
+    played = _hear_dmr(engine)
+    # Before recognition the buzz plays, as it does on any channel; after,
+    # a decoder with nobody to play is silence, never the buzz.
+    assert played[0].size > 0
+    assert played[-1].size == 0
+    voice.made[-1].pending = np.full(4_800, 0.2, dtype=np.float32)
+    (block,) = _hear_dmr(engine, _one_block())
+    assert block.shape[0] == 4_800
+
+
+def test_nothing_is_started_with_digital_voice_switched_off(voice):
+    engine = _on_a_dmr_channel()
+    engine.set_digital_voice(False)
+    _drain(engine)
+    played = _hear_dmr(engine)
+    assert engine._dmr_watch.recognised
+    assert voice.made == []
+    assert played[-1].size > 0
+    assert engine.reader.gapless == []
+    # Still named: the switch is about what is heard, not what is known.
+    status = engine._dmr_status()
+    assert status is not None and not status.enabled
+
+
+def test_a_control_channel_is_named_and_never_played(voice):
+    engine = _on_a_dmr_channel()
+    _hear_dmr(engine, _dmr_window(synth_dmr.control_channel(3.0, synth_dmr.aloha())))
+    status = engine._dmr_status()
+    assert status is not None and status.reading.control_channel
+    assert voice.made == []
+
+
+def test_a_decoder_that_will_not_start_is_said_and_not_retried_until_a_retune(voice):
+    voice.refuse = "The voice decoder is not installed."
+    engine = _on_a_dmr_channel()
+    played = _hear_dmr(engine)
+    (decoder,) = voice.made
+    assert decoder.starts == 1
+    # The buzz again, and the reason, rather than silence nobody can explain.
+    assert played[-1].size > 0
+    assert engine._dmr_status().error == voice.refuse
+    engine._reset_pager()
+    assert engine._dmr_status() is None
+    voice.refuse = ""
+    _hear_dmr(engine)
+    assert len(voice.made) == 2 and engine._dmr_voice is voice.made[-1]
+
+
+def test_setting_up_the_decoder_lets_it_be_tried_again(voice):
+    voice.refuse = "The voice decoder is not installed."
+    engine = _on_a_dmr_channel()
+    _hear_dmr(engine)
+    voice.refuse = ""
+    engine.voice_installed()
+    _drain(engine)
+    _hear_dmr(engine, _one_block())
+    assert engine._dmr_voice is voice.made[-1] and voice.made[-1].running
+    assert engine._dmr_status().error == ""
+
+
+def test_a_retune_lets_the_decoder_go_off_the_dsp_thread_and_the_stream_too(voice):
+    engine = _on_a_dmr_channel()
+    _hear_dmr(engine)
+    decoder = engine._dmr_voice
+    engine._reset_pager()
+    engine._join_retired(timeout=2.0)
+    assert decoder.stopped and engine._dmr_voice is None
+    assert engine.reader.gapless == [True, False]
+
+
+def test_a_change_of_window_is_a_new_decoder(voice):
+    engine = _on_a_dmr_channel()
+    _hear_dmr(engine)
+    decoder = engine._dmr_voice
+    engine.sample_rate = 480_000
+    engine._apply_watches()
+    engine._join_retired(timeout=2.0)
+    assert decoder.stopped and engine._dmr_voice is None
+    assert engine._dmr_watch.sample_rate == 480_000
+
+
+def test_borrowing_the_radio_ends_the_decoder_first(voice):
+    engine = _on_a_dmr_channel()
+    _hear_dmr(engine)
+    decoder = engine._dmr_voice
+    engine.start_adsb()
+    _drain(engine)
+    engine._join_retired(timeout=2.0)
+    assert decoder.stopped and engine._dmr_voice is None
+    assert engine.reader.gapless[-1] is False
+
+
+def test_the_first_slot_to_talk_is_heard_and_an_encrypted_one_never(voice):
+    engine = _on_a_dmr_channel()
+    _hear_dmr(engine)
+    decoder = engine._dmr_voice
+    decoder.slot_states = (
+        SlotState(slot=1, state=CALL_ACTIVE, talkgroup=9),
+        SlotState(slot=0, state=CALL_ACTIVE, talkgroup=8, encrypted=True),
+    )
+    decoder.pending = np.full(4_800, 0.2, dtype=np.float32)
+    (block,) = _hear_dmr(engine, _one_block())
+    assert decoder.played_slots[-1] == 1 and block.shape[0] == 4_800
+    assert engine._dmr_status().slot == 1
+    # The clear call ends; only the encrypted one is left, and nothing plays.
+    decoder.slot_states = (
+        SlotState(slot=0, state=CALL_ACTIVE, talkgroup=8, encrypted=True),
+    )
+    decoder.pending = np.full(4_800, 0.2, dtype=np.float32)
+    (block,) = _hear_dmr(engine, _one_block())
+    assert decoder.played_slots[-1] is None and block.size == 0
+
+
+def test_a_chosen_slot_is_the_only_one_heard(voice):
+    engine = _on_a_dmr_channel()
+    engine.set_dmr_slot(1)
+    _drain(engine)
+    _hear_dmr(engine)
+    decoder = engine._dmr_voice
+    decoder.slot_states = (SlotState(slot=0, state=CALL_ACTIVE, talkgroup=8),)
+    _hear_dmr(engine, _one_block())
+    assert decoder.played_slots[-1] == 1
+    engine.set_dmr_slot(None)
+    _drain(engine)
+    _hear_dmr(engine, _one_block())
+    assert decoder.played_slots[-1] == 0
+
+
+def test_the_sound_card_is_let_go_a_second_after_the_voice_stops(voice):
+    engine = _on_a_dmr_channel()
+    _hear_dmr(engine)
+    decoder = engine._dmr_voice
+    # `_run` opens the sound card on the first audio; this is the other half.
+    engine._dmr_audible = True
+    decoder.playing = True
+    _hear_dmr(engine, _one_block())
+    assert engine._dmr_audible
+    decoder.playing = False
+    _hear_dmr(engine, _one_block())
+    assert not engine._dmr_audible
+
+
+def test_a_dmr_channel_is_recorded_a_transmission_at_a_time(tmp_path, voice):
+    engine = _on_a_dmr_channel()
+    _hear_dmr(engine)
+    decoder = engine._dmr_voice
+    clock = _Clock()
+    engine.repro_settings = ReproSettings(
+        enabled=True, file_format="wav", hang_s=1.0, max_session_s=0.0
+    )
+    engine._repro = ReproRadio(tmp_path, engine.repro_settings, rate=48_000, clock=clock)
+    engine._repro.start()
+    decoder.slot_states = (
+        SlotState(slot=0, state=CALL_ACTIVE, talkgroup=8, source=31, colour_code=13),
+    )
+    engine._dmr_audible = True
+    decoder.playing = True
+    for _ in range(10):
+        decoder.pending = np.full(4_800, 0.2, dtype=np.float32)
+        block = _one_block()
+        (body,) = _hear_dmr(engine, block)
+        engine._service_repro(body, block.size)
+        clock.now += 0.1
+    assert engine._repro.status.recording
+    # The voice stops: the recording closes after its hang, on the decoder's
+    # silence and not on the analog squelch, which an idle carrier holds open.
+    decoder.slot_states, decoder.playing = (), False
+    for _ in range(30):
+        block = _one_block()
+        (body,) = _hear_dmr(engine, block)
+        engine._service_repro(body, block.size)
+        clock.now += 0.1
+    assert not engine._repro.status.recording
+    engine._repro.stop()
+    notes = _notes(tmp_path)
+    assert notes.meta["source"] == sessionlog.SOURCE_DMR
+    assert notes.meta["mode"] == DMR
+    (call,) = notes.of(sessionlog.CALL)
+    assert (call.get("talkgroup"), call.get("radio")) == (8, 31)
+    assert (call.get("colour_code"), call.get("mode"), call.get("slot")) == (13, DMR, 0)
+    assert call.get("phase") is None

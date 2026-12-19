@@ -265,11 +265,15 @@ class ActivityCard(QFrame):
         """What listening found, unless reading the channel has said better.
 
         A control channel heard through FM is a buzz, and the voice detector
-        files it under static or data, often unsure. Its frames have been
-        read, which is the direct measurement, so the guess from the sound
-        goes rather than sitting beside it on the card.
+        files it under static or data, often unsure. So is a DMR channel
+        carrying voice. Their frames have been read, which is the direct
+        measurement, so the guess from the sound goes rather than sitting
+        beside it on the card.
         """
-        return None if activity.signal.trunk_control else activity.verdict
+        signal = activity.signal
+        if signal.data_only or signal.digital_voice:
+            return None
+        return activity.verdict
 
     @staticmethod
     def _explanation(activity: Activity) -> str:

@@ -593,21 +593,39 @@ def install_progress(state: InstallState) -> str:
     )
 
 
-def install_prompt(release: Release, folder: Path) -> str:
+def install_prompt(release: Release, folder: Path, listening: bool = False) -> str:
     """What the confirmation says, before anything is fetched. All of it, once.
 
     The version, the size of the download, the room it takes, where it goes
     and whose it is - the five things the plan promised, because this is the
-    one place the app fetches anything while it runs.
+    one place the app fetches anything while it runs. The same question on
+    both screens that offer it; `listening` is the listening screen's
+    wording for what the decoder is for and when it runs.
     """
     if release.unpacked_bytes is not None and release.files is not None:
         room = f"{_megabytes(release.unpacked_bytes)} in {release.files} files"
     else:
         room = f"about {_megabytes(3 * release.size)}"
+    if listening:
+        purpose = "digital radio channels like this one can be played"
+        runs = (
+            "it starts it while a digital channel is being played and stops it "
+            "when you tune away. Nothing else is downloaded, and it can be "
+            "removed again from the Trunked screen."
+        )
+        place = "this screen"
+    else:
+        purpose = "the calls on this page can be played"
+        runs = (
+            "it starts it when a call is played and stops it when you leave "
+            "this page. Nothing else is downloaded, and it can be removed again "
+            "from this page."
+        )
+        place = "this page"
     return "\n".join(
         [
             f"BetterSDR will download dsd-neo {release.version}, a voice decoder, so "
-            "the calls on this page can be played.",
+            f"{purpose}.",
             "",
             f"Download: {_megabytes(release.size)}, from the program's own page on "
             f"GitHub ({DSD_NEO.homepage}).",
@@ -615,14 +633,12 @@ def install_prompt(release: Release, folder: Path) -> str:
             f"Where it goes: {folder}",
             "",
             "dsd-neo is a separate program, written by other people and free "
-            "under the GNU General Public License, version 3. BetterSDR does not "
-            "include it: it starts it when a call is played and stops it when "
-            "you leave this page. Nothing else is downloaded, and it can be "
-            "removed again from this page.",
+            f"under the GNU General Public License, version 3. BetterSDR does not "
+            f"include it: {runs}",
             "",
             "The download is checked against the fingerprint its author "
             "published before anything is unpacked. The program is not signed, "
-            "so Windows may refuse to run it at first; if it does, this page "
+            f"so Windows may refuse to run it at first; if it does, {place} "
             "will say so.",
         ]
     )

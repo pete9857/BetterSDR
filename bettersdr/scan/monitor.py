@@ -357,6 +357,11 @@ class Monitor:
         and nobody ever talks on it: each visit was 0.8 s taken from the
         channels people do talk on, to learn again that it is data. Its card
         offers the Trunked screen instead, where it can be read.
+
+        Nor is a channel the sweep has read as DMR, control or voice. Through
+        FM a digital voice channel is as much a buzz as a control channel is,
+        so an audition there could only ever say "data". Playing it is the
+        listening screen's job, which its card's Listen goes to.
         """
         if not self.listen:
             return None
@@ -365,7 +370,7 @@ class Monitor:
         for channel in self._channels.values():
             if channel.skipped or not channel.active:
                 continue
-            if channel.signal.trunk_control:
+            if channel.signal.data_only or channel.signal.digital_voice:
                 continue
             if channel.sightings < self.min_sightings:
                 continue

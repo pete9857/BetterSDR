@@ -366,6 +366,87 @@ def _rrc(beta: float, sps: int, span: int) -> np.ndarray:
     return taps / taps.sum()
 
 
+def sync_template(levels: np.ndarray) -> np.ndarray:
+    """A sync word's symbol levels held for a symbol each, scaled to unit norm."""
+    template = np.repeat(np.asarray(levels, dtype=np.float64), SPS)
+    return (template / np.linalg.norm(template)).astype(np.float32)
+
+
+def sync_energy(span: np.ndarray, length: int) -> np.ndarray:
+    """The energy under a template of `length` samples at every lag of `span`.
+
+    Shared by every template of that length, so a reader hunting several
+    sync words at once - DMR has four pairs - measures it once.
+    """
+    return np.convolve(span * span, np.ones(length), mode="valid")
+
+
+def sync_scores(
+    span: np.ndarray, template: np.ndarray, energy: np.ndarray | None = None
+) -> np.ndarray:
+    """Normalised correlation of `span` against a unit-norm template, every lag.
+
+    +1 is the sync word exactly, at any scale; -1 is its symbol-wise
+    complement, which in DMR is the other sync of the pair.
+    """
+    if energy is None:
+        energy = sync_energy(span, template.size)
+    corr = np.correlate(span, template, mode="valid")
+    return corr / np.sqrt(np.maximum(energy, 1e-12))
+
+
+def _interpolate(soft: np.ndarray, positions: np.ndarray) -> np.ndarray:
+    """`soft` read at fractional sample positions, linearly, held at either end.
+
+    What `np.interp(positions, np.arange(soft.size), soft)` gives, without
+    building that index: a reader asking about one sync in a 20 s block
+    otherwise pays for the whole block every time, and a noisy channel asks
+    thousands of times.
+    """
+    last = soft.size - 1
+    p = np.clip(np.asarray(positions, dtype=np.float64), 0.0, float(last))
+    base = np.minimum(np.floor(p).astype(np.intp), max(last - 1, 0))
+    frac = p - base
+    after = np.minimum(base + 1, last)
+    return soft[base] * (1.0 - frac) + soft[after] * frac
+
+
+def symbols_at(soft: np.ndarray, at: float, count: int) -> np.ndarray:
+    """`count` symbols of a soft stream read a symbol apart from position `at`."""
+    return _interpolate(soft, at + np.arange(count) * SPS)
+
+
+def fit_sync(
+    soft: np.ndarray, hit: int, levels: np.ndarray
+) -> tuple[float, float, float]:
+    """Refine a hunt hit on a sync word: (position, scale, offset).
+
+    The received values over the sync are fitted, by least squares, as a
+    scale times the known levels plus an offset - the offset being whatever
+    carrier error the slow AFC has not yet taken out - at each of a few
+    sub-sample timings, and the timing that fits best is kept.
+    """
+    positions = hit + _TIMING_OFFSETS[:, None] + np.arange(levels.size) * SPS
+    heads = _interpolate(soft, positions)
+    s = np.asarray(levels, dtype=np.float64)
+    s_mean = s.mean()
+    s_var = np.sum((s - s_mean) ** 2)
+    h_mean = heads.mean(axis=1)
+    scale = ((heads - h_mean[:, None]) * (s - s_mean)).sum(axis=1) / s_var
+    offset = h_mean - scale * s_mean
+    residual = ((heads - scale[:, None] * s - offset[:, None]) ** 2).sum(axis=1)
+    error = residual / np.maximum(scale * scale, 1e-9)
+    best = int(np.argmin(error))
+    return hit + float(_TIMING_OFFSETS[best]), float(scale[best]), float(offset[best])
+
+
+def hard_dibits(values: np.ndarray) -> np.ndarray:
+    """Normalised symbol values to dibits: +3 is 01, +1 is 00, -1 is 10, -3 is 11."""
+    return np.where(
+        values > 2, 1, np.where(values > 0, 0, np.where(values > -2, 2, 3))
+    ).astype(np.uint8)
+
+
 def strip_status(dibits: np.ndarray) -> np.ndarray:
     """A frame's dibits (or symbols) with the status dibits taken out."""
     keep = (np.arange(dibits.shape[-1]) + 1) % STATUS_PERIOD != 0
@@ -1060,6 +1141,13 @@ class _SymbolStream:
         # Whether frames are being decoded, which hands the frequency to the
         # sync fits. Set by the receiver.
         self.locked = False
+        # The mean power of the channel in the last block, after the channel
+        # filter, at the window's full scale: what a watch compares between
+        # looks to tell a channel on the air from one that is quiet.
+        self.power = 0.0
+        # The last block's channel at 48 kHz, cut out and filtered but not
+        # yet corrected or matched: what `decode/dmr.py` reads its own way.
+        self.channel_samples = np.zeros(0, dtype=np.complex64)
 
     @property
     def carrier_offset_hz(self) -> float:
@@ -1081,8 +1169,12 @@ class _SymbolStream:
         usable = iq.size - iq.size % self.factor
         self._pending = iq[usable:]
         if usable == 0:
+            self.channel_samples = np.zeros(0, dtype=np.complex64)
             return np.zeros(0, dtype=np.float32)
         x = self.channel.process(self.shifter.process(iq[:usable]))
+        self.channel_samples = x
+        if x.size:
+            self.power = float(np.mean(x.real * x.real + x.imag * x.imag))
         if not self.locked:
             # Acquisition: the average phase step between samples. Biased by
             # whatever the data does, but close enough to find a sync word,
@@ -1115,8 +1207,7 @@ class P25Receiver:
         self.offset_hz = float(offset_hz)
         self.stream = _SymbolStream(sample_rate, offset_hz)
         self.decoder = P25Decoder()
-        template = np.repeat(SYNC_LEVELS, SPS)
-        self._template = (template / np.linalg.norm(template)).astype(np.float32)
+        self._template = sync_template(SYNC_LEVELS)
         self.reset()
 
     def reset(self) -> None:
@@ -1224,9 +1315,7 @@ class P25Receiver:
         span = self._soft[max(0, start) : end + self._template.size - 1]
         if span.size < self._template.size:
             return None
-        corr = np.correlate(span, self._template, mode="valid")
-        energy = np.convolve(span * span, np.ones(self._template.size), mode="valid")
-        score = corr / np.sqrt(np.maximum(energy, 1e-12))
+        score = sync_scores(span, self._template)
         above = np.flatnonzero(score > SYNC_THRESHOLD)
         if above.size == 0:
             return None
@@ -1238,23 +1327,11 @@ class P25Receiver:
         return max(0, start) + best
 
     def _symbols(self, at: float, count: int) -> np.ndarray:
-        positions = at + np.arange(count) * SPS
-        return np.interp(positions, np.arange(self._soft.size), self._soft)
+        return symbols_at(self._soft, at, count)
 
     def _anchor(self, hit: int) -> tuple[float, float, float]:
         """Refine a hunt hit on the sync: (position, scale, offset)."""
-        positions = hit + _TIMING_OFFSETS[:, None] + np.arange(SYNC_SYMBOLS) * SPS
-        heads = np.interp(positions, np.arange(self._soft.size), self._soft)
-        s = SYNC_LEVELS
-        s_mean = s.mean()
-        s_var = np.sum((s - s_mean) ** 2)
-        h_mean = heads.mean(axis=1)
-        scale = ((heads - h_mean[:, None]) * (s - s_mean)).sum(axis=1) / s_var
-        offset = h_mean - scale * s_mean
-        residual = ((heads - scale[:, None] * s - offset[:, None]) ** 2).sum(axis=1)
-        error = residual / np.maximum(scale * scale, 1e-9)
-        best = int(np.argmin(error))
-        return hit + float(_TIMING_OFFSETS[best]), float(scale[best]), float(offset[best])
+        return fit_sync(self._soft, hit, SYNC_LEVELS)
 
     def _header(
         self, hit: int, dibits: int
@@ -1271,7 +1348,7 @@ class P25Receiver:
             return None
         values = (self._symbols(at, dibits) - offset) / scale
         data = strip_status(values)
-        hard = np.where(data > 2, 1, np.where(data > 0, 0, np.where(data > -2, 2, 3)))
+        hard = hard_dibits(data)
         nid = 0
         for dibit in hard[SYNC_SYMBOLS : SYNC_SYMBOLS + NID_DIBITS]:
             nid = (nid << 2) | int(dibit)
@@ -1334,7 +1411,15 @@ class P25Receiver:
         last block it was handed was another channel.
         """
         self.reset()
-        soft = self.stream.process(iq)
+        return self.headers_from(self.stream.process(iq))
+
+    def headers_from(self, soft: np.ndarray) -> P25Sniff:
+        """`headers` on a block already put through the symbol stream.
+
+        For a look that reads more than P25 out of the same phase steps:
+        DMR is the same four-level FSK at the same symbol rate, so
+        `decode/dmr.py` reads its bursts from these very samples.
+        """
         self._soft = soft
         reach = HEADER_DIBITS * SPS + int(_TIMING_OFFSETS[-1]) + 1
         counts = {"control": 0, "voice": 0, "other": 0}

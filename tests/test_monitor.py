@@ -249,6 +249,30 @@ def test_a_control_channel_is_never_auditioned():
     assert watcher.choose_target() is None
 
 
+def test_a_channel_read_as_dmr_is_never_auditioned():
+    """Through FM a digital voice channel is a buzz, and an audition there can
+    only ever say data. The listening screen is where it is played."""
+    from bettersdr.decode.dmr import DmrSniff
+
+    digital = classify(
+        Detection(
+            center_hz=464_875_000,
+            bandwidth_hz=9_000.0,
+            peak_hz=464_875_000,
+            peak_dbfs=-5.0,
+            floor_dbfs=-30.0,
+        ),
+        dmr=DmrSniff(data=10, source="repeater"),
+    )
+    assert digital.digital_voice
+    watcher, _ = build()
+    for _ in range(3):
+        watcher.note_pass([digital, signal(155e6, snr_db=10.0)])
+    assert watcher.choose_target() == pytest.approx(155e6)
+    watcher.note_audition(155e6, verdict(voice.NOISE))
+    assert watcher.choose_target() is None
+
+
 def test_nothing_is_auditioned_when_listening_is_off():
     watcher, _ = build(listen=False)
     for _ in range(3):

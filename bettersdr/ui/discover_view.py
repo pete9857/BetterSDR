@@ -41,6 +41,7 @@ from . import results
 from .freq_manager import FrequencyManager
 from .levels import Level
 from .widgets.activitycard import ActivityCard
+from .widgets.flow import FlowLayout
 from .widgets.help import HelpButton, HelpLabel, label_for
 from .widgets.icons import glyph
 from .widgets.rangepicker import RangePicker, ranges_for
@@ -280,11 +281,13 @@ class DiscoverView(QWidget):
         The short list, and deliberately so: the handful of allocations worth
         putting in front of somebody who has never used a receiver. Expert
         swaps it for the whole dial - see `_range_picker`.
+
+        The row wraps rather than widening the window: laid side by side,
+        eleven chips were 1312 px of a window whose minimum is 900. See
+        `widgets/flow.py`.
         """
         holder = QWidget()
-        row = QHBoxLayout(holder)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(6)
+        row = FlowLayout(holder, spacing=6)
         self._bands = QButtonGroup(self)
         self._bands.setExclusive(True)
         # Each chip's level, by its index in the group. A chip is levelled
@@ -312,7 +315,6 @@ class DiscoverView(QWidget):
                 button.setChecked(True)
                 self._choice = bands
         self._bands.idClicked.connect(self._band_chosen)
-        row.addStretch(1)
         self._chip_holder = holder
         return holder
 

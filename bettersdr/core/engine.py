@@ -31,7 +31,7 @@ from ..audio.record import (
     timestamped_name,
 )
 from ..audio.repro import CallNote, ReproRadio, ReproSettings, ReproStatus
-from ..decode import hdradio
+from ..decode import dmrvoice, hdradio
 from ..decode.adsb import (
     FREQUENCY_HZ as ADSB_FREQUENCY_HZ,
 )
@@ -42,6 +42,8 @@ from ..decode.adsb import (
     AdsbReceiver,
     AdsbState,
 )
+from ..decode.dmr import DmrWatch
+from ..decode.dmrvoice import DmrStatus, SlotRule
 from ..decode.hdradio import (
     OCCUPIED_BANDWIDTH_HZ as HD_BANDWIDTH_HZ,
 )
@@ -239,6 +241,10 @@ class DisplayFrame:
     # it has not - a channel that is not one, one not yet looked at, or a
     # mode that is never one - and the screen shows nothing at all.
     p25: P25State | None = None
+    # The DMR channel being listened to, where the channel has been
+    # recognised as one (`dmr.DmrWatch`), and how its voice is being played.
+    # None means it has not, and the screen says nothing about DMR at all.
+    dmr: DmrStatus | None = None
     # Whether what just went to the sound card was two different channels.
     # Reported from the audio rather than from the pilot on purpose: audio
     # noise reduction mixes down, so a pilot-only flag would light the
@@ -471,6 +477,29 @@ class Engine:
         # narrow FM channels as the pager decoder, and it earns the same
         # stream the same way - by reading what it is for.
         self._p25_watch: ControlWatch | None = None
+        # The same question for DMR, asked beside it on the same channels.
+        # Once a channel is recognised, its voice is played by dsd-neo in
+        # place of the buzz the demodulator makes of it: the decoder, the
+        # channel cut out for it, which slot is heard, and whether its audio
+        # is what the sound card is open for - the monitor's question again,
+        # because a digital channel with nobody talking is silent.
+        # `digital_voice_enabled` is the user's *Play digital voice* and
+        # `dmr_slot` their choice of slot, None for whichever speaks first.
+        self._dmr_watch: DmrWatch | None = None
+        self.digital_voice_enabled = True
+        self.dmr_slot: int | None = None
+        self._dmr_voice: VoiceDecoder | None = None
+        self._dmr_channel: VoiceChannel | None = None
+        self._dmr_slots = SlotRule()
+        self._dmr_audible = False
+        # Why the decoder is not running where it was wanted. A start that
+        # failed would fail again on the next block, so it is not retried
+        # until something changes: a retune, the switch, or an install.
+        self._dmr_error = ""
+        self._dmr_refused = False
+        # Decoders being shut down off the DSP thread: stopping a child
+        # process can take a moment, and a retune should not wait for it.
+        self._retiring: list[threading.Thread] = []
         # Broadcast FM has been stereo since 1961 and the difference channel
         # is right there in the multiplex, so this is on by default too. It
         # costs nothing on any other mode, where no decoder is attached.
@@ -767,6 +796,10 @@ class Engine:
         if self._trunk_voice is not None:
             self._trunk_voice.stop()
             self._trunk_voice = None
+        if self._dmr_voice is not None:
+            self._dmr_voice.stop()
+            self._dmr_voice = None
+        self._join_retired(timeout=3.0)
         if self.reader is not None:
             self.reader.stop()
             self.reader = None
@@ -1014,6 +1047,25 @@ class Engine:
         """Read the text messages on a pager channel, POCSAG or FLEX."""
         self.pager_enabled = bool(enabled)
         self._commands.put(self._apply_pager)
+
+    def set_digital_voice(self, enabled: bool) -> None:
+        """Play a DMR channel's voice through the decoder, or its raw sound.
+
+        On by default. Off is for anybody who wants to hear the signal
+        itself; the channel is still recognised and the screen still says
+        what it is.
+        """
+        self.digital_voice_enabled = bool(enabled)
+        self._commands.put(self._retry_digital_voice)
+
+    def set_dmr_slot(self, slot: int | None) -> None:
+        """Hear only one slot of a DMR channel, counted from 0, or None for either."""
+        self.dmr_slot = None if slot is None else int(slot) & 1
+        self._commands.put(self._apply_dmr_slot)
+
+    def voice_installed(self) -> None:
+        """The decoder has just been set up: try it again where it was missing."""
+        self._commands.put(self._retry_digital_voice)
 
     def set_hd(self, enabled: bool) -> None:
         """Listen to the digital programme instead of the analog one.
@@ -1584,6 +1636,7 @@ class Engine:
         # listening to, and the HD window is the least representative one the
         # app ever holds.
         self._end_hd()
+        self._end_dmr_voice()
         self._end_pager_stream()
         self._resume_hz = self.center_hz
         self._resume_rate = self.sample_rate
@@ -1815,6 +1868,7 @@ class Engine:
         if self.reader is None:
             return
         self._end_hd()
+        self._end_dmr_voice()
         self._end_pager_stream()
         self._monitor_resume_rate = self.sample_rate
         self._monitor = monitor
@@ -2173,6 +2227,7 @@ class Engine:
         # what comes back has to be the window that was being listened
         # through, not the one HD Radio was borrowing.
         self._end_hd()
+        self._end_dmr_voice()
         self._end_pager_stream()
         self._adsb_resume_rate = self.sample_rate
         # ADS-B is 1 Mbit/s and the pulses are half a microsecond, so this is
@@ -2364,6 +2419,7 @@ class Engine:
         # before the Listen that queued this has cleared it.
         self._trunk_wanted.set()
         self._end_hd()
+        self._end_dmr_voice()
         self._end_pager_stream()
         self._trunk_resume_rate = self.sample_rate
         self._trunk_resume_offset = self.front.offset_hz
@@ -2646,7 +2702,7 @@ class Engine:
         if receiver is None or self.reader is None:
             return
         setup = VoiceSetup(
-            phase=PHASE_2 if target.tdma else PHASE_1,
+            mode=PHASE_2 if target.tdma else PHASE_1,
             wacn=state.wacn,
             system_id=state.system_id,
             nac=state.nac,
@@ -3096,54 +3152,73 @@ class Engine:
             self._pager = PagerReceiver(self._demod.if_rate)
         if hasattr(self._demod, "data_sink"):
             self._demod.data_sink = self._pager
-        self._apply_p25_watch()
+        self._apply_watches()
         self._apply_pager_stream()
 
-    def _apply_p25_watch(self) -> None:
-        """Watch the channel for a trunked control channel, or stop, on the DSP thread.
+    def _apply_watches(self) -> None:
+        """Watch for a control channel and for DMR, or stop, on the DSP thread.
 
         On a narrow FM channel only - what a control channel is tuned as,
-        and what tuning into either trunked band chooses by itself - and on
-        a window the channel rate divides, which is every rate the app
-        offers. Not switchable: a look every two seconds is a fraction of a
-        percent of a core, and the reading that follows happens only on a
-        control channel, where the alternative is a buzz with nothing said.
+        what tuning into either trunked band chooses by itself, and what
+        every two-way band is - and on a window the channel rate divides,
+        which is every rate the app offers. Not switchable: a look every two
+        seconds is a fraction of a percent of a core each, and what follows
+        happens only on a channel that is one, where the alternative is a
+        buzz with nothing said.
+
+        A DMR channel's decoder was started for the channel as cut out of
+        this window, so a new window, or none, is a new decoder.
         """
         wanted = (
             getattr(self._demod, "mode", "") == "nfm"
             and 6_000.0 <= self._demod.bandwidth_hz <= 25_000.0
             and self.sample_rate % P25_CHANNEL_RATE_HZ == 0
         )
+        rate = float(self.sample_rate)
         if not wanted:
             self._p25_watch = None
-        elif (
-            self._p25_watch is None
-            or self._p25_watch.sample_rate != float(self.sample_rate)
-        ):
+            if self._dmr_watch is not None:
+                self._dmr_watch = None
+                self._end_dmr_voice()
+            return
+        if self._p25_watch is None or self._p25_watch.sample_rate != rate:
             self._p25_watch = ControlWatch(self.sample_rate)
+        if self._dmr_watch is None or self._dmr_watch.sample_rate != rate:
+            self._dmr_watch = DmrWatch(self.sample_rate)
+            self._end_dmr_voice()
 
     def _reset_pager(self) -> None:
         if self._pager is not None:
             self._pager.reset()
         if self._p25_watch is not None:
             self._p25_watch.reset()
+        if self._dmr_watch is not None:
+            self._dmr_watch.reset()
+        # A new frequency is a new channel, and a new decoder if it is DMR.
+        self._end_dmr_voice()
+        self._dmr_refused = False
+        self._dmr_error = ""
         # A new frequency is a channel that has not yet earned the stream.
         self._apply_pager_stream()
 
     def _pager_stream_wanted(self) -> bool:
         """Whether the reader should be streaming for the listening path's decoders.
 
-        The pager decoder's and the control-channel watch's: only once the
-        channel has been shown to carry FLEX, or to be a control channel,
-        and only while the radio is nobody else's. A sweep and a monitor
+        The pager decoder's, the control-channel watch's and a DMR
+        channel's decoder's: only once the channel has been shown to carry
+        FLEX, to be a control channel, or to be DMR worth playing - block
+        reads lost 3.5-7% of a DMR channel's bursts even unloaded - and only
+        while the radio is nobody else's. A sweep and a monitor
         session retune constantly, and a stream that has to be torn down
         around every command would make each step dearer; the aircraft
         screen, HD Radio and a trunked session each hold the radio in a mode
         where neither is fed, and HD and a trunked session run a stream of
         their own.
         """
-        earned = (self._pager is not None and self._pager.flex_heard) or (
-            self._p25_watch is not None and self._p25_watch.recognised
+        earned = (
+            (self._pager is not None and self._pager.flex_heard)
+            or (self._p25_watch is not None and self._p25_watch.recognised)
+            or self._dmr_voice is not None
         )
         return (
             earned
@@ -3181,6 +3256,192 @@ class Engine:
         self._pager_stream = False
         if self.reader is not None:
             self.reader.set_gapless(False)
+
+    # -- the listening path, and a DMR channel's voice, on the DSP thread ----
+
+    def _listen(self, iq: np.ndarray) -> np.ndarray:
+        """One block of the listening path: the audio to play, before the volume.
+
+        The demodulator always runs - the meter, the squelch and the pager
+        tap read it - and so do the watches, on the window as the
+        demodulator saw it, after the front end, so the channel listened to
+        is at its centre. On a DMR channel being played, the decoder's
+        audio takes the demodulator's place in front of the audio chain,
+        where HD Radio's does, so volume, mute, the AGC and the recorder
+        follow it with no code of their own; the demodulator's is set aside.
+        """
+        demodulated = self._demod.process(iq)
+        if self._p25_watch is not None:
+            self._p25_watch.feed(iq)
+        if self._dmr_watch is not None:
+            self._dmr_watch.feed(iq)
+        voice = self._digital_voice(iq)
+        if (
+            self._pager is not None
+            or self._p25_watch is not None
+            or self._dmr_watch is not None
+        ):
+            # The block just demodulated may have been the frame that proves
+            # this channel is FLEX, a control channel or DMR worth playing.
+            self._apply_pager_stream()
+        if voice is None:
+            return self.audio.body(demodulated)
+        return self.audio.body(voice) if voice.size else _NO_AUDIO
+
+    def _dmr_wanted(self) -> bool:
+        """Whether this channel's voice should be coming from the decoder.
+
+        A channel the air has confirmed is DMR, that is not a trunked
+        system's control channel - which is data, and plays nothing - with
+        the switch on and no failed start since anything changed.
+        """
+        watch = self._dmr_watch
+        reading = None if watch is None else watch.snapshot()
+        return (
+            self.digital_voice_enabled
+            and not self._dmr_refused
+            and reading is not None
+            and reading.playable
+        )
+
+    def _digital_voice(self, iq: np.ndarray) -> np.ndarray | None:
+        """The decoder's audio for one block, or None to play the demodulator.
+
+        Starts the decoder the first time the channel is worth playing and
+        stops it when it is not; an empty block is a decoder with nobody to
+        play, which is silence and not the buzz. Never blocks: a decoder
+        that has to go is stopped on a thread of its own (`_retire`).
+        """
+        watch = self._dmr_watch
+        if watch is None or not self._dmr_wanted():
+            if self._dmr_voice is not None:
+                self._end_dmr_voice()
+            return None
+        reading = watch.snapshot()
+        assert reading is not None
+        setup = dmrvoice.setup_for(reading)
+        decoder = self._dmr_voice
+        if decoder is not None and not decoder.running:
+            self._refuse_dmr(decoder.snapshot().error or "The voice decoder stopped.")
+            return None
+        if decoder is None or decoder.setup != setup:
+            decoder = self._start_dmr_voice(setup)
+            if decoder is None:
+                return None
+        channel = self._dmr_channel
+        if channel is not None:
+            decoder.feed(channel.process(iq))
+        slots = decoder.slots()
+        decoder.play_slots(self._dmr_slots.step(slots))
+        block = decoder.audio()
+        if self._dmr_slots.silenced(slots):
+            block = _NO_AUDIO
+        if self._dmr_audible and not decoder.playing:
+            # A second of nothing: the transmission is over, and the sound
+            # card is let go on the next pass.
+            self._dmr_audible = False
+        return block
+
+    def _start_dmr_voice(self, setup: VoiceSetup) -> VoiceDecoder | None:
+        """A decoder for the channel listened to; None, with a reason, if not."""
+        self._end_dmr_voice()
+        decoder = VoiceDecoder(audio_rate=demod.AUDIO_RATE)
+        if not decoder.start(setup, self.dmr_slot):
+            self._refuse_dmr(
+                decoder.snapshot().error or "The voice decoder would not start."
+            )
+            return None
+        self._dmr_voice = decoder
+        # The listening path has already put the channel at the centre of
+        # its window, so the channel is cut out with no shift.
+        self._dmr_channel = VoiceChannel(float(self.sample_rate), 0.0)
+        self._dmr_slots = SlotRule(self.dmr_slot)
+        self._dmr_audible = False
+        self._dmr_error = ""
+        return decoder
+
+    def _refuse_dmr(self, message: str) -> None:
+        """Say why the decoder is not playing, and go back to the demodulator."""
+        self._dmr_error = message
+        self._dmr_refused = True
+        self._end_dmr_voice()
+
+    def _end_dmr_voice(self) -> None:
+        """Let the decoder go and play the demodulator again. Never blocks.
+
+        Called where `_end_hd` is, before anything borrows the radio, and
+        at every retune and every new window: a new channel is a new
+        decoder. The stream it earned is the caller's to give back.
+        """
+        decoder, self._dmr_voice = self._dmr_voice, None
+        self._dmr_channel = None
+        self._dmr_audible = False
+        self._dmr_slots = SlotRule(self.dmr_slot)
+        if decoder is not None:
+            self._retire(decoder)
+
+    def _retire(self, decoder: VoiceDecoder) -> None:
+        """Stop a decoder on a thread of its own, so the radio plays on meanwhile."""
+        thread = threading.Thread(target=decoder.stop, name="voice-stop", daemon=True)
+        thread.start()
+        self._retiring = [old for old in self._retiring if old.is_alive()]
+        self._retiring.append(thread)
+
+    def _join_retired(self, timeout: float | None = None) -> None:
+        """Wait for decoders still being stopped: none may outlive the app."""
+        for thread in self._retiring:
+            thread.join(timeout)
+        self._retiring = [old for old in self._retiring if old.is_alive()]
+
+    def _retry_digital_voice(self) -> None:
+        """Something changed that may let the decoder start: try again."""
+        self._dmr_refused = False
+        self._dmr_error = ""
+
+    def _apply_dmr_slot(self) -> None:
+        """The user's choice of slot, from the next block on, with no restart."""
+        self._dmr_slots.preferred = self.dmr_slot
+
+    def _dmr_status(self) -> DmrStatus | None:
+        """What the screen is told about a DMR channel, or None if it is not one."""
+        watch = self._dmr_watch
+        reading = None if watch is None else watch.snapshot()
+        if reading is None:
+            return None
+        decoder = self._dmr_voice
+        return DmrStatus(
+            reading=reading,
+            enabled=self.digital_voice_enabled,
+            voice=None if decoder is None else decoder.snapshot(),
+            slot=self._dmr_slots.playing,
+            audible=self._dmr_audible,
+            error=self._dmr_error,
+        )
+
+    def _dmr_call_note(self) -> CallNote | None:
+        """The notes' word for the transmission being played, as the decoder reads it.
+
+        The shape *Record calls* already writes, with the colour code where a
+        trunked call has its phase: a conventional channel's talkgroup means
+        something only on that channel, and the colour code is what tells
+        two repeaters on one frequency apart.
+        """
+        decoder = self._dmr_voice
+        slot = self._dmr_slots.playing
+        if decoder is None or slot is None:
+            return None
+        state = next((each for each in decoder.slots() if each.slot == slot), None)
+        if state is None or not state.active or state.talkgroup is None:
+            return None
+        return CallNote(
+            talkgroup=state.talkgroup,
+            radio=state.source,
+            frequency_hz=int(self.center_hz),
+            slot=slot,
+            mode=dmrvoice.DMR,
+            colour_code=state.colour_code,
+            alias=state.alias,
+        )
 
     def _apply_stereo(self) -> None:
         """Attach or detach the stereo decoder, on the DSP thread.
@@ -3295,7 +3556,7 @@ class Engine:
             settings, enabled=self._repro.settings.enabled
         )
 
-    def _service_repro(self, audio: np.ndarray) -> None:
+    def _service_repro(self, audio: np.ndarray, samples: int = 0) -> None:
         """Hand the recorder the block, with what the station says about it.
 
         Fed the audio from *before* the volume and the limiter - see
@@ -3324,7 +3585,26 @@ class Engine:
             return
         station = text = genre = artist = title = album = source = ""
         pi = None
-        if self._hd is not None:
+        squelch = self._demod.squelch
+        gate = None if squelch is None else squelch.is_open
+        call = None
+        mode = self.mode
+        if self._dmr_voice is not None:
+            # A DMR channel being played is gated by its voice, not by the
+            # analog squelch: the carrier of an idle repeater opens that,
+            # and nobody is talking. Each transmission gets a `call` line.
+            # Between transmissions the decoder says nothing at all, so the
+            # recorder is handed the silence the block stands for, as it is
+            # between a trunked system's calls - handed nothing, it would
+            # never see the hang run out and close the file.
+            gate = self._dmr_audible
+            call = self._dmr_call_note()
+            source = sessionlog.SOURCE_DMR
+            mode = dmrvoice.DMR
+            if not gate and not audio.size and samples:
+                frames = int(round(samples * demod.AUDIO_RATE / self.sample_rate))
+                audio = np.zeros(frames, dtype=np.float32)
+        elif self._hd is not None:
             hd = self._hd.snapshot()
             station, genre = hd.name, hd.genre
             artist, title, album = hd.artist, hd.title, hd.album
@@ -3334,21 +3614,21 @@ class Engine:
             station, genre, pi = rds.name, rds.pty_name, rds.pi
             text = rds.text if rds.text_steady else ""
             source = sessionlog.SOURCE_RDS
-        squelch = self._demod.squelch
         repro.feed(
             audio,
-            squelch_open=None if squelch is None else squelch.is_open,
+            squelch_open=gate,
             center_hz=float(self.center_hz),
             station=station,
             radio_text=text,
             genre=genre,
             pi=pi,
-            mode=self.mode,
+            mode=mode,
             bandwidth_hz=float(self._demod.bandwidth_hz),
             artist=artist,
             title=title,
             album=album,
             source=source,
+            call=call,
         )
 
     # -- recording calls, on the DSP thread ------------------------------------
@@ -3531,13 +3811,16 @@ class Engine:
             # session rather than assumed from the fact that one is running.
             # A trunked session is the monitor's question again: parked while
             # it reads the control channel, which is data, and open for as
-            # long as a call is playing.
+            # long as a call is playing. So is a DMR channel being played:
+            # the decoder writes nothing between transmissions, and a sound
+            # card left open over that would count an underrun a block.
             parked = (
                 self.probing
                 or self._adsb is not None
                 or (self._trunk is not None and not self._trunk_playing)
                 or (self._hd is not None and not self._hd_acquired)
                 or (self._monitor is not None and not self._monitor_playing)
+                or (self._dmr_voice is not None and not self._dmr_audible)
             )
             if parked != self._sink_parked:
                 self._sink_parked = parked
@@ -3617,20 +3900,22 @@ class Engine:
                         sink.start()
                     sink.write(audio)
             else:
-                body = self.audio.body(self._demod.process(iq))
+                body = self._listen(iq)
                 audio = self.audio.output(body)
                 self._stereo_out = audio.ndim > 1 and audio.shape[1] > 1
-                sink.write(audio)
-                if self._p25_watch is not None:
-                    # The window as the demodulator saw it, after the front
-                    # end, so the channel listened to is at its centre.
-                    self._p25_watch.feed(iq)
-                if self._pager is not None or self._p25_watch is not None:
-                    # The block just demodulated may have been the frame
-                    # that proves this channel is FLEX, or a control channel.
-                    self._apply_pager_stream()
+                if self._dmr_voice is None:
+                    sink.write(audio)
+                elif audio.size:
+                    # A digital channel's first audio after a quiet spell.
+                    # Unparked here, as HD's first audio is, so the block
+                    # that ended the wait is heard rather than thrown away.
+                    if not self._dmr_audible:
+                        self._dmr_audible = True
+                        self._sink_parked = False
+                        sink.start()
+                    sink.write(audio)
             self._service_recorders(raw, audio)
-            self._service_repro(body)
+            self._service_repro(body, len(iq))
 
             capture = self._capture
             if capture is not None:
@@ -3719,6 +4004,7 @@ class Engine:
                         if listening and self._p25_watch is not None
                         else None
                     ),
+                    dmr=self._dmr_status() if listening else None,
                     stereo=self._stereo_out,
                     stereo_blend=(
                         1.0 if self._stereo is None else self._stereo.blend

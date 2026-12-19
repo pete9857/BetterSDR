@@ -16,8 +16,9 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from bettersdr.decode.dmr import DmrSniff, Look
 from bettersdr.decode.p25 import P25Sniff
-from bettersdr.scan.classifier import CONTROL_CHANNEL
+from bettersdr.scan.classifier import CONTROL_CHANNEL, DIGITAL_CONTROL, DIGITAL_RADIO
 from bettersdr.scan.sweeper import (
     DEFAULT_OVERLAP,
     EDGE_GUARD,
@@ -29,7 +30,7 @@ from bettersdr.scan.sweeper import (
     usable_span,
 )
 
-from . import synth, synth_p25
+from . import synth, synth_dmr, synth_p25
 
 RATE = 2_400_000
 FM_LOW, FM_HIGH = 88_000_000, 108_000_000
@@ -514,13 +515,16 @@ def test_a_scan_of_the_trunked_band_names_its_control_channel(seed):
 class _Sniffs:
     """Stands in for the sniffer: hands back a script of answers in turn."""
 
-    def __init__(self, *answers: P25Sniff) -> None:
+    def __init__(self, *answers: P25Sniff | DmrSniff) -> None:
         self.answers = list(answers)
         self.asked = 0
 
-    def sniff(self, iq, sample_rate, offset_hz) -> P25Sniff:
+    def look(self, iq, sample_rate, offset_hz) -> Look:
         self.asked += 1
-        return self.answers.pop(0) if self.answers else P25Sniff()
+        answer = self.answers.pop(0) if self.answers else P25Sniff()
+        if isinstance(answer, DmrSniff):
+            return Look(P25Sniff(), answer)
+        return Look(answer, DmrSniff())
 
 
 def test_a_control_channel_read_on_one_pass_stays_read():
@@ -550,3 +554,59 @@ def test_a_sweep_can_be_told_not_to_look():
     air = synth.Air({CONTROL_HZ: synth.nfm_station(0.4)})
     run_sweep(sweeper, air, settle_s=0.0, sleep=lambda _: None)
     assert sweeper._sniffer.asked == 0
+
+
+# -- DMR ---------------------------------------------------------------------
+
+DMR_LOW, DMR_HIGH = 452_000_000, 455_000_000
+DMR_REPEATER_HZ = 452_275_000
+DMR_CONTROL_HZ = 454_206_250
+ANALOG_HZ = 453_500_000
+
+
+def _dmr_air(seed: int = 0) -> synth.Air:
+    repeater = synth_dmr.conventional(4.0, colour_code=13, seed=seed)
+    control = synth_dmr.control_channel(4.0, synth_dmr.aloha())
+    return synth.Air(
+        {
+            DMR_REPEATER_HZ: synth_dmr.on_air(repeater, seed=seed),
+            DMR_CONTROL_HZ: synth_dmr.on_air(control, seed=seed + 100),
+            ANALOG_HZ: synth.nfm_station(0.3),
+        },
+        seed=seed,
+    )
+
+
+@pytest.mark.parametrize("seed", [0, 1])
+def test_a_scan_names_a_dmr_repeater_and_a_dmr_control_channel(seed):
+    sweeper = Sweeper(DMR_LOW, DMR_HIGH, RATE)
+    result = run_sweep(sweeper, _dmr_air(seed), settle_s=0.0, sleep=lambda _: None)
+    found = {round(signal.frequency_hz): signal for signal in result.signals}
+
+    repeater = found[DMR_REPEATER_HZ]
+    assert repeater.label == DIGITAL_RADIO and repeater.certain
+    assert repeater.digital_voice
+    assert repeater.dmr is not None and repeater.dmr.colour_code == 13
+
+    control = found[DMR_CONTROL_HZ]
+    assert control.label == DIGITAL_CONTROL
+    assert control.data_only and not control.trunk_control
+
+    analog = found[ANALOG_HZ]
+    assert analog.dmr is None and analog.label == "Public Safety"
+
+
+def test_a_dmr_reading_adds_up_across_passes():
+    """Each pass's look is a few bursts; the sweep keeps all of them."""
+    sweeper = Sweeper(452_000_000, 453_000_000, RATE)
+    one = DmrSniff(data=2, colour_codes=(0,) * 13 + (2, 0, 0), source="repeater")
+    named = DmrSniff(data=1, csbks=1, colour_codes=(0,) * 13 + (1, 0, 0),
+                     source="repeater", systems=(1, 0, 0))
+    sweeper._sniffer = _Sniffs(one, named, DmrSniff())
+    air = synth.Air({DMR_REPEATER_HZ: synth.nfm_station(0.4)})
+    result = run_sweep(sweeper, air, settle_s=0.0, sleep=lambda _: None)
+
+    (signal,) = [s for s in result.signals if abs(s.frequency_hz - DMR_REPEATER_HZ) < 5e3]
+    assert signal.dmr is not None
+    assert signal.dmr.data == 3
+    assert signal.dmr.system == "capacity-plus"

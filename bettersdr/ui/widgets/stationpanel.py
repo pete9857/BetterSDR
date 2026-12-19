@@ -62,6 +62,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ...decode.dmr import CAPACITY_PLUS, CONNECT_PLUS, DIRECT, RADIO, TIER_III
+from ...decode.dmrvoice import DmrStatus
 from ...decode.hdradio import HdState
 from ...decode.rds import RdsState
 from ...dsp.stereo import BLEND_MONO_FLOOR
@@ -81,6 +83,8 @@ BADGE_HD_IDLE = "badgeHdIdle"
 BADGE_STEREO = "badgeStereo"
 BADGE_MONO = "badgeMono"
 BADGE_TRAFFIC = "badgeTraffic"
+BADGE_DIGITAL = "badgeDigital"
+BADGE_DIGITAL_IDLE = "badgeDigitalIdle"
 
 # What each badge is *about*, as opposed to what it currently says. STEREO and
 # MONO are two answers to one question and must never be on screen together,
@@ -89,10 +93,12 @@ BADGE_TRAFFIC = "badgeTraffic"
 SLOT_HD = "hd"
 SLOT_STEREO = "stereo"
 SLOT_TRAFFIC = "traffic"
+SLOT_DIGITAL = "digital"
 
 # Left to right, in the order they are worth reading: what is being decoded,
-# then how it sounds, then what is happening this minute.
-SLOT_ORDER = (SLOT_HD, SLOT_STEREO, SLOT_TRAFFIC)
+# then how it sounds, then what is happening this minute. A digital radio
+# channel is the first question too, and never on the same channel as HD.
+SLOT_ORDER = (SLOT_DIGITAL, SLOT_HD, SLOT_STEREO, SLOT_TRAFFIC)
 
 # How long a badge keeps its place. Both a floor on how briefly one can appear
 # and a delay on it going away, because the measurements behind them are made
@@ -109,6 +115,8 @@ HOLD_SECONDS = 2.0
 # the same failure `tests/test_learn.py` guards the control panel against.
 TOPIC_RDS = "rds"
 TOPIC_HD = "hd-radio"
+TOPIC_DIGITAL = "digital-voice"
+TOPIC_SLOTS = "dmr-slots"
 
 # What the source says at Simple. The acronym is the searchable word and it is
 # what the control that switches this on is called, but neither is any use to
@@ -149,6 +157,14 @@ QLabel#badgeMono {
 }
 QLabel#badgeTraffic {
     color: #0b0e13; background: #c9a33a; border: 1px solid #c9a33a;
+    border-radius: 3px; padding: 1px 6px; font-size: 10px; font-weight: 700;
+}
+QLabel#badgeDigital {
+    color: #0b0e13; background: #b48cff; border: 1px solid #b48cff;
+    border-radius: 3px; padding: 1px 6px; font-size: 10px; font-weight: 700;
+}
+QLabel#badgeDigitalIdle {
+    color: #b48cff; background: transparent; border: 1px solid #4f3f73;
     border-radius: 3px; padding: 1px 6px; font-size: 10px; font-weight: 700;
 }
 """
@@ -288,6 +304,31 @@ def traffic_badge(rds: RdsState | None) -> Badge | None:
     return None
 
 
+def digital_badge(dmr: DmrStatus | None, level: Level = Level.SIMPLE) -> Badge | None:
+    """The digital radio flag: being played, or only recognised.
+
+    The HD badge's rule. Filled while the decoder's voice is what the
+    speakers are playing; hollow while the channel is known to be digital
+    and is not being played - nobody talking, no decoder, the switch off,
+    an encrypted call or a control channel. Named DMR from Standard, where
+    the acronym is the searchable word, and DIGITAL before it.
+    """
+    if dmr is None:
+        return None
+    text = "DMR" if level >= Level.STANDARD else "DIGITAL"
+    if dmr.audible:
+        return Badge(
+            text, BADGE_DIGITAL, SLOT_DIGITAL, "Playing the voice on this channel."
+        )
+    return Badge(
+        text,
+        BADGE_DIGITAL_IDLE,
+        SLOT_DIGITAL,
+        "A digital radio channel. Its voice plays here when somebody talks, "
+        "with voice set up and Play digital voice on.",
+    )
+
+
 def caption_for(source: str, level: Level) -> str:
     """What the identity line opens with.
 
@@ -309,23 +350,29 @@ def station_info(
     stereo_blend: float = 1.0,
     hd_sidebands: bool = False,
     hd_summary: str = "",
+    dmr: DmrStatus | None = None,
+    voice_installed: bool = True,
 ) -> StationInfo:
     """What the panel should say about the station being listened to.
 
     The digital signal wins where there is one. It is the same station saying
     the same things over a channel with a checkword on it, and during an HD
     session the analog receiver is not running at all - so anything RDS had to
-    say is minutes old.
+    say is minutes old. A DMR channel is never a broadcast one, so the two
+    never meet.
     """
     badges = tuple(
         badge
         for badge in (
+            digital_badge(dmr, level),
             hd_badge(hd, hd_sidebands, hd_summary),
             stereo_badge(stereo, stereo_blend),
             traffic_badge(rds),
         )
         if badge is not None
     )
+    if dmr is not None:
+        return _from_dmr(dmr, level, badges, voice_installed)
     if hd is not None and hd.running:
         return _from_hd(hd, level, badges)
     if rds is not None:
@@ -405,6 +452,116 @@ def _from_rds(rds: RdsState, level: Level, badges: tuple[Badge, ...]) -> Station
         text=text,
         waiting=waiting,
         quality=quality,
+        badges=badges,
+    )
+
+
+# A DMR channel's source and system, as the panel's first line names them.
+# Plain words at Simple; the kind of system, which is the searchable name,
+# from Standard.
+_DMR_WHO = {RADIO: "Radios on their way to a repeater", DIRECT: "Radios talking directly"}
+_DMR_SYSTEMS = {
+    CAPACITY_PLUS: "Capacity Plus trunked system",
+    TIER_III: "Capacity Max trunked system",
+    CONNECT_PLUS: "Connect Plus trunked system",
+}
+_OPEN_QUOTE = "\N{LEFT DOUBLE QUOTATION MARK}"
+_CLOSE_QUOTE = "\N{RIGHT DOUBLE QUOTATION MARK}"
+SHARED_CHANNEL = (
+    "One channel of a trunked system: calls on its other channels are not heard."
+)
+
+
+def dmr_name(dmr: DmrStatus, level: Level) -> str:
+    """Who is transmitting: the panel's name, for a DMR channel."""
+    reading = dmr.reading
+    if reading.control_channel:
+        return "Digital radio control channel" if level < Level.STANDARD else (
+            "Control channel"
+        )
+    if level < Level.STANDARD:
+        return "Digital two-way radio"
+    return _DMR_WHO.get(reading.source or "", "Repeater")
+
+
+def dmr_detail(dmr: DmrStatus, level: Level) -> str:
+    """The rest of the first line: the colour code and the system, from Standard."""
+    if level < Level.STANDARD:
+        return ""
+    parts = []
+    if dmr.colour_code is not None:
+        parts.append(f"Colour code {dmr.colour_code}")
+    system = _DMR_SYSTEMS.get(dmr.reading.system or "")
+    if system:
+        parts.append(system)
+    return JOIN.join(parts)
+
+
+def _slot_name(slot: int) -> str:
+    return f"slot {slot + 1}"
+
+
+def dmr_text(dmr: DmrStatus, level: Level, installed: bool = True) -> str:
+    """The panel's second line: who is talking, or why nothing is playing."""
+    reading = dmr.reading
+    if reading.control_channel:
+        return (
+            "Data, not anybody talking: the system sends its calls to other "
+            "channels, and BetterSDR does not follow this kind yet."
+        )
+    shared = f" {SHARED_CHANNEL}" if reading.system == CAPACITY_PLUS else ""
+    if not dmr.enabled:
+        return "Play digital voice is off, so what you hear is the signal itself."
+    if not installed:
+        return "Set up voice, under the controls, to hear what is said." + shared
+    if dmr.error:
+        return "The voice decoder is not running: the note under the controls says why."
+    voice = dmr.voice
+    if voice is None or not voice.connected:
+        return "Starting the voice decoder..."
+    talking = dmr.talking
+    heard = dmr.heard
+    if heard is None:
+        if talking and all(state.encrypted for state in talking):
+            return "An encrypted call: it cannot be played." + shared
+        return "Nobody talking at the moment." + shared
+    if level < Level.STANDARD:
+        if len(talking) > 1:
+            return "Somebody is talking. Another conversation is on the channel too."
+        return "Somebody is talking."
+    parts = []
+    if heard.talkgroup is not None:
+        parts.append(f"Talkgroup {heard.talkgroup}")
+    if heard.source is not None:
+        parts.append(f"radio {heard.source}")
+    if heard.alias:
+        parts.append(f"{_OPEN_QUOTE}{heard.alias}{_CLOSE_QUOTE}")
+    parts.append(_slot_name(heard.slot))
+    line = JOIN.join(parts)
+    busy = [state for state in talking if state.slot != heard.slot]
+    if busy:
+        other = busy[0]
+        what = "an encrypted call" if other.encrypted else "busy too"
+        line += f"{JOIN}{_slot_name(other.slot).capitalize()} {what}"
+    return line[:1].upper() + line[1:]
+
+
+def _from_dmr(
+    dmr: DmrStatus, level: Level, badges: tuple[Badge, ...], installed: bool = True
+) -> StationInfo:
+    """The panel on a DMR channel.
+
+    Who is transmitting is the first line, as a station's name would be; the
+    colour code and the system follow it from Standard, the same progressive
+    disclosure the cards use. The second line is what is being said. The
+    source links to the article on digital radio.
+    """
+    return StationInfo(
+        name=dmr_name(dmr, level),
+        caption=caption_for("DMR", level),
+        topic=TOPIC_DIGITAL,
+        detail=dmr_detail(dmr, level),
+        text=dmr_text(dmr, level, installed),
         badges=badges,
     )
 
@@ -715,6 +872,8 @@ class StationPanel(QFrame):
 
 
 __all__ = [
+    "BADGE_DIGITAL",
+    "BADGE_DIGITAL_IDLE",
     "BADGE_HD",
     "BADGE_HD_IDLE",
     "BADGE_MONO",
@@ -723,17 +882,25 @@ __all__ = [
     "HOLD_SECONDS",
     "JOIN",
     "PLAIN_CAPTION",
+    "SHARED_CHANNEL",
+    "SLOT_DIGITAL",
     "SLOT_HD",
     "SLOT_ORDER",
     "SLOT_STEREO",
     "SLOT_TRAFFIC",
+    "TOPIC_DIGITAL",
     "TOPIC_HD",
     "TOPIC_RDS",
+    "TOPIC_SLOTS",
     "Badge",
     "BadgeHold",
     "StationInfo",
     "StationPanel",
     "caption_for",
+    "digital_badge",
+    "dmr_detail",
+    "dmr_name",
+    "dmr_text",
     "hd_badge",
     "station_info",
     "stereo_badge",

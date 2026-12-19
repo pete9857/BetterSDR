@@ -40,7 +40,11 @@ bands:
       International broadcasts and long-distance stations. Signals here can
       cross oceans by bouncing between the ground and the upper atmosphere.
 
+  # A chip at every level: "trucker CB" is a thing a beginner goes looking
+  # for by name. The whole band is 440 kHz, so a sweep is one step, and 27 MHz
+  # is far enough above 0 Hz that `safe_sample_rate` leaves the window alone.
   - name: CB Radio
+    scan: true
     start_hz: 26_965_000
     end_hz: 27_405_000
     mode: am
@@ -50,7 +54,9 @@ bands:
     colour: "#8a7a3a"
     description: >
       Citizens Band - short-range radio anyone may use without a licence,
-      popular with truck drivers.
+      popular with truck drivers. Busiest near a highway. On some days
+      stations hundreds of miles away come in too, bounced off the upper
+      atmosphere.
     channels:
       - hz: 26_965_000
         name: Channel 1
@@ -423,12 +429,20 @@ bands:
   # can separate, and each replaces an allocation of the same span. Most
   # VHF channels sit on a 7.5 or 15 kHz raster with older ones off it, so
   # that band has none; UHF is a clean 6.25 kHz from 450 MHz.
+  #
+  # Both ask for a 100 ms look, as do the walkie-talkie and 70 cm amateur
+  # bands, which carry DMR too. A DMR burst comes every 30 ms, so 50 ms
+  # confirms a channel nearly every time it is on the air, but naming its
+  # system takes a control block whole: off the air 50 ms looks named it
+  # 17-73% of the time and 100 ms looks 47-100%. Three to sixteen steps a
+  # band, so the longer look costs a fraction of a second to a pass.
   - name: Public Safety
     scan: true
     start_hz: 150_800_000
     end_hz: 156_000_000
     mode: nfm
     bandwidth_hz: 12_500
+    dwell_ms: 100
     icon: shield
     colour: "#a8705a"
     description: >
@@ -935,6 +949,7 @@ bands:
     end_hz: 450_000_000
     mode: nfm
     bandwidth_hz: 12_500
+    dwell_ms: 100
     icon: ham
     colour: "#4a8a5a"
     description: >
@@ -970,6 +985,7 @@ bands:
     end_hz: 462_500_000
     mode: nfm
     bandwidth_hz: 12_500
+    dwell_ms: 100
     raster_hz: 6_250
     raster_base_hz: 450_000_000
     icon: shield
@@ -977,7 +993,8 @@ bands:
     description: >
       Two-way radio shared by police, fire and ambulance with hospitals,
       shops, security firms and taxis. Some of it is still plain FM you can
-      listen to; much is now digital and sounds like a harsh buzz.
+      listen to. Much is now digital, which on its own is a harsh buzz;
+      with voice set up, the listening screen plays the commonest kind.
 
   - name: Walkie-Talkies
     scan: true
@@ -985,6 +1002,7 @@ bands:
     end_hz: 467_725_000
     mode: nfm
     bandwidth_hz: 12_500
+    dwell_ms: 100
     raster_hz: 12_500
     raster_base_hz: 462_562_500
     icon: walkie

@@ -72,6 +72,12 @@ DEFAULTS: dict[str, Any] = {
     # a pager one in the first place. Somebody who tunes across a paging
     # transmitter has no way of knowing there was a switch to go and find.
     "pager": True,
+    # Playing a digital two-way radio channel's voice through the decoder,
+    # where it is installed, instead of the buzz the channel makes on FM.
+    # On, for the same reason as the pager: nobody tuning across a DMR
+    # repeater knows there was a switch to go and find. Remembered because
+    # somebody who wants to hear the signal itself wants it every time.
+    "digital_voice": True,
     "stereo": True,
     # Fading a fringe station towards mono is a judgement about how
     # much hiss is worth how much separation, so it is remembered

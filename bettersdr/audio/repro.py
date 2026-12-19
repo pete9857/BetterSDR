@@ -290,18 +290,33 @@ class CallNote:
     # talkgroup with no name. The system never sends one, so this is the
     # user's word at the time of the call, written down beside the number.
     name: str = ""
+    # "" for a P25 call, whose `phase` says how it was carried; "dmr" for a
+    # DMR channel played on the listening screen, which has no phase and
+    # carries a colour code instead. `alias` is the talker alias a DMR radio
+    # sends, where one did: text its owner typed in, kept as a label.
+    mode: str = ""
+    colour_code: int | None = None
+    alias: str = ""
 
     def fields(self) -> dict[str, Any]:
-        fields = {
+        fields: dict[str, Any] = {
             "talkgroup": int(self.talkgroup),
             "radio": None if self.radio is None else int(self.radio),
             "frequency_hz": int(self.frequency_hz),
-            "phase": int(self.phase),
-            "slot": None if self.slot is None else int(self.slot),
-            "emergency": bool(self.emergency),
         }
+        if self.mode:
+            fields["mode"] = self.mode
+            fields["colour_code"] = (
+                None if self.colour_code is None else int(self.colour_code)
+            )
+        else:
+            fields["phase"] = int(self.phase)
+        fields["slot"] = None if self.slot is None else int(self.slot)
+        fields["emergency"] = bool(self.emergency)
         if self.name:
             fields["name"] = self.name
+        if self.alias:
+            fields["alias"] = self.alias
         return fields
 
 

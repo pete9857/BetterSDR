@@ -1534,7 +1534,9 @@ categories:
             dsd-neo, a free program written by other people, which the Trunked
             screen offers to fetch the first time - it says what it will
             download, how big it is and where it will go, and asks first. It
-            is the one thing BetterSDR ever downloads while it is running.
+            is the one thing BetterSDR ever downloads while it is running, and
+            it also plays [[digital-voice|digital two-way radio]] on the
+            listening screen.
           - >
             With Play calls on, the radio leaves the control channel the moment
             a call is announced, goes to the call's frequency, and plays it.
@@ -1565,7 +1567,8 @@ categories:
             or held from a card - and the skipped ones are listed beside Stop
             skipping. The sound comes out at the volume set on the Listen
             screen, and the Mute box there mutes it here too.
-        see: [trunked, talkgroups, p25-phases, encrypted-calls, monitor-mode]
+        see: [trunked, talkgroups, p25-phases, encrypted-calls, digital-voice,
+          monitor-mode]
 
       - slug: p25-phases
         title: Phase I and Phase II
@@ -1959,6 +1962,85 @@ categories:
             arrives it shows what it has with an ellipsis on the end rather
             than throwing the half away.
         see: [pager, pocsag, nfm]
+
+      - slug: digital-voice
+        title: Digital two-way radio
+        summary: >
+          Two-way radio that sends speech as numbers, why it sounds like a
+          buzz on an ordinary radio, and how BetterSDR plays it.
+        also: [dmr, digital mobile radio, mototrbo, nxdn, d-star, dstar, fusion,
+          system fusion, ysf, dpmr, digital voice, play digital voice,
+          set up voice, repeater, capacity plus, digital radio]
+        where: The station panel on the listening screen, when the channel is
+          one. Play digital voice is in Additional broadcast options, from
+          Standard upwards.
+        body:
+          - >
+            Most two-way radio used to be plain [[nfm|FM]]: tune to the channel
+            and you hear the person talking. Many businesses, schools,
+            hospitals and radio amateurs have since moved to digital radio,
+            which turns the voice into numbers before sending it. More
+            conversations fit on the air, and a weak signal stays clear rather
+            than fading into hiss. Through an ordinary radio, though, the
+            numbers are a harsh, steady buzz.
+          - >
+            There are four common kinds, and they do not understand one
+            another. DMR is the commonest, used by businesses and amateurs
+            alike; NXDN is mostly businesses; D-STAR and Fusion are mostly
+            radio amateurs. Each starts every burst with a pattern of its own,
+            and BetterSDR looks for DMR's on any narrow channel it is listening
+            to. The others are rarer, and it does not look for them yet.
+          - >
+            When it finds a DMR channel the station panel says so, and with
+            voice set up it plays what is said in place of the buzz. The
+            decoder is the one the Trunked screen uses - dsd-neo, a free
+            program written by other people, which BetterSDR offers to fetch
+            the first time and asks first. Between transmissions a digital
+            channel is silent: when nobody is talking there is nothing to
+            decode, not even hiss. Untick Play digital voice to hear the signal
+            itself instead.
+          - >
+            Some of what it finds will not play. [[encrypted-calls|Encrypted
+            calls]] are scrambled with a key BetterSDR does not have and will
+            not ask for, so they stay silent and the panel says so. A trunked
+            system's [[control-channel|control channel]] is data, and nobody
+            talks on it. And many DMR channels belong to a [[trunked]] system,
+            which the panel says too: its calls move between the system's
+            channels, so one channel listened to on its own plays only the
+            calls that land on it.
+        see: [dmr-slots, trunked, encrypted-calls, trunked-voice, nfm]
+
+      - slug: dmr-slots
+        title: Two conversations on one channel
+        summary: >
+          How a DMR channel carries two calls at once, which one BetterSDR
+          plays, and what the colour code is.
+        also: [slot, time slot, timeslot, ts1, ts2, slot 1, slot 2, slot to hear,
+          colour code, color code, tdma]
+        where: The station panel on the listening screen names the slot and
+          the colour code from Standard upwards. Slot to hear is in
+          Additional broadcast options, beside Play digital voice.
+        body:
+          - >
+            A DMR channel takes turns. Every 30 thousandths of a second the
+            repeater switches between two slots, and each carries a
+            conversation of its own, so one channel is two. Nobody notices,
+            because each radio only speaks in its own slot and the gaps are
+            too short to hear. [[p25-phases|P25 Phase II]] does the same.
+          - >
+            Two people talking at once in one ear is not something anybody can
+            follow, so BetterSDR plays one slot at a time. Whichever started
+            first keeps the channel until its call ends, and the panel says
+            when the other slot is busy too. From Standard, Slot to hear picks
+            one instead, and only that one is heard.
+          - >
+            The colour code is a number from 0 to 15 that a repeater sends with
+            everything it transmits. It is not a channel and not a secret: it
+            is how a radio tells its own repeater from a distant one on the
+            same frequency, which it would otherwise hear as well. The station
+            panel shows it from Standard, because it tells two repeaters apart
+            here too.
+        see: [digital-voice, p25-phases, trunked]
 
   - name: Recording and saving
     articles:

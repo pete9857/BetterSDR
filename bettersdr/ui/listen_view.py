@@ -60,6 +60,7 @@ from . import results
 from .freq_manager import FrequencyManager
 from .levels import Level
 from .widgets import colormaps, panel, viewspan
+from .widgets.digitalnotice import DigitalNotice
 from .widgets.frequency import FrequencyDisplay
 from .widgets.icons import glyph
 from .widgets.meter import SignalMeter
@@ -445,8 +446,10 @@ class ListenView(QWidget):
         # the controls is given opening sizes the once rather than every
         # frame - see `_refresh_pager`.
         self._pager_shown = False
-        # The same, for the word that this is a trunked control channel.
+        # The same, for the word that this is a trunked control channel,
+        # and for the offer to hear a digital channel's voice.
         self._trunk_shown = False
+        self._digital_shown = False
         # The GainChoice currently shown in the spin box, so the display
         # can follow the engine re-picking without fighting the user.
         self._shown_gain: GainChoice | None = None
@@ -700,13 +703,21 @@ class ListenView(QWidget):
         self.trunk_notice = TrunkNotice(self.level)
         self.trunk_notice.openRequested.connect(self.trunkRequested.emit)
         self.trunk_notice.helpRequested.connect(self.helpRequested.emit)
+        # And the offer to hear a digital channel's voice, which needs a
+        # button the station panel cannot hold: the decoder, fetched on
+        # request with the Trunked page's confirmation.
+        self.digital_notice = DigitalNotice(self.level)
+        self.digital_notice.helpRequested.connect(self.helpRequested.emit)
+        self.digital_notice.installed.connect(self.engine.voice_installed)
         self._column = QSplitter(Qt.Orientation.Vertical)
         self._column.addWidget(self.panel)
         self._column.addWidget(self.pager_log)
         self._column.addWidget(self.trunk_notice)
+        self._column.addWidget(self.digital_notice)
         self._column.setStretchFactor(0, 1)
         self._column.setStretchFactor(1, 0)
         self._column.setStretchFactor(2, 0)
+        self._column.setStretchFactor(3, 0)
         self._column.setCollapsible(0, False)
         self._column.setHandleWidth(2)
         return self._column
@@ -998,6 +1009,28 @@ class ListenView(QWidget):
             "are read, and the panel says which one the channel is running."
         )
         section.add_wide(self.pager, Level.STANDARD, topic="pager")
+
+        self.digital_voice = QCheckBox("Play digital voice")
+        self.digital_voice.setChecked(self.engine.digital_voice_enabled)
+        self.digital_voice.toggled.connect(self.engine.set_digital_voice)
+        self.digital_voice.setToolTip(
+            "Much two-way radio is digital now, which on its own is a harsh "
+            "buzz. When a channel is one BetterSDR can read, the voice decoder "
+            "plays what is said instead. Untick this to hear the signal itself."
+        )
+        section.add_wide(self.digital_voice, Level.STANDARD, topic="digital-voice")
+
+        self.dmr_slot = QComboBox()
+        self.dmr_slot.addItem("Whichever talks first", None)
+        self.dmr_slot.addItem("Slot 1 only", 0)
+        self.dmr_slot.addItem("Slot 2 only", 1)
+        self.dmr_slot.setToolTip(
+            "A digital channel can carry two conversations at once, one in each "
+            "slot. Only one is played at a time: the first to start, or the "
+            "one you pick here."
+        )
+        self.dmr_slot.currentIndexChanged.connect(self._dmr_slot_changed)
+        section.add("Slot to hear", self.dmr_slot, Level.STANDARD, topic="dmr-slots")
 
     def _build_repro_section(self) -> None:
         """Unattended recording of whatever comes out of this frequency.
@@ -1319,6 +1352,7 @@ class ListenView(QWidget):
         self.panel.set_level(level)
         self.pager_log.set_level(level)
         self.trunk_notice.set_level(level)
+        self.digital_notice.set_level(level)
         # The station panel says more from Standard up - the callsign behind
         # the name, and where the name came from - and more again at Expert,
         # where it carries how well the subcarrier is being read.
@@ -1385,6 +1419,7 @@ class ListenView(QWidget):
         self.ppm.setValue(int(settings["ppm"]))
         self.rds.setChecked(bool(settings["rds"]))
         self.pager.setChecked(bool(settings["pager"]))
+        self.digital_voice.setChecked(bool(settings["digital_voice"]))
         self.stereo.setChecked(bool(settings["stereo"]))
         self.stereo_blend.setChecked(bool(settings["stereo_blend"]))
         self.hd.setChecked(bool(settings["hd"]) and self._hd_available)
@@ -1424,6 +1459,7 @@ class ListenView(QWidget):
             ppm=self.ppm.value(),
             rds=self.rds.isChecked(),
             pager=self.pager.isChecked(),
+            digital_voice=self.digital_voice.isChecked(),
             stereo=self.stereo.isChecked(),
             stereo_blend=self.stereo_blend.isChecked(),
             hd=self.hd.isChecked(),
@@ -2126,6 +2162,26 @@ class ListenView(QWidget):
                 [max(1, sizes[0] - height), sizes[1], height]
             )
 
+    def _refresh_digital(self, frame: DisplayFrame) -> None:
+        """Offer to set up the voice decoder on a digital channel that has none.
+
+        Sized when it first appears, from the controls above it, as the
+        control-channel notice is.
+        """
+        self.digital_notice.update_state(frame.dmr)
+        shown = not self.digital_notice.isHidden()
+        if shown == self._digital_shown:
+            return
+        self._digital_shown = shown
+        if shown:
+            sizes = self._column.sizes()
+            total = max(1, sum(sizes))
+            height = min(self.digital_notice.sizeHint().height(), total // 3)
+            self._column.setSizes([max(1, sizes[0] - height), *sizes[1:3], height])
+
+    def _dmr_slot_changed(self) -> None:
+        self.engine.set_dmr_slot(self.dmr_slot.currentData())
+
     def _refresh_recording(self) -> None:
         """Follow the engine rather than assume the button is the truth.
 
@@ -2335,6 +2391,9 @@ class ListenView(QWidget):
             self._apply_band_defaults(self.engine.center_hz, force=True)
         self._sync_gain()
         self._sync_save_button()
+        # The Trunked screen may have set the voice decoder up, or taken it
+        # away, while this screen was out of sight.
+        self.digital_notice.refresh()
         # The radio has been on this frequency all along - the user has only
         # come back to watching it - so this opens a visit rather than
         # continuing one, and a station listened to across two trips to the
@@ -2396,6 +2455,7 @@ class ListenView(QWidget):
             self._update_status(frame)
             self._refresh_pager(frame)
             self._refresh_trunk(frame)
+            self._refresh_digital(frame)
             # After `_update_status`, which is where `_station_name` is set
             # from whichever decoder found it. A name read off the air is
             # what turns "94.9 MHz" in the recent list into "KUOW".
@@ -2505,6 +2565,8 @@ class ListenView(QWidget):
             stereo_blend=frame.stereo_blend,
             hd_sidebands=sidebands,
             hd_summary=summary,
+            dmr=frame.dmr,
+            voice_installed=self.digital_notice.installer.state.installed is not None,
         )
         self.station.set_info(info)
         self.station.setVisible(info.present)

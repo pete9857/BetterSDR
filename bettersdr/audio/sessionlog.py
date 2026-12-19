@@ -74,6 +74,10 @@ SOURCE_HD = "hd"
 # is the talkgroup each call is on, and that is what `station` carries in a
 # recording made on the Trunked screen.
 SOURCE_P25 = "p25"
+# A DMR channel played on the listening screen. It names no station either:
+# what it names is the talkgroup, the radio and the colour code of each
+# transmission, in `call` lines.
+SOURCE_DMR = "dmr"
 # A trunked call began: which talkgroup, from which radio, on which frequency,
 # as the control channel announced it. Written at the start of every
 # transmission, just after the squelch line that opens it, because a reply on

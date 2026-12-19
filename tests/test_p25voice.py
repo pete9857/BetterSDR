@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from bettersdr.decode import p25voice
+from bettersdr.decode import dsdneo
 from bettersdr.decode.p25voice import (
     PHASE_1,
     PHASE_2,
@@ -160,14 +160,14 @@ def test_two_channels_are_recognised_from_the_audio_either_way():
     one_ear = np.column_stack((mono, np.zeros_like(mono))).ravel()
     for samples, channels in ((duplicated, 2), (one_ear, 2), (mono, 1)):
         # Started on the wrong guess every time: the audio has to correct it.
-        layout = p25voice._Layout(3 - channels)
+        layout = dsdneo._Layout(3 - channels)
         layout.observe(samples)
         assert layout.decided
         assert layout.channels == channels
 
 
 def test_silence_decides_nothing():
-    layout = p25voice._Layout(2)
+    layout = dsdneo._Layout(2)
     layout.observe(np.zeros(4_000, dtype="<i2"))
     assert not layout.decided and layout.channels == 2
 
@@ -297,10 +297,87 @@ def test_a_program_windows_refuses_is_reported_in_setups_words(monkeypatch):
         error.winerror = 4551
         raise error
 
-    monkeypatch.setattr(p25voice.subprocess, "Popen", refuse)
+    monkeypatch.setattr(dsdneo.subprocess, "Popen", refuse)
     decoder = VoiceDecoder(path=Path("C:/nowhere/dsd-neo.exe"))
     assert not decoder.start(VoiceSetup(PHASE_1, nac=0x293))
     error = decoder.snapshot().error
     assert "Windows would not start dsd-neo.exe" in error
     assert "Smart App Control" in error
     assert decoder._run_dir is None
+
+
+# -- DMR, for the listening screen ---------------------------------------------
+
+
+def test_the_command_line_for_dmr():
+    normal = command("dsd-neo.exe", VoiceSetup(dsdneo.DMR), 5000)
+    assert "-fs" in normal and "-xr" not in normal
+    assert "-X" not in normal and "-f1" not in normal
+    assert normal[normal.index("-V") + 1] == "3"
+    inverted = command("dsd-neo.exe", VoiceSetup(dsdneo.DMR, inverted=True), 5000)
+    assert "-xr" in inverted
+
+
+def test_a_dmr_call_line_carries_its_colour_code_and_nothing_else_does():
+    (slot,) = read_call(
+        {
+            "type": "call",
+            "slots": [
+                {"slot": 1, "state": 2, "tg_id": 9, "src_id": 31,
+                 "receive_kind": 1, "receive_value": 13, "receive_known": True},
+            ],
+        }
+    )
+    assert (slot.slot, slot.talkgroup, slot.colour_code) == (1, 9, 13)
+    # An NXDN RAN, an unknown one and a value out of range are not colour codes.
+    for entry in (
+        {"receive_kind": 3, "receive_value": 5},
+        {"receive_kind": 1, "receive_value": 5, "receive_known": False},
+        {"receive_kind": 1, "receive_value": 16},
+    ):
+        (slot,) = read_call({"type": "call", "slots": [{"slot": 0, "state": 2, **entry}]})
+        assert slot.colour_code is None
+
+
+def test_a_talker_alias_is_read_out_of_an_event_row():
+    assert dsdneo.read_alias(
+        {"type": "event", "row": {"slot": 1, "alias": "  Unit 12\x07 "}}
+    ) == (1, "Unit 12")
+    assert dsdneo.read_alias({"type": "event", "row": {"slot": 1}}) is None
+    assert dsdneo.read_alias({"type": "call"}) is None
+
+
+def test_dmr_plays_in_its_mode_with_the_colour_code_and_the_alias(decoder, monkeypatch):
+    monkeypatch.setenv("FAKE_DSDNEO_TG", "9")
+    monkeypatch.setenv("FAKE_DSDNEO_SLOT", "1")
+    monkeypatch.setenv("FAKE_DSDNEO_CC", "13")
+    monkeypatch.setenv("FAKE_DSDNEO_ALIAS", "Unit 12")
+    assert decoder.start(VoiceSetup(dsdneo.DMR, inverted=True))
+    assert _wait(lambda: decoder.snapshot().api)
+    assert _wait(lambda: any(line.startswith("mode") for line in decoder.snapshot().log))
+    (mode,) = [line for line in decoder.snapshot().log if line.startswith("mode")]
+    assert "-fs" in mode and "-xr" in mode
+    audio = _feed_for(decoder, 1.0)
+    # Two channels read as two, so one second in is one second out.
+    assert audio.size == pytest.approx(48_000, rel=0.1)
+
+    def talking():
+        return [state for state in decoder.slots() if state.active]
+
+    assert _wait(lambda: bool(talking()) and talking()[0].alias == "Unit 12")
+    (state,) = talking()
+    assert (state.slot, state.talkgroup, state.colour_code) == (1, 9, 13)
+
+
+def test_a_dmr_slot_is_switched_over_the_link_without_a_restart(decoder):
+    assert decoder.start(VoiceSetup(dsdneo.DMR))
+    assert _wait(lambda: decoder.snapshot().api)
+    _feed_for(decoder, 0.2)
+    decoder.play_slots(1)
+    _feed_for(decoder, 0.2)
+    assert _wait(lambda: "slots 2" in decoder.snapshot().log)
+    # The call goes on: no reconnect, unlike a new trunked call.
+    assert "connected 2" not in decoder.snapshot().log
+    # Asked again for what it already plays, nothing is sent.
+    decoder.play_slots(1)
+    assert decoder.slot == 1

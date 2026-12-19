@@ -28,6 +28,7 @@ from .bandplan import DEFAULT_REGION, Band, find
 from .detector import Detection
 
 if TYPE_CHECKING:
+    from ..decode.dmr import DmrSniff
     from ..decode.p25 import P25Sniff
 
 # Above this share of its power in one bin, a signal has a discrete carrier.
@@ -93,6 +94,48 @@ CONTROL_DESCRIPTION = (
     "every site of every system has one of its own, and the strongest is "
     "usually the nearest."
 )
+
+# A channel whose own bursts say it is DMR. One label at every level, in
+# words a beginner already has; the kind and the colour code are what the
+# listening screen's station panel says, from Standard.
+DIGITAL_RADIO = "Digital two-way radio"
+DIGITAL_RADIO_DESCRIPTION = (
+    "A two-way radio channel that carries voice as digital data: the kind "
+    "businesses, schools, hospitals and radio amateurs use to talk to each "
+    "other. Through an ordinary radio it is a harsh buzz. With voice set up, "
+    "the listening screen plays what is said, except for calls somebody has "
+    "encrypted, which stay silent. One channel carries two conversations at "
+    "once."
+)
+SHARED_CHANNEL_DESCRIPTION = (
+    "One channel of a trunked digital radio system: a handful of channels "
+    "shared by many users, each call put on whichever channel is free. "
+    "With voice set up, the listening screen plays the calls that land on "
+    "this channel. Calls on the system's other channels are not heard."
+)
+# A trunked DMR system's control channel: data only, and - unlike a P25 one -
+# nothing the app can open, because the Trunked screen reads P25 alone.
+DIGITAL_CONTROL = "Digital radio control channel"
+DIGITAL_CONTROL_DESCRIPTION = (
+    "The channel a trunked digital radio system hands out its calls on. It "
+    "is data and never goes quiet, so there is nothing on it to hear, and "
+    "BetterSDR cannot yet follow the calls it hands out to the system's "
+    "other channels."
+)
+# What a DMR channel's control blocks say it is part of, as a reason.
+_DMR_SYSTEM_REASONS = {
+    "capacity-plus": "with control blocks from a Capacity Plus trunked system, "
+    "which shares this channel with others",
+    "tier-3": "sending only control blocks, the way a trunked system's control "
+    "channel does",
+    "connect-plus": "sending only control blocks, the way a Connect Plus "
+    "trunked system's control channel does",
+}
+_DMR_SOURCES = {
+    "repeater": "from a repeater",
+    "radio": "from radios on their way to a repeater",
+    "direct": "from radios talking to each other directly",
+}
 
 # Read off the air rather than inferred. Above the band-and-shape agreement,
 # so a pass that read a control channel's frames outranks one that only saw
@@ -225,6 +268,8 @@ class Signal:
     hd: HdRadio | None = None
     # The P25 frame headers a look at the channel read, if it read any.
     p25: P25Sniff | None = None
+    # The DMR bursts the looks at the channel read, if they read any.
+    dmr: DmrSniff | None = None
 
     @property
     def strength(self) -> Strength:
@@ -238,6 +283,23 @@ class Signal:
         this frequency, because the listening screen would play a buzz.
         """
         return self.p25 is not None and self.p25.control_channel
+
+    @property
+    def data_only(self) -> bool:
+        """Whether its own frames say nobody ever talks on this channel.
+
+        A control channel of either kind: what Monitor never stops on, and
+        what no sound verdict is shown for, because the frames are the
+        direct measurement and the sound of them is a buzz.
+        """
+        return self.trunk_control or (
+            self.dmr is not None and self.dmr.control_channel
+        )
+
+    @property
+    def digital_voice(self) -> bool:
+        """Whether this is a channel the listening screen can play as DMR."""
+        return self.dmr is not None and self.dmr.playable
 
     @property
     def display_frequency(self) -> str:
@@ -350,25 +412,80 @@ def _control_channel(
     )
 
 
+def _dmr_channel(
+    detection: Detection, band: Band | None, dmr: DmrSniff, hd: HdRadio | None
+) -> Signal:
+    """A channel whose own bursts say it is DMR.
+
+    Read, like a control channel, so it outranks where the channel sits and
+    what shape it has - which is also what keeps a busy DMR repeater at
+    463-465 MHz from being called a walkie-talkie. A sync alone, with no
+    slot type behind it, is a best guess and says so.
+    """
+    reasons = [f"{format_bandwidth(detection.bandwidth_hz)} wide"]
+    source = _DMR_SOURCES.get(dmr.source or "", "")
+    if dmr.certain:
+        reasons.append(f"carrying DMR digital radio bursts {source}".rstrip())
+    else:
+        reasons.append(
+            "with what looks like a DMR voice burst in it, though nothing "
+            "confirmed it"
+        )
+    system = _DMR_SYSTEM_REASONS.get(dmr.system or "")
+    if system:
+        reasons.append(system)
+    elif dmr.certain and not dmr.control_channel:
+        reasons.append("two conversations can share it")
+    if band is not None:
+        reasons.append(_placement(band))
+    if dmr.control_channel:
+        label, icon, description = DIGITAL_CONTROL, "shield", DIGITAL_CONTROL_DESCRIPTION
+    elif dmr.system is not None:
+        label, icon, description = DIGITAL_RADIO, "walkie", SHARED_CHANNEL_DESCRIPTION
+    else:
+        label, icon, description = DIGITAL_RADIO, "walkie", DIGITAL_RADIO_DESCRIPTION
+    return Signal(
+        frequency_hz=band.snap(detection.center_hz) if band else detection.center_hz,
+        measured_hz=detection.center_hz,
+        bandwidth_hz=detection.bandwidth_hz,
+        peak_dbfs=detection.peak_dbfs,
+        snr_db=detection.snr_db,
+        label=label,
+        icon=icon,
+        description=description,
+        mode="nfm",
+        demod_bandwidth_hz=12_500.0,
+        confidence=CONFIDENCE_DECODED if dmr.certain else CONFIDENCE_BAND_ONLY,
+        reasons=tuple(reasons),
+        band_name=band.name if band else None,
+        hd=hd,
+        dmr=dmr,
+    )
+
+
 def classify(
     detection: Detection,
     shape: Shape | None = None,
     hd: HdRadio | None = None,
     region: str = DEFAULT_REGION,
     p25: P25Sniff | None = None,
+    dmr: DmrSniff | None = None,
 ) -> Signal:
     """Decide what a detection is.
 
     `shape` comes from `measure_shape`; without it the band plan alone decides,
     which is what a caller that has thrown away the spectrum can still do.
-    `hd` is the HD Radio verdict for an FM station, if one was measured, and
-    `p25` the P25 frame headers a look at the channel read, if it read any.
+    `hd` is the HD Radio verdict for an FM station, if one was measured,
+    `p25` the P25 frame headers a look at the channel read, if it read any,
+    and `dmr` the DMR bursts.
     """
     if shape is None:
         shape = Shape(carrier_fraction=0.0, flatness=0.0)
     band: Band | None = find(detection.center_hz, region)
     if p25 is not None and p25.control_channel:
         return _control_channel(detection, band, p25, hd)
+    if dmr is not None and dmr.frames:
+        return _dmr_channel(detection, band, dmr, hd)
     width_phrase = f"{format_bandwidth(detection.bandwidth_hz)} wide"
 
     if band is None:
@@ -502,7 +619,9 @@ def classify(
 __all__ = [
     "CARRIER_FRACTION",
     "CONTROL_CHANNEL",
+    "DIGITAL_CONTROL",
     "DIGITAL_FLATNESS",
+    "DIGITAL_RADIO",
     "UNMODULATED",
     "Shape",
     "Signal",

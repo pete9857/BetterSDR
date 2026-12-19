@@ -41,7 +41,8 @@ from typing import Protocol
 
 import numpy as np
 
-from ..decode.p25 import P25Sniff, Sniffer
+from ..decode.dmr import DmrSniff, Sniffer
+from ..decode.p25 import P25Sniff
 from ..dsp.features import HD_REFERENCE_LO_HZ, HdRadio, detect_hd_radio
 from ..dsp.psd import DEFAULT_FFT_SIZE, Spectrum
 from .bandplan import DEFAULT_REGION, find, load
@@ -216,6 +217,7 @@ class _Sighting:
     shape: Shape
     hd: HdRadio | None = None
     p25: P25Sniff | None = None
+    dmr: DmrSniff | None = None
 
 
 @dataclass
@@ -328,10 +330,11 @@ class Sweeper:
             self._dwell_for(tile, owner)
             for tile, owner in zip(self.steps, self._owner, strict=True)
         )
-        # Every narrow channel is asked whether it is P25, and what any pass
-        # read of it stays read: see `_p25` and `_remember`.
+        # Every narrow channel is asked whether it is P25 or DMR, and what
+        # any pass read of it stays read: see `_digital` and `_remember`.
         self._sniffer = Sniffer()
         self._heard: list[tuple[float, P25Sniff]] = []
+        self._heard_dmr: list[tuple[float, DmrSniff]] = []
         # One transform per distinct rate rather than one per range: the
         # design depends on the rate and nothing else, and a selection of
         # sixty stretches of dial is two or three windows between them.
@@ -503,57 +506,85 @@ class Sweeper:
                 continue
             if not span.low_hz <= detection.center_hz <= span.high_hz:
                 continue
+            p25, dmr = self._digital(iq, span, offset, detection)
             self._pass_sightings.append(
                 _Sighting(
                     detection=detection,
                     shape=measure_shape(spectrum_db, bin_width, center, detection),
                     hd=self._hd(spectrum_db, bin_width, offset, detection),
-                    p25=self._p25(iq, span, offset, detection),
+                    p25=p25,
+                    dmr=dmr,
                 )
             )
 
-    def _p25(
+    def _digital(
         self,
         iq: np.ndarray | None,
         span: SweepRange,
         offset: float,
         detection: Detection,
-    ) -> P25Sniff | None:
-        """What P25 frames a narrow channel is carrying, if it carries any.
+    ) -> tuple[P25Sniff | None, DmrSniff | None]:
+        """What P25 frames or DMR bursts a narrow channel is carrying, if any.
 
         Only asked where the answer could be yes: a channel as wide as a
         two-way radio's, somewhere the band plan expects narrow FM or has
         nothing to say. P25 systems live in allocations the band plan does
         not name as bands as well as in the ones it does, so an unnamed
-        stretch is asked too. Each look is a few milliseconds.
+        stretch is asked too. Each look is a few milliseconds, and the two
+        questions share one cut of the channel (`decode.dmr.Sniffer`).
 
         What a look finds is remembered by frequency for the rest of the
         sweep, because a look can miss a header that is there - it lands
         between two, or the sync is too weak that once - and the pass that
         saw one may be the pass the persistence gate has not confirmed yet.
+        P25 keeps its most telling look; DMR's looks are added together,
+        because a colour code and a system are counted rather than read once.
         """
         if iq is None or not self.detect_p25:
-            return None
+            return None, None
         if not P25_MIN_WIDTH_HZ <= detection.bandwidth_hz <= P25_MAX_WIDTH_HZ:
-            return None
+            return None, None
         band = find(detection.center_hz, self.region)
         if band is not None and band.mode != "nfm":
-            return None
-        found = self._sniffer.sniff(iq, span.sample_rate, offset)
+            return None, None
+        look = self._sniffer.look(iq, span.sample_rate, offset)
+        p25 = self._remember_p25(detection.center_hz, look.p25)
+        dmr = self._remember_dmr(detection.center_hz, look.dmr)
+        return p25, dmr
+
+    def _remember_p25(self, frequency_hz: float, found: P25Sniff) -> P25Sniff | None:
         if not found.frames:
             return None
         for index, (hz, known) in enumerate(self._heard):
-            if abs(hz - detection.center_hz) <= PERSISTENCE_TOLERANCE_HZ:
+            if abs(hz - frequency_hz) <= PERSISTENCE_TOLERANCE_HZ:
                 if _telling(found) > _telling(known):
                     self._heard[index] = (hz, found)
                 break
         else:
-            self._heard.append((detection.center_hz, found))
+            self._heard.append((frequency_hz, found))
+        return found
+
+    def _remember_dmr(self, frequency_hz: float, found: DmrSniff) -> DmrSniff | None:
+        if not found.frames:
+            return None
+        for index, (hz, known) in enumerate(self._heard_dmr):
+            if abs(hz - frequency_hz) <= PERSISTENCE_TOLERANCE_HZ:
+                self._heard_dmr[index] = (hz, known.merged(found))
+                break
+        else:
+            self._heard_dmr.append((frequency_hz, found))
         return found
 
     def _known_p25(self, frequency_hz: float) -> P25Sniff | None:
         """The most telling P25 reading of this channel this sweep, if any."""
         for hz, found in self._heard:
+            if abs(hz - frequency_hz) <= PERSISTENCE_TOLERANCE_HZ:
+                return found
+        return None
+
+    def _known_dmr(self, frequency_hz: float) -> DmrSniff | None:
+        """Every DMR look at this channel this sweep, as one reading, if any."""
+        for hz, found in self._heard_dmr:
             if abs(hz - frequency_hz) <= PERSISTENCE_TOLERANCE_HZ:
                 return found
         return None
@@ -676,6 +707,7 @@ class Sweeper:
                 # A control channel does not stop being one between passes;
                 # this look merely missed the header.
                 p25=self._known_p25(sighting.detection.center_hz) or sighting.p25,
+                dmr=self._known_dmr(sighting.detection.center_hz) or sighting.dmr,
             )
             # Keyed on the channel alone, never on the channel *and* the label.
             # One transmitter classifies differently from pass to pass - an FM

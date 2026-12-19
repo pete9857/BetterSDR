@@ -515,6 +515,21 @@ def test_the_public_safety_chip_is_the_conventional_half_and_not_the_trunked():
     assert bandplan.find(462_562_500).name == "Walkie-Talkies"
 
 
+def test_cb_is_a_chip_at_every_level_swept_in_one_window():
+    """Trucker CB, asked for by name: forty AM channels in 440 kHz."""
+    (chip,) = [b for b in bandplan.scan_choices() if b[0].name == "CB Radio"]
+    (band,) = chip
+    assert band.scan_level == "simple"
+    assert band.mode == "am"
+    assert band.channel(27_185_000).name == "Channel 19"
+    # 27 MHz is HF, but nowhere near the 0 Hz the upconverter leaks at, so
+    # nothing narrows the window and the whole band is one look.
+    assert safe_sample_rate(27_185_000) == DEFAULT_SAMPLE_RATE
+    planned = bandplan.sweep_ranges([bandplan.Segment.of(band)])
+    assert planned == ((26_965_000, 27_405_000, None),)
+    assert band.dwell_s is None
+
+
 def test_the_trunked_chip_sweeps_where_the_towers_are_and_not_between():
     (trunked,) = [b for b in bandplan.scan_choices() if b[0].name == "Trunked Radio"]
     spans = [(band.start_hz, band.end_hz) for band in trunked]
@@ -538,8 +553,25 @@ def test_the_trunked_bands_ask_for_a_look_long_enough_for_a_header():
     the 800 MHz system's header 19 times in 40 and a 100 ms look 39 in 40."""
     trunked = [b for b in bandplan.load() if b.name == "Trunked Radio"]
     assert {band.dwell_s for band in trunked} == {0.1}
+
+
+# The bands that carry DMR, and so ask for the longer look too.
+TWO_WAY = {"Public Safety", "Walkie-Talkies", "70 cm Amateur"}
+
+
+def test_the_two_way_bands_ask_for_a_look_long_enough_to_name_a_system():
+    """A DMR burst is 30 ms, so 50 ms confirms a channel; naming its system
+    takes a control block whole, which off air 50 ms looks managed 17-73% of
+    the time and 100 ms looks 47-100%."""
+    # The chips, not every band of the name: 764-869 MHz is Public Safety
+    # too, and its conventional channels here are P25.
+    two_way = [b for b in bandplan.load() if b.name in TWO_WAY and b.scan]
+    assert len(two_way) == 4
+    assert {band.dwell_s for band in two_way} == {0.1}
     # Nothing else asks: every other band keeps the sweep's own default.
-    assert {b.dwell_s for b in bandplan.load() if b.name != "Trunked Radio"} == {None}
+    longer = [*two_way, *(b for b in bandplan.load() if b.name == "Trunked Radio")]
+    rest = [b for b in bandplan.load() if b not in longer]
+    assert {b.dwell_s for b in rest} == {None}
 
 
 def test_both_local_control_channels_sit_on_the_trunked_raster():
