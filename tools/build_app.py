@@ -45,6 +45,11 @@ REQUIRED = (
     "_internal/bettersdr/ui/basemap/us.bsm",
     "_internal/bettersdr/ui/learn/glossary.yaml",
     "_internal/bettersdr/ui/assets/bettersdr.ico",
+    "_internal/bettersdr/ui/assets/check.svg",
+    "_internal/bettersdr/ui/assets/chevron-down.svg",
+    "_internal/bettersdr/ui/assets/chevron-down-off.svg",
+    "_internal/bettersdr/ui/assets/chevron-up.svg",
+    "_internal/bettersdr/ui/assets/chevron-up-off.svg",
     "_internal/LICENSE",
     "_internal/THIRD-PARTY.md",
 )
@@ -57,6 +62,12 @@ REQUIRED_QT = (
     "_internal/PySide6/Qt6Gui.dll",
     "_internal/PySide6/Qt6Widgets.dll",
     "_internal/PySide6/plugins/platforms/qwindows.dll",
+    # The check marks and chevrons the theme draws are SVG files, and Qt
+    # reads SVG through an image plugin loaded by name at runtime. Without
+    # it every check box is a filled square with no tick in it, and nothing
+    # fails to import.
+    "_internal/PySide6/Qt6Svg.dll",
+    "_internal/PySide6/plugins/imageformats/qsvg.dll",
     # The Songs window plays a recording back so a boundary can be set by
     # ear. The module is not enough on its own: a media backend plugin is
     # what actually decodes, it is loaded by name at runtime, and without it

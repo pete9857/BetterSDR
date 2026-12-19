@@ -938,6 +938,17 @@ class Engine:
         self._silent = False
         self.audio.mute = self.muted
 
+    @property
+    def silent(self) -> bool:
+        """Whether the launch silence is still on: nobody has asked to hear it.
+
+        Read by the window's now-playing bar, which is on every page and so
+        has to tell "not started" from "muted" - the first is a Play button,
+        the second a speaker with a line through it, and showing either as the
+        other is the app misdescribing its own speakers.
+        """
+        return self._silent
+
     def set_audio_device(self, device: int | str | None) -> None:
         """Play through a different sound card.
 

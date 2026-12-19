@@ -112,6 +112,8 @@ from PySide6.QtWidgets import (
 
 from ..learn import has
 from ..levels import Level
+from ..theme import SPIN_ARROWS as THEME_SPIN_ARROWS
+from ..theme import C, qss
 from .help import HelpButton, HelpLabel, label_for
 
 # Everything a heading may contain that a settings key may not.
@@ -129,7 +131,7 @@ MAX_PANEL_WIDTH = 520
 # How little a combo box may shrink to. Small enough that the sound-card list
 # cannot widen the panel, large enough that a mode name is still readable.
 MIN_FIELD_CHARS = 6
-BACKGROUND = "#10151c"
+BACKGROUND = C.SURFACE
 # Where a wrapped control remembers the row it was put in. A Qt property
 # rather than an attribute, because the widget is a C++ object whose Python
 # wrapper is not guaranteed to be the same one twice.
@@ -150,90 +152,26 @@ CLOSED_GLYPH = "▸"
 # module notes for what the Windows 11 style does without them. Shared: any
 # stylesheet that styles a spin box itself has to carry these too, or its
 # boxes get the side-by-side buttons back.
-SPIN_ARROWS = """
-QDoubleSpinBox::up-button, QSpinBox::up-button,
-QDoubleSpinBox::down-button, QSpinBox::down-button {
-    subcontrol-origin: border;
-    width: 18px;
-    background: #1e2632;
-    border-left: 1px solid #2b323b;
-}
-QDoubleSpinBox::up-button, QSpinBox::up-button {
-    subcontrol-position: top right;
-    border-top-right-radius: 3px;
-    border-bottom: 1px solid #2b323b;
-}
-QDoubleSpinBox::down-button, QSpinBox::down-button {
-    subcontrol-position: bottom right;
-    border-bottom-right-radius: 3px;
-}
-QDoubleSpinBox::up-button:hover, QSpinBox::up-button:hover,
-QDoubleSpinBox::down-button:hover, QSpinBox::down-button:hover {
-    background: #26303d;
-}
-QDoubleSpinBox::up-button:pressed, QSpinBox::up-button:pressed,
-QDoubleSpinBox::down-button:pressed, QSpinBox::down-button:pressed {
-    background: #5ad1ff;
-}
-QDoubleSpinBox::up-button:off, QSpinBox::up-button:off,
-QDoubleSpinBox::down-button:off, QSpinBox::down-button:off,
-QDoubleSpinBox::up-button:disabled, QSpinBox::up-button:disabled,
-QDoubleSpinBox::down-button:disabled, QSpinBox::down-button:disabled {
-    background: #141a22; border-left-color: #1d232b;
-}
-QDoubleSpinBox::up-arrow, QSpinBox::up-arrow {
-    image: url(:/qt-project.org/styles/commonstyle/images/arrow-up-16.png);
-    width: 9px; height: 9px;
-}
-QDoubleSpinBox::down-arrow, QSpinBox::down-arrow {
-    image: url(:/qt-project.org/styles/commonstyle/images/arrow-down-16.png);
-    width: 9px; height: 9px;
-}
-"""
+# Now drawn by the application stylesheet for every spin box in the app;
+# named here still, because a page that styles a spin box itself has to
+# carry these after its own rules. See `theme.SPIN_ARROWS`.
+SPIN_ARROWS = THEME_SPIN_ARROWS
 
-PANEL_STYLE = """
-QWidget#panelContent { background: #10151c; }
-QWidget#panelContent QLabel { color: #8b98a5; background: transparent; }
+PANEL_STYLE = qss("""
+QWidget#panelContent { background: @surface; }
+QWidget#panelContent QLabel { color: @text-2; background: transparent; }
 QLabel#sectionTitle {
-    color: #5ad1ff; font-size: 10px; font-weight: 700;
-    border-top: 1px solid #1d232b;
-    padding: 12px 0 4px 0; margin-top: 6px;
+    color: @text-3; font-size: 11px; font-weight: 700;
+    border-top: 1px solid @line;
+    padding: 14px 0 6px 0; margin-top: 8px;
 }
 QLabel#sectionTitle[firstSection="true"] {
-    border-top: none; padding-top: 2px; margin-top: 0px;
+    border-top: none; padding-top: 4px; margin-top: 0px;
 }
-QLabel#sectionTitle:hover { color: #a8e9ff; }
-QWidget#panelContent QCheckBox {
-    color: #8b98a5; background: transparent; padding: 2px 0;
-}
-QComboBox, QDoubleSpinBox, QSpinBox, QLineEdit {
-    background: #161b22; color: #e6edf3;
-    border: 1px solid #2b323b; border-radius: 3px; padding: 2px 6px;
-    min-height: 18px;
-}
-QComboBox:disabled, QDoubleSpinBox:disabled, QSpinBox:disabled {
-    color: #5a6672; border-color: #1d232b;
-}
-QPushButton#panelButton {
-    background: #1b222c; color: #cbd5e0;
-    border: 1px solid #2b323b; border-radius: 3px;
-    padding: 5px 10px; min-height: 18px;
-}
-QPushButton#panelButton:hover { background: #232b37; }
-QPushButton#panelButton:checked { background: #5ad1ff; color: #0b0e13; }
-QPushButton#panelButton:disabled { color: #4a5460; border-color: #1d232b; }
-QWidget#panelContent QSlider::groove:horizontal {
-    background: #1b222c; border: 1px solid #2b323b;
-    border-radius: 2px; height: 4px;
-}
-QWidget#panelContent QSlider::sub-page:horizontal {
-    background: #5ad1ff; border-radius: 2px;
-}
-QWidget#panelContent QSlider::handle:horizontal {
-    background: #e6edf3; border: none; border-radius: 6px;
-    width: 12px; margin: -5px 0;
-}
-""" + SPIN_ARROWS
+QLabel#sectionTitle:hover { color: @text; }
+QWidget#panelContent QCheckBox { color: @text; padding: 3px 0; }
+QPushButton#panelButton { padding: 5px 10px; }
+""") + SPIN_ARROWS
 
 
 def section_key(title: str) -> str:
@@ -764,6 +702,26 @@ class ControlPanel(QScrollArea):
         self._level = level
         for section in self._sections:
             section.apply_level(level)
+        self._mark_first()
+
+    def _mark_first(self) -> None:
+        """Take the rule off whichever heading is now at the top.
+
+        The first section in the code is not always the first on screen: at
+        Simple, Sound and tuning has no rows (the volume lives on the
+        window's bar), so its heading goes and the next one up would wear a
+        divider with nothing above it - a stray line along the top of the
+        panel, which is what the flag exists to prevent.
+        """
+        found = False
+        for section in self._sections:
+            first = not found and not section.header.isHidden()
+            found = found or first
+            wanted = "true" if first else "false"
+            if section.header.property("firstSection") != wanted:
+                section.header.setProperty("firstSection", wanted)
+                section.header.style().unpolish(section.header)
+                section.header.style().polish(section.header)
 
     # -- folding -----------------------------------------------------------
 
@@ -778,6 +736,7 @@ class ControlPanel(QScrollArea):
         """Drop the heading of any section the view has just emptied."""
         for section in self._sections:
             section.refresh_header()
+        self._mark_first()
 
     def set_collapsed(self, keys: Iterable[str]) -> None:
         """Fold exactly the sections named, and open every other one.

@@ -27,6 +27,7 @@ from .core.engine import Engine
 from .core.history import History
 from .core.settings import Settings
 from .core.talkgroups import TalkgroupBook
+from .ui import theme
 from .ui.assets import declare_app_id, icon_path
 from .ui.levels import Level
 from .ui.main_window import MainWindow
@@ -87,6 +88,9 @@ def main(argv: list[str] | None = None) -> int:
     app = QApplication(sys.argv[:1])
     app.setApplicationName("BetterSDR")
     app.setApplicationDisplayName("BetterSDR")
+    # Before any widget exists, so the first one is drawn in the app's own
+    # style rather than Windows' and then redrawn.
+    theme.apply(app)
     icon = icon_path()
     if icon is not None:
         # On the application rather than the window, so every dialog and the

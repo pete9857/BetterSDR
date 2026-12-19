@@ -40,6 +40,7 @@ from ..scan.detector import SENSITIVITY_DB
 from . import results
 from .freq_manager import FrequencyManager
 from .levels import Level
+from .theme import C, qss
 from .widgets.activitycard import ActivityCard
 from .widgets.flow import FlowLayout
 from .widgets.help import HelpButton, HelpLabel, label_for
@@ -59,80 +60,56 @@ SENSITIVITIES = (
     ("Include weak signals", "high"),
 )
 
-VIEW_STYLE = """
-QWidget#discover { background: #0b0e13; }
-QLabel#heading { color: #e6edf3; font-size: 19px; font-weight: 600; }
-QLabel#subheading { color: #8b98a5; font-size: 12px; }
-QLabel#status { color: #8b98a5; font-size: 12px; }
-QLabel#empty { color: #6d7b89; font-size: 13px; }
+VIEW_STYLE = qss("""
+QWidget#discover { background: @bg; }
 QPushButton#band {
-    background: #10151c; color: #8b98a5;
-    border: 1px solid #2b323b; border-radius: 13px; padding: 5px 14px;
+    background: @surface; color: @text-2; border: 1px solid @border;
+    border-radius: 15px; padding: 5px 13px;
 }
-QPushButton#band:hover { border-color: #3d4650; color: #e6edf3; }
-QPushButton#band:checked { background: #5ad1ff; color: #0b0e13; font-weight: 600; }
+QPushButton#band:hover { border-color: @border-strong; color: @text; }
+QPushButton#band:checked {
+    background: @accent-soft; color: @accent-text; border-color: @accent;
+    font-weight: 600;
+}
 QPushButton#scan {
-    background: #5ad1ff; color: #0b0e13; border: none;
-    border-radius: 4px; padding: 8px 24px; font-weight: 600; font-size: 13px;
+    background: @accent; color: @on-accent; border: 1px solid @accent;
+    padding: 7px 24px; font-weight: 600;
 }
-QPushButton#scan:hover { background: #7cdcff; }
-QPushButton#scan:disabled { background: #23303a; color: #4d5865; }
+QPushButton#scan:hover { background: @accent-hover; border-color: @accent-hover; }
+QPushButton#scan:pressed { background: @accent-pressed; }
+QPushButton#scan:disabled { background: @field; border-color: @line; color: @text-off; }
 /* Deliberately not the accent Scan wears. They are two ways of asking the
    same screen a question, not a primary action and a secondary one, and a
    second bright button beside the first would read as the important one. */
-QPushButton#monitor {
-    background: #161b22; color: #e6edf3; border: 1px solid #2b323b;
-    border-radius: 4px; padding: 8px 22px; font-weight: 600; font-size: 13px;
-}
-QPushButton#monitor:hover { border-color: #4ade80; color: #4ade80; }
-QPushButton#monitor:disabled { background: #10151c; color: #4d5865; }
+QPushButton#monitor { padding: 7px 22px; font-weight: 600; }
+QPushButton#monitor:hover { border-color: @good; color: @good; }
 QPushButton#monitor[running="true"] {
-    background: #4ade80; color: #0b0e13; border-color: #4ade80;
+    background: @good-soft; color: @good; border-color: @good;
 }
-QLabel#nowPlaying { color: #4ade80; font-size: 12px; font-weight: 600; }
-QProgressBar {
-    background: #10151c; border: 1px solid #1d232b; border-radius: 3px;
-    height: 6px; text-align: center; color: transparent;
+QLabel#nowPlaying { color: @good; font-size: 12px; font-weight: 600; }
+QWidget#cardList { background: @bg; }
+QLabel#filterLabel { color: @text-3; font-size: 12px; }
+/* Deliberately not the band chip's accent when on. A band chip marks one
+   exclusive choice out of many; these are all on to begin with, and a row
+   of accent across the screen would read as a selection nobody made. What
+   has to be visible here is the *off* state. */
+QPushButton#kind, QPushButton#voiceChip {
+    border-radius: 13px; padding: 3px 11px; font-size: 12px; min-height: 18px;
 }
-QProgressBar::chunk { background: #5ad1ff; border-radius: 3px; }
-/* The viewport is a child widget of its own, and styling only the
-   QScrollArea leaves it painting the default light background behind every
-   card. Both have to be named. */
-QScrollArea { border: none; background: #0b0e13; }
-QWidget#cardList { background: #0b0e13; }
-QComboBox {
-    background: #161b22; color: #e6edf3;
-    border: 1px solid #2b323b; border-radius: 3px; padding: 3px 8px;
-}
-QLabel#filterLabel { color: #6d7b89; font-size: 11px; }
-/* Deliberately not the band chip's bright accent when on. A band chip marks
-   one exclusive choice out of many; these are all on to begin with, and a row
-   of cyan across the screen would read as a selection nobody made. What has
-   to be visible here is the *off* state. */
-QPushButton#kind {
-    background: #161b22; color: #e6edf3;
-    border: 1px solid #2b323b; border-radius: 11px;
-    padding: 3px 11px; font-size: 11px;
-}
-QPushButton#kind:hover { border-color: #3d4650; }
+QPushButton#kind:checked { background: @field; color: @text; border-color: @border; }
 QPushButton#kind:!checked {
-    background: #0e1218; color: #4d5865; border-color: #1d232b;
+    background: transparent; color: @text-off; border-color: @line;
+}
+QPushButton#voiceChip { color: @text-2; }
+QPushButton#voiceChip:checked {
+    background: @good-soft; color: @good; border-color: @good; font-weight: 600;
 }
 QPushButton#showAll {
-    background: transparent; color: #5ad1ff; border: none;
-    padding: 3px 6px; font-size: 11px;
+    background: transparent; color: @accent-text; border: none;
+    padding: 3px 6px; font-size: 12px; min-height: 0px;
 }
-QPushButton#showAll:hover { color: #7cdcff; }
-QPushButton#voiceChip {
-    background: #161b22; color: #8b98a5;
-    border: 1px solid #2b323b; border-radius: 11px;
-    padding: 3px 11px; font-size: 11px;
-}
-QPushButton#voiceChip:hover { border-color: #3d4650; }
-QPushButton#voiceChip:checked {
-    background: #4ade80; color: #0b0e13; border-color: #4ade80; font-weight: 600;
-}
-"""
+QPushButton#showAll:hover { color: @accent-hover; }
+""")
 
 
 class DiscoverView(QWidget):
@@ -258,7 +235,7 @@ class DiscoverView(QWidget):
         # box around every card's frequency line.
         self.list_area.viewport().setAutoFillBackground(True)
         palette = self.list_area.viewport().palette()
-        palette.setColor(self.list_area.viewport().backgroundRole(), QColor("#0b0e13"))
+        palette.setColor(self.list_area.viewport().backgroundRole(), QColor(C.BG))
         self.list_area.viewport().setPalette(palette)
         holder = QWidget()
         holder.setObjectName("cardList")

@@ -9,8 +9,11 @@ column stacked them long ago (`panel.SPIN_ARROWS`); the trunked screen's
 frequency box was styled on its own and was reported, on hardware, as an up
 button that did not work.
 
-So each page's own stylesheet is put round a box, and the box is clicked
-where a person aims: the corners, and a little in from the edge.
+So each page's own stylesheet is put round a box, under the application
+stylesheet every window now runs with (`theme.APP_STYLE`, which styles every
+spin box in the app), and the box is clicked where a person aims: the
+corners, and a little in from the edge. The application sheet alone is one
+of the cases, because most pages no longer style a spin box at all.
 """
 
 from __future__ import annotations
@@ -31,10 +34,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from bettersdr.ui import recordings, trunk_view
+from bettersdr.ui import recordings, theme, trunk_view
 from bettersdr.ui.widgets import panel
 
 SHEETS = {
+    "application only": "",
     "control column": panel.PANEL_STYLE,
     "trunked": trunk_view.VIEW_STYLE,
     "recordings": recordings.VIEW_STYLE,
@@ -45,8 +49,13 @@ START = 854.4875
 
 
 @pytest.fixture(scope="module")
-def app() -> QApplication:
-    return QApplication.instance() or QApplication([])
+def app():
+    """The application, wearing the stylesheet every real window has."""
+    app = QApplication.instance() or QApplication([])
+    previous = app.styleSheet()
+    app.setStyleSheet(theme.APP_STYLE)
+    yield app
+    app.setStyleSheet(previous)
 
 
 @pytest.fixture(params=["windows11", "Fusion"])

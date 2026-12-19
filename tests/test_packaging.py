@@ -46,7 +46,7 @@ DATA_ENTRY = re.compile(r"\(str\(ROOT((?: / \"[^\"]+\")+)\), \"([^\"]+)\"\)")
 QUOTED = re.compile(r"\"([^\"]+)\"")
 
 # What counts as a file the running program opens rather than imports.
-DATA_SUFFIXES = (".yaml", ".bsm", ".ico")
+DATA_SUFFIXES = (".yaml", ".bsm", ".ico", ".svg")
 
 
 def spec_datas() -> list[tuple[Path, str]]:

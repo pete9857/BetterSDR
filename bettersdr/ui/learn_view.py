@@ -49,9 +49,10 @@ from PySide6.QtWidgets import (
 from . import learn
 from .learn import Article
 from .levels import Level
+from .theme import C, qss
 from .widgets.icons import glyph
 
-BACKGROUND = "#0b0e13"
+BACKGROUND = C.BG
 
 # How many search results to draw. Beyond this the list has stopped being an
 # answer and started being the glossary again, and the right response is a
@@ -59,59 +60,38 @@ BACKGROUND = "#0b0e13"
 # reader to scroll and wonder.
 MAX_RESULTS = 24
 
-VIEW_STYLE = """
-QWidget#learn { background: #0b0e13; }
-QLabel#heading { color: #e6edf3; font-size: 19px; font-weight: 600; }
-QLabel#subheading { color: #8b98a5; font-size: 12px; }
-QLabel#status { color: #6d7b89; font-size: 11px; }
+VIEW_STYLE = qss("""
+QWidget#learn { background: @bg; }
 QLabel#groupTitle {
-    color: #5ad1ff; font-size: 10px; font-weight: 700;
-    padding: 14px 0 2px 0;
+    color: @text-3; font-size: 11px; font-weight: 700; padding: 18px 0 4px 2px;
 }
-QLineEdit#search {
-    background: #10151c; color: #e6edf3;
-    border: 1px solid #2b323b; border-radius: 15px;
-    padding: 7px 14px; font-size: 13px;
-}
-QLineEdit#search:focus { border-color: #5ad1ff; }
-QScrollArea { border: none; background: #0b0e13; }
-QWidget#learnList, QWidget#articleBody { background: #0b0e13; }
+QLineEdit#search { border-radius: 19px; padding: 8px 16px; font-size: 14px; }
+QWidget#learnList, QWidget#articleBody { background: @bg; }
 
 /* One entry in the browse or search list. A whole card is the target rather
    than a link inside it: the summary is the half that tells you whether you
    want the article, so clicking it has to open the article. */
 QFrame#entry {
-    background: #10151c; border: 1px solid #1d232b; border-radius: 6px;
+    background: @surface; border: 1px solid @line; border-radius: 10px;
 }
-QFrame#entry:hover { border-color: #5ad1ff; }
-QLabel#entryTitle { color: #e6edf3; font-size: 13px; font-weight: 600; }
-QLabel#entrySummary { color: #8b98a5; font-size: 12px; }
-QLabel#entryAlso { color: #55606d; font-size: 11px; }
+QFrame#entry:hover { border-color: @accent; }
+QLabel#entryTitle { color: @text; font-size: 14px; font-weight: 600; }
+QLabel#entrySummary { color: @text-2; font-size: 13px; }
+QLabel#entryAlso { color: @text-3; font-size: 12px; }
 
-QLabel#articleTitle { color: #e6edf3; font-size: 22px; font-weight: 600; }
-QLabel#articleAlso { color: #6d7b89; font-size: 11px; }
-QLabel#articleSummary { color: #b6c2cf; font-size: 14px; }
-QLabel#articleBodyText { color: #b6c2cf; font-size: 13px; }
-QLabel#articleWhereTitle { color: #5ad1ff; font-size: 10px; font-weight: 700; }
-QLabel#articleWhere { color: #8b98a5; font-size: 12px; }
+QLabel#articleTitle { color: @text; font-size: 26px; font-weight: 600; }
+QLabel#articleAlso { color: @text-3; font-size: 12px; }
+QLabel#articleSummary { color: @text; font-size: 15px; }
+QLabel#articleBodyText { color: @text-2; font-size: 14px; }
+QLabel#articleWhereTitle { color: @text-3; font-size: 11px; font-weight: 700; }
+QLabel#articleWhere { color: @text-2; font-size: 13px; }
 QLabel#seeAlsoTitle {
-    color: #5ad1ff; font-size: 10px; font-weight: 700; padding-top: 6px;
+    color: @text-3; font-size: 11px; font-weight: 700; padding-top: 6px;
 }
-QFrame#rule { background: #1d232b; max-height: 1px; border: none; }
-
-QPushButton#back {
-    background: #10151c; color: #cbd5e0;
-    border: 1px solid #2b323b; border-radius: 4px;
-    padding: 5px 14px; font-size: 12px;
-}
-QPushButton#back:hover { border-color: #5ad1ff; color: #e6edf3; }
-QPushButton#seeAlso {
-    background: #161b22; color: #e6edf3;
-    border: 1px solid #2b323b; border-radius: 11px;
-    padding: 4px 12px; font-size: 11px;
-}
-QPushButton#seeAlso:hover { border-color: #5ad1ff; }
-"""
+QFrame#rule { background: @line; max-height: 1px; border: none; }
+QPushButton#seeAlso { border-radius: 14px; padding: 4px 12px; font-size: 12px; }
+QPushButton#seeAlso:hover { border-color: @accent; color: @accent-text; }
+""")
 
 
 def _dark_viewport(area: QScrollArea) -> None:

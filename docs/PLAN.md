@@ -5612,3 +5612,177 @@ other channels are not heard*.
   voice in three minutes during the survey) and listen to a call or two.
   Untick *Play digital voice* and the buzz should come back.
 
+
+---
+
+## Amendment 27 — The redesign: one look, a rail, and the radio on every page (2026-12-18)
+
+*Why, what is decided, and what is built so far.*
+
+### Why
+
+By December the app did everything it set out to and looked like six
+applications sharing a window. Every page carried its own stylesheet with its
+own copy of the palette - about four hundred hex literals across twenty-five
+files - so the same button was a different shape on the next page. The page
+buttons and the level buttons shared one strip and one drawing, so the
+control that changes how much of the whole app is shown looked like a seventh
+page. Discover put a bright Listen button on every one of fifty cards. The
+radio kept playing behind every page (deliberately, `Engine.start_audio`),
+but its volume and mute were only on the listening screen. And four pages
+opened with a permanent paragraph explaining themselves.
+
+### What is decided
+
+The user chose, on 2026-12-18:
+
+1. **Foundation first, then a page at a time,** with screenshots after each
+   so the direction can be steered.
+2. **Dark only, done well.** The spectrum and waterfall read best on dark,
+   and one theme can be finished.
+3. **Explanations where they are needed.** A page gets a one-line subtitle;
+   the full explanation is its empty state, before the first scan or
+   session, and stays one click away through Learn. Nothing is lost.
+
+And from the brief: **every back-end function stays reachable**, and the
+technology stays Qt. A web front end would be a new unsigned program, which
+Smart App Control blocks outright (Amendment 17); QML would mean rewriting
+the spectrum, the waterfall and the map for nothing the widgets cannot do.
+
+### Step 1 - the foundation (built 2026-12-18, checked on hardware the same day)
+
+- **`ui/theme.py`** is the one place the look is decided. `C` names every
+  colour by its job (`BG`, `SURFACE`, `FIELD`, `LINE`, `TEXT_2`, `ACCENT`,
+  `ACCENT_SOFT`...); stylesheets spell them `@text-2` and pass through
+  `qss()`, which raises on an unknown token. A widget says what it is with
+  `set_role` - `primary`, `subtle`, `chip`, `card`, `title` - and the one
+  application stylesheet draws every role the same way. `apply()` sets
+  Fusion, a dark palette, Segoe UI at 13 px with Segoe Fluent Icons as the
+  fallback family, and the sheet. **Fusion, not the Windows 11 style**: the
+  latter draws parts of itself from the system's own light or dark setting,
+  so a dark app on light-mode Windows grew white drop-downs, and offscreen
+  screenshots did not match the window.
+- **Icons are Segoe Fluent Icons code points** in ordinary strings
+  (`widgets/icons.py`), not emoji. Qt falls back to the icon font for any
+  private-use character, so every `glyph()` call site is unchanged. The
+  shield and the pager, which were empty boxes as emoji, now draw.
+- **Check marks and chevrons are SVGs** in `ui/assets/`, drawn in token
+  colours (a test holds them to it), listed in the spec like the icon, and
+  `tools/build_app.py` checks for Qt's SVG plugin, without which every check
+  box is an empty square.
+- **`ui/shell.py`** is the frame. A **rail** of the six pages down the left,
+  icon over name, with the level at its foot opening a picker that says what
+  each level means. A **now-playing bar** along the bottom of every page:
+  what is playing (station, programme, band) or which page has borrowed the
+  radio, a recording or overload pill, the window and gain at Expert, and a
+  speaker button and volume. The bar's volume and mute are *bound to* the
+  listening screen's own slider and Mute box, which are no longer in the
+  column but remain the one record of both. The launch silence is a Play
+  button, not a crossed-out speaker - not started is not muted. The status
+  bar is gone; what it said is in the bar.
+- **Every page's stylesheet is pruned** to what is particular to it, with
+  colours as tokens. Cards are 10 px radius with their icon in a tile;
+  badges are tinted rather than solid where the meaning allows (a filled HD
+  badge still means decoding and a hollow one means carrying it).
+- The spin-arrow test now runs every page under the application sheet as
+  well as alone, under both styles. `tests/test_shell.py` covers the bar's
+  words, the speaker button and the token resolver, and fails if a retired
+  palette colour reappears in `ui/`.
+
+**Check on hardware:** open the app. The rail should be down the left and
+the bar along the bottom with ▶ on it; Discover should be silent. Press ▶:
+the radio should play. Go to Listen and back; the volume should follow the
+bar. Open Recordings: the speaker should show muted and be greyed, and the
+sound return on leaving. Start Aircraft; the bar should say *Listening for
+aircraft*. Pick the level from the foot of the rail.
+
+**The user's verdict on step 1 (2026-12-18): "a big improvement overall"**,
+given on before-and-after screenshots of Discover, Listen, Trunked and
+Recordings at Standard. **The hardware check above passed** the same day:
+the user ran the app on the radio and reported it fine.
+
+### What step 1 taught
+
+The things below took a wrong picture each to find. Don't re-derive them.
+
+- **Offscreen Qt finds no fonts without `QT_QPA_FONTDIR`.** Every glyph comes
+  out a box, and that looks like a broken icon font. `tools/screenshots.py`
+  sets it to `C:/Windows/Fonts`.
+- **Qt's stylesheets have no `text-transform`.** An eyebrow heading in capitals
+  has to be written in capitals.
+- **A wrapping `QLabel` in a centred card needs the card at a fixed width.**
+  With only a maximum width, height-for-width never settles: a title is cut in
+  half and the second line of a list goes missing (`ProblemView`, 600 px).
+- **A painted button draws its focus ring only after the keyboard gave it
+  focus.** A ring left behind by a click looks like a second selection on
+  the rail (`RailButton._keyboard_focus`).
+- **The application sheet styles every spin box**, so its arrows are stacked
+  everywhere (`theme.SPIN_ARROWS`). A page sheet that styles a spin box again
+  must append them, and `test_spin_arrows.py` reads the source for that.
+- **A heading over the first visible section must not draw its rule.**
+  `ControlPanel._mark_first` moves the `firstSection` flag whenever the level
+  or a fold changes which heading is first.
+- **`Engine.latest()` is a peek**, so the bar and the page can both read the
+  same frame.
+
+### How each page is done
+
+1. Rework the page. Its stylesheet keeps only what is particular to it.
+   Anything shared becomes a role in `theme.APP_STYLE`.
+2. Keep every function the page had. Move a control, fold it or put it
+   behind a menu, but never drop one. Its Learn `where:` line moves with it,
+   and `test_learn.py` keeps every `topic=` honest.
+3. Move the page's paragraph into its empty state (before the first scan or
+   session) and give it a one-line subtitle in its place.
+4. `pytest` and `ruff check .` clean. Then, with BetterSDR closed, because it
+   holds the dongle, run:
+   `.venv/Scripts/python.exe tools/screenshots.py <folder> --pages <page>`
+   It photographs all three levels by default. Look at every picture before
+   showing any, because a clipped label or a stray rule is easy to miss.
+5. Show the user the pictures and wait for their steer before starting the
+   next page. That was decision 1.
+
+### Left for the page passes
+
+What step 1's pictures showed and deliberately left to each page's own
+pass:
+
+- **Discover:** the heading is a long sentence that wraps. Every card's
+  title repeats its kind ("FM Radio" fifty times). Every card carries a
+  bright Listen button. *Save these to my list* and *Open my list* sit
+  beside Scan as equals.
+- **Listen:** the header row is crowded. At Expert the *Output* drop-down is
+  cut to "System defa", because `fit_to_column` caps its width.
+- **Trunked:** the columns leave a wide empty space, the Heard table scrolls
+  sideways, and the page opens on a paragraph.
+- **Recordings:** the editor is drawn with nothing selected, and the page
+  opens on a paragraph.
+- **Aircraft** and **Learn:** each opens on a paragraph. Otherwise only the
+  shared look has been applied so far.
+- **Domain palettes stay as they are:** the map, the song strip's verdict
+  colours, the meter's gradient, and the spectrum's peak, allocation and
+  marker colours. They are data about the picture, not the theme.
+
+### Step 2 - Discover (proposed, not yet confirmed)
+
+Put to the user on 2026-12-18. Their reply approved step 1 and said nothing
+about this plan, so confirm it before building.
+
+- A card's title is the station or the frequency. Its kind moves to the
+  line under it, so fifty cards stop all reading "FM Radio".
+- Clicking anywhere on a card listens. The Listen button shows only on the
+  card under the pointer or the selected one. *Open system* on a control
+  channel follows the same rule.
+- On a wide window the cards go in two columns.
+- *Scan* is the one bright button. *Save these to my list* and *Open my list*
+  go behind one menu button beside it.
+- A short title replaces the long heading ("What's on the air around you?
+  Pick a band, then Scan..."). Before the first scan, the empty list is where
+  the page explains itself instead: what the heading says now, and the
+  difference between Scan and Monitor. (The old subtitle under the heading
+  was already commented out before step 1.)
+
+### Still to do
+
+After Discover: Listen (the header row and the control column), then
+Trunked, Recordings, Aircraft and Learn, a page at a time.

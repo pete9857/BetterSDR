@@ -15,17 +15,19 @@ from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
+from ..theme import C
+
 FLOOR_DBFS = -80.0
 CEILING_DBFS = 0.0
 # Roughly one second to fall the full scale at a 30 Hz refresh.
 PEAK_DECAY_DB_PER_UPDATE = 2.5
 
-BACKGROUND = QColor("#0b0e13")
-TRACK = QColor("#161b22")
-BORDER = QColor("#2b323b")
-TEXT = QColor("#8b98a5")
-PEAK = QColor("#e6edf3")
-MUTED = QColor("#3d4650")
+BACKGROUND = QColor(C.BG)
+TRACK = QColor(C.FIELD)
+BORDER = QColor(C.BORDER)
+TEXT = QColor(C.TEXT_2)
+PEAK = QColor(C.TEXT)
+MUTED = QColor(C.TEXT_OFF)
 
 
 class SignalMeter(QWidget):
@@ -64,7 +66,7 @@ class SignalMeter(QWidget):
 
         gradient = QLinearGradient(bar.left(), 0, bar.right(), 0)
         gradient.setColorAt(0.0, QColor("#2f6f4f"))
-        gradient.setColorAt(0.6, QColor("#5ad1ff"))
+        gradient.setColorAt(0.6, QColor(C.ACCENT))
         gradient.setColorAt(0.85, QColor("#f0c14a"))
         gradient.setColorAt(1.0, QColor("#e0533f"))
 

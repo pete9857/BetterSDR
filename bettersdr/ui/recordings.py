@@ -79,9 +79,9 @@ from PySide6.QtWidgets import (
 
 from ..audio import extract
 from ..core.bookmarks import format_hz
-from .freq_manager import DIALOG_STYLE
 from .levels import Level
 from .songreview import SongPane
+from .theme import C, qss
 from .widgets import panel
 from .widgets.help import label_for
 
@@ -112,44 +112,17 @@ OUTPUTS = (
 # A row the app cannot work on is drawn in this colour, with the reason in
 # the last column, rather than left out - a file that is in the folder and
 # not in the list is a file the app looks as if it lost.
-DISABLED_COLOUR = "#5a6470"
+DISABLED_COLOUR = C.TEXT_3
 
 # Where an item keeps the value its column sorts on.
 SORT_ROLE = Qt.ItemDataRole.UserRole + 1
 
-TAB_STYLE = """
-QTabWidget::pane { border: 1px solid #2b323b; top: -1px; }
-QTabBar::tab {
-    background: #161b22; color: #8b98a5;
-    border: 1px solid #2b323b; border-bottom: none; padding: 5px 14px;
-}
-QTabBar::tab:selected { background: #10151c; color: #e6edf3; }
-QTabBar::tab:hover { color: #cbd5e0; }
-"""
-
-# The list, the buttons and the tabs are drawn the way the bookmark window
-# draws them, so a tree of recordings and a tree of saved frequencies read as
-# one application; the heading is the aircraft page's.
-VIEW_STYLE = (
-    DIALOG_STYLE
-    + TAB_STYLE
-    + """
-QWidget#recordings { background: #0b0e13; }
-QLabel#heading { color: #e6edf3; font-size: 19px; font-weight: 600; }
-QLabel#subheading { color: #8b98a5; font-size: 12px; }
-QSplitter::handle { background: #161c25; height: 3px; }
-/* The Remove silence numbers, drawn as the control column draws its own. */
-QDoubleSpinBox {
-    background: #161b22; color: #e6edf3;
-    border: 1px solid #2b323b; border-radius: 3px; padding: 2px 6px;
-    min-height: 18px;
-}
-QDoubleSpinBox:disabled { color: #5a6672; border-color: #1d232b; }
-"""
-    # Left to itself the Windows 11 style puts a spin box's arrows side by
-    # side, up to the left of down; these stack them, as the column does.
-    + panel.SPIN_ARROWS
-)
+# The list, the tabs and the buttons are the application stylesheet's, so
+# a tree of recordings and a tree of saved frequencies read as one
+# application.
+VIEW_STYLE = qss("""
+QWidget#recordings { background: @bg; }
+""")
 
 
 def format_length(seconds: float) -> str:
@@ -358,13 +331,13 @@ class RecordingsView(QWidget):
         self._button(buttons, "Refresh", self.refresh)
         buttons.addStretch(1)
         note = QLabel("The radio is muted while this screen is showing.")
-        note.setStyleSheet("color: #6b7683;")
+        note.setStyleSheet(qss("color: @text-3;"))
         buttons.addWidget(note)
         layout.addLayout(buttons)
 
         self.status = QLabel("")
         self.status.setWordWrap(True)
-        self.status.setStyleSheet("color: #8b98a5;")
+        self.status.setStyleSheet(qss("color: @text-2;"))
         layout.addWidget(self.status)
 
         self.set_level(level)
@@ -416,7 +389,7 @@ class RecordingsView(QWidget):
             "static, into the Re-Cut audio folder. The originals are left alone."
         )
         lead.setWordWrap(True)
-        lead.setStyleSheet("color: #8b98a5;")
+        lead.setStyleSheet(qss("color: @text-2;"))
         layout.addWidget(lead)
 
         # The numbers behind Remove silence. Rows from Standard up, because

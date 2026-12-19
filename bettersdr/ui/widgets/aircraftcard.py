@@ -30,34 +30,36 @@ from PySide6.QtWidgets import (
 from ...decode.adsb import Aircraft
 from ...scan.classifier import Strength
 from ..levels import Level
+from ..theme import qss
 from .icons import glyph
 from .signalcard import StrengthBars
 
-CARD_STYLE = """
+CARD_STYLE = qss("""
 QFrame#planeCard {
-    background: #10151c; border: 1px solid #1d232b; border-radius: 6px;
+    background: @surface; border: 1px solid @line; border-radius: 10px;
 }
-QFrame#planeCard:hover { border-color: #2b323b; }
+QFrame#planeCard:hover { border-color: @border; }
 /* The one the user picked out on the map. A dynamic property rather than a
    second object name, so the rest of the rules keep applying to it. */
-QFrame#planeCard[picked="true"] {
-    background: #131e28; border-color: #5ad1ff;
+QFrame#planeCard[picked="true"] { background: @accent-soft; border-color: @accent; }
+QLabel#planeIcon {
+    background: @field; color: @accent-text; border-radius: 10px;
+    min-width: 40px; max-width: 40px; min-height: 40px; max-height: 40px;
+    font-size: 20px; qproperty-alignment: AlignCenter;
 }
-QLabel#planeIcon { font-size: 22px; }
-QLabel#planeTitle { color: #e6edf3; font-size: 15px; font-weight: 600; }
-QLabel#planeDetail { color: #8b98a5; font-size: 12px; }
-QLabel#planeWhere { color: #6d7b89; font-size: 11px; }
+QLabel#planeTitle { color: @text; font-size: 15px; font-weight: 600; }
+QLabel#planeDetail { color: @text-2; font-size: 12px; }
+QLabel#planeWhere { color: @text-3; font-size: 12px; }
 QLabel#planeGround {
-    color: #0b0e13; background: #8b98a5; border-radius: 3px;
-    padding: 0px 5px; font-size: 10px; font-weight: 600;
+    color: @text-2; background: @field; border: 1px solid @border;
+    border-radius: 4px; padding: 0px 6px; font-size: 10px; font-weight: 700;
 }
 QPushButton#planeLookup {
-    background: transparent; color: #8b98a5;
-    border: 1px solid #2b323b; border-radius: 4px;
-    padding: 3px 10px; font-size: 11px; font-weight: 600;
+    background: transparent; color: @text-2; padding: 3px 10px;
+    font-size: 12px; font-weight: 600; min-height: 0px;
 }
-QPushButton#planeLookup:hover { color: #cbd5e0; border-color: #3d4652; }
-"""
+QPushButton#planeLookup:hover { color: @text; }
+""")
 
 # Where the Lookup button goes. FlightAware takes the ICAO address straight
 # off the air and redirects to whatever it knows about that airframe, which

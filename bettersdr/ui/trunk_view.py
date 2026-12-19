@@ -72,9 +72,9 @@ from ..core.settings import Settings
 from ..core.talkgroups import TalkgroupBook, key_of, read_csv_file
 from ..decode.p25 import P25State, Site, Talkgroup
 from ..decode.p25follow import CONVERSATION_S, FollowPrefs
-from .freq_manager import DIALOG_STYLE
 from .learn import has
 from .levels import Level
+from .theme import C, qss
 from .widgets import panel
 from .widgets.help import HelpButton
 from .widgets.trunkcard import (
@@ -143,65 +143,33 @@ INTRO = (
     "them. While it runs, the station you were listening to goes quiet."
 )
 
-VIEW_STYLE = (
-    DIALOG_STYLE
-    + """
-QWidget#trunked { background: #0b0e13; }
-QLabel#heading { color: #e6edf3; font-size: 19px; font-weight: 600; }
-QLabel#subheading { color: #8b98a5; font-size: 12px; }
-QLabel#status { color: #8b98a5; font-size: 12px; }
-QLabel#system { color: #e6edf3; font-size: 14px; font-weight: 600; }
+VIEW_STYLE = qss("""
+QWidget#trunked { background: @bg; }
+QLabel#system { color: @text; font-size: 15px; font-weight: 600; }
 /* The two boxes along the top, drawn like the call cards under them. */
 QFrame#box {
-    background: #10151c; border: 1px solid #1d232b; border-radius: 6px;
+    background: @surface; border: 1px solid @line; border-radius: 10px;
 }
-QLabel#section { color: #8b98a5; font-size: 11px; font-weight: 700; }
-QLabel#detailText { color: #8b98a5; font-size: 12px; }
-QLabel#empty { color: #6d7b89; font-size: 13px; }
+QLabel#section { color: @text-3; font-size: 11px; font-weight: 700; }
+QLabel#detailText { color: @text-2; font-size: 12px; }
 QPushButton#listen {
-    background: #5ad1ff; color: #0b0e13; border: none;
-    border-radius: 4px; padding: 8px 24px; font-weight: 600; font-size: 13px;
+    background: @accent; color: @on-accent; border: 1px solid @accent;
+    padding: 6px 22px; font-weight: 600;
 }
-QPushButton#listen:hover { background: #7cdcff; }
+QPushButton#listen:hover { background: @accent-hover; border-color: @accent-hover; }
 QPushButton#voice {
-    background: #161b22; color: #e6edf3; border: 1px solid #5ad1ff;
-    border-radius: 4px; padding: 6px 16px; font-weight: 600;
+    color: @accent-text; border-color: @accent; padding: 6px 16px; font-weight: 600;
 }
-QPushButton#voice:hover { background: #1b2530; }
-QPushButton#voice:checked { background: #5ad1ff; color: #0b0e13; }
-QPushButton#minor {
-    background: #161b22; color: #8b98a5;
-    border: 1px solid #2b323b; border-radius: 4px; padding: 5px 12px;
-}
-QPushButton#minor:hover { border-color: #3d4650; color: #e6edf3; }
-QPushButton#minor:disabled { color: #4a5561; }
-QLabel#voiceStatus { color: #cbd5e0; font-size: 12px; }
-QLabel#namesNote { color: #8b98a5; font-size: 11px; }
-QComboBox {
-    background: #161b22; color: #e6edf3;
-    border: 1px solid #2b323b; border-radius: 3px; padding: 3px 8px;
-}
-QDoubleSpinBox, QLineEdit {
-    background: #10151c; color: #e6edf3; border: 1px solid #2b323b;
-    border-radius: 3px; padding: 4px 6px; font-size: 13px;
-}
+QPushButton#voice:checked { background: @accent; color: @on-accent; }
+QLabel#voiceStatus { color: @text; font-size: 12px; }
+QLabel#namesNote { color: @text-2; font-size: 12px; }
 /* The talkgroup being held, lit the way a playing call's card is. */
 QLineEdit[held="true"] {
-    border-color: #5ad1ff; background: #0f1a22; color: #e6edf3; font-weight: 600;
+    border-color: @accent; background: @accent-soft; color: @text; font-weight: 600;
 }
-QPlainTextEdit {
-    background: #10151c; color: #8b98a5; border: 1px solid #2b323b;
-}
-/* Both the scroll area and its contents are named - see `discover_view.py`
-   for what happens when only one of them is. */
-QScrollArea { border: none; background: #0b0e13; }
-QWidget#callList, QWidget#details { background: #0b0e13; }
-QSplitter::handle { background: #161c25; }
-"""
-    # Styling the box above is what makes Qt lay its arrows out itself, side
-    # by side under Windows 11; these put them back one over the other.
-    + panel.SPIN_ARROWS
-)
+QPlainTextEdit { color: @text-2; }
+QWidget#callList, QWidget#details { background: @bg; }
+""")
 
 
 class _Item(QTreeWidgetItem):
@@ -356,7 +324,7 @@ class TrunkView(QWidget):
         self.call_area.setWidgetResizable(True)
         self.call_area.viewport().setAutoFillBackground(True)
         palette = self.call_area.viewport().palette()
-        palette.setColor(self.call_area.viewport().backgroundRole(), QColor("#0b0e13"))
+        palette.setColor(self.call_area.viewport().backgroundRole(), QColor(C.BG))
         self.call_area.viewport().setPalette(palette)
         holder = QWidget()
         holder.setObjectName("callList")

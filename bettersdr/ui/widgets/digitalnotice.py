@@ -34,6 +34,7 @@ from ...core.plugins import Installer, InstallState
 from ...decode.dmrvoice import DmrStatus
 from ..learn import has
 from ..levels import Level
+from ..theme import qss
 from .help import HelpButton
 from .trunkcard import install_progress, install_prompt
 
@@ -47,17 +48,19 @@ OFFER = (
     "and asks before fetching it."
 )
 
-NOTICE_STYLE = """
-QWidget#digitalNotice { background: #0d1219; border-top: 1px solid #1d232b; }
-QLabel#noticeTitle { color: #e6edf3; font-size: 13px; font-weight: 600; }
-QLabel#noticeText { color: #8b98a5; font-size: 11px; }
+NOTICE_STYLE = qss("""
+QWidget#digitalNotice { background: @surface; border-top: 1px solid @line; }
+QLabel#noticeTitle { color: @text; font-size: 13px; font-weight: 600; }
+QLabel#noticeText { color: @text-2; font-size: 12px; }
 QPushButton#noticeOpen {
-    background: #5ad1ff; color: #0b0e13; border: none;
-    border-radius: 4px; padding: 5px 12px; font-weight: 600; font-size: 12px;
+    background: @accent; color: @on-accent; border: 1px solid @accent;
+    padding: 5px 14px; font-weight: 600;
 }
-QPushButton#noticeOpen:hover { background: #7cdcff; }
-QPushButton#noticeOpen:disabled { background: #2f5a6d; color: #8b98a5; }
-"""
+QPushButton#noticeOpen:hover { background: @accent-hover; border-color: @accent-hover; }
+QPushButton#noticeOpen:disabled {
+    background: @field; border-color: @line; color: @text-off;
+}
+""")
 
 
 def wanted(status: DmrStatus | None, install: InstallState) -> bool:

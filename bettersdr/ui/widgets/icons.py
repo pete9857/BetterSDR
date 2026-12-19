@@ -1,11 +1,18 @@
-"""Glyphs for the kinds of signal the app can find.
+"""Glyphs for the kinds of signal the app can find, and for its own controls.
 
-Emoji rather than an icon set, for one practical reason and one honest one.
-The practical one is that they need no asset pipeline, no licensing and no
-scaling work, and Windows renders them from a font that is always present.
-The honest one is that a beginner reads a picture of an aeroplane faster than
-they read the word "airband", and speed of recognition is the entire job of
-this column.
+Segoe Fluent Icons code points, not emoji. Emoji did the job of being
+recognisable - a beginner reads a picture of an aeroplane faster than the
+word "airband", and speed of recognition is the whole job of an icon in a
+list - but they arrive in somebody else's colours, a head taller than the
+word beside them, and as an empty box wherever the emoji font has no
+picture for one (a shield, a pager). The Fluent glyphs are drawn in the
+text's own colour at the text's own size, by the font Windows 11 draws its
+own interface with, so an icon in a caption looks like part of the caption.
+
+They need nothing set on the widget that shows them: the application font
+lists the icon font after the text font (`theme.apply`), and Qt falls back
+to it for any private-use code point in any string. That is why `glyph`
+still returns a plain string and every call site is unchanged.
 
 Names come from the band plan's `icon:` field, so adding a band with a new
 icon is a data change here and nothing else.
@@ -13,33 +20,67 @@ icon is a data change here and nothing else.
 
 from __future__ import annotations
 
-FALLBACK = "\N{SATELLITE ANTENNA}"
+# A broadcast tower radiating: "something is transmitting".
+FALLBACK = "\ue704"
 
 GLYPHS = {
-    "radio": "\N{RADIO}",
-    "globe": "\N{EARTH GLOBE EUROPE-AFRICA}",
-    "truck": "\N{DELIVERY TRUCK}",
-    "ham": "\N{SATELLITE ANTENNA}",
-    "music": "\N{MUSICAL NOTE}",
-    "nav": "\N{COMPASS}",
-    "plane": "\N{AIRPLANE}",
-    "satellite": "\N{SATELLITE}",
-    "boat": "\N{SAILBOAT}",
-    "cloud": "\N{CLOUD WITH RAIN}",
-    "shield": "\N{SHIELD}",
-    "key": "\N{KEY}",
-    "walkie": "\N{PUBLIC ADDRESS LOUDSPEAKER}",
-    "speaker": "\N{SPEAKER WITH THREE SOUND WAVES}",
-    "pager": "\N{PAGER}",
-    "chip": "\N{ANTENNA WITH BARS}",
-    "wave": "\N{WAVY DASH}",
-    # Not band-plan icons: these two point along the Discover list, from
-    # either side of the frequency readout. Triangles rather than arrows,
-    # which Windows renders as emoji - a head taller than the word beside
-    # them and in somebody else's colour.
-    "left": "\N{BLACK LEFT-POINTING TRIANGLE}",
-    "right": "\N{BLACK RIGHT-POINTING TRIANGLE}",
-    "question": "\N{BLACK QUESTION MARK ORNAMENT}",
+    # Band-plan icons.
+    "radio": "\ue704",
+    "globe": "\ue909",
+    "truck": "\ue804",
+    "ham": "\uec05",
+    "music": "\ue8d6",
+    "nav": "\ue707",
+    "plane": "\ue709",
+    "satellite": "\ue93e",
+    "boat": "\ue7c1",
+    "cloud": "\ue753",
+    "shield": "\uea18",
+    "key": "\ue72e",
+    "walkie": "\ue720",
+    "speaker": "\ue767",
+    "pager": "\ue8bd",
+    "chip": "\ue964",
+    "wave": "\ue9d9",
+    # The app's own controls.
+    "left": "\ue76b",
+    "right": "\ue76c",
+    "up": "\ue70e",
+    "down": "\ue70d",
+    "back": "\ue72b",
+    "question": "\ue897",
+    "info": "\ue946",
+    "star": "\ue734",
+    "star-filled": "\ue735",
+    "search": "\ue721",
+    "headphones": "\ue7f6",
+    "tower": "\uec05",
+    "record": "\ue7c8",
+    "book": "\ue82d",
+    "volume": "\ue767",
+    "mute": "\ue74f",
+    "play": "\ue768",
+    "pause": "\ue769",
+    "stop": "\ue71a",
+    "folder": "\ue838",
+    "history": "\ue81c",
+    "warning": "\ue7ba",
+    "settings": "\ue713",
+    "sliders": "\ue9e9",
+    "add": "\ue710",
+    "remove": "\ue738",
+    "close": "\ue711",
+    "check": "\ue73e",
+    "list": "\ue8fd",
+    "people": "\ue716",
+    "refresh": "\ue72c",
+    "edit": "\ue70f",
+    "save": "\ue74e",
+    "download": "\ue896",
+    "open": "\ue8a7",
+    "chart": "\ue9d2",
+    "waves": "\ue93e",
+    "dot": "\ue91f",
 }
 
 

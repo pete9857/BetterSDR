@@ -22,7 +22,7 @@ from bettersdr.decode.rds import RdsState
 from bettersdr.dsp.stereo import BLEND_MONO_FLOOR
 from bettersdr.scan import bandplan, monitor, voice
 from bettersdr.scan.classifier import Signal, Strength
-from bettersdr.ui import learn, recordings, results, songreview
+from bettersdr.ui import learn, recordings, results, songreview, theme
 from bettersdr.ui.levels import Level
 from bettersdr.ui.listen_view import (
     band_headline,
@@ -1404,7 +1404,7 @@ def test_every_verdict_has_a_colour_and_only_voice_gets_the_accent():
     greys = [
         kind
         for kind, colour in activitycard.SOUND_COLOURS.items()
-        if colour == "#6d7b89"
+        if colour == theme.C.TEXT_3
     ]
     assert len(greys) > len(activitycard.SOUND_COLOURS) - len(greys)
 

@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 
 from ...scan import voice
 from ...scan.monitor import Activity
+from ..theme import C, qss
 from .icons import glyph
 from .signalcard import OPEN_SYSTEM, OPEN_SYSTEM_TIP, StrengthBars, fit_both_labels
 
@@ -37,52 +38,51 @@ from .signalcard import OPEN_SYSTEM, OPEN_SYSTEM_TIP, StrengthBars, fit_both_lab
 # not worth stopping for, so it is warm but not bright; the rest are grey,
 # because "this channel is static" is information the eye should skate over.
 SOUND_COLOURS: dict[str, str] = {
-    voice.VOICE: "#4ade80",
-    voice.MUSIC: "#5ad1ff",
-    voice.DATA: "#c9a33a",
-    voice.TONE: "#6d7b89",
-    voice.NOISE: "#6d7b89",
-    voice.SILENCE: "#6d7b89",
-    voice.UNCLEAR: "#6d7b89",
+    voice.VOICE: C.GOOD,
+    voice.MUSIC: C.ACCENT,
+    voice.DATA: C.WARN,
+    voice.TONE: C.TEXT_3,
+    voice.NOISE: C.TEXT_3,
+    voice.SILENCE: C.TEXT_3,
+    voice.UNCLEAR: C.TEXT_3,
 }
 
-CARD_STYLE = """
-QFrame#activity { background: #10151c; border: 1px solid #1d232b; border-radius: 6px; }
-QFrame#activity:hover { border-color: #2b323b; }
-QFrame#activity[playing="true"] { border-color: #4ade80; background: #101a15; }
-QLabel#cardIcon { font-size: 24px; }
-QLabel#cardTitle { color: #e6edf3; font-size: 15px; font-weight: 600; }
-QLabel#cardWhere { color: #8b98a5; font-size: 12px; }
-QLabel#cardBusy { color: #6d7b89; font-size: 11px; }
-QLabel#cardAbout { color: #8b98a5; font-size: 12px; }
+CARD_STYLE = qss("""
+QFrame#activity { background: @surface; border: 1px solid @line; border-radius: 10px; }
+QFrame#activity:hover { border-color: @border; }
+QFrame#activity[playing="true"] { border-color: @good; background: @good-soft; }
+QLabel#cardIcon {
+    background: @field; color: @accent-text; border-radius: 10px;
+    min-width: 40px; max-width: 40px; min-height: 40px; max-height: 40px;
+    font-size: 20px; qproperty-alignment: AlignCenter;
+}
+QLabel#cardTitle { color: @text; font-size: 15px; font-weight: 600; }
+QLabel#cardWhere { color: @text-2; font-size: 12px; }
+QLabel#cardBusy { color: @text-3; font-size: 12px; }
+QLabel#cardAbout { color: @text-2; font-size: 12px; }
 QLabel#cardPlaying {
-    color: #0b0e13; background: #4ade80; border-radius: 3px;
-    padding: 0px 5px; font-size: 10px; font-weight: 600;
+    color: @on-accent; background: @good; border: 1px solid @good;
+    border-radius: 4px; padding: 0px 6px; font-size: 10px; font-weight: 700;
 }
 QLabel#cardSkipped {
-    color: #6d7b89; border: 1px solid #2b323b; border-radius: 3px;
-    padding: 0px 5px; font-size: 10px;
+    color: @text-3; background: transparent; border: 1px solid @border;
+    border-radius: 4px; padding: 0px 6px; font-size: 10px; font-weight: 700;
 }
 QLabel#cardGuess {
-    color: #0b0e13; background: #c9a33a; border-radius: 3px;
-    padding: 0px 5px; font-size: 10px; font-weight: 600;
+    color: @warn; background: @warn-soft; border: 1px solid @warn-line;
+    border-radius: 4px; padding: 0px 6px; font-size: 10px; font-weight: 700;
 }
 QPushButton#listen {
-    background: #5ad1ff; color: #0b0e13; border: none;
-    border-radius: 4px; padding: 6px 18px; font-weight: 600;
+    background: @accent; color: @on-accent; border: 1px solid @accent;
+    padding: 6px 18px; font-weight: 600;
 }
-QPushButton#listen:hover { background: #7cdcff; }
-QPushButton#minor {
-    background: #161b22; color: #8b98a5;
-    border: 1px solid #2b323b; border-radius: 4px; padding: 5px 12px;
-}
-QPushButton#minor:hover { border-color: #3d4650; color: #e6edf3; }
+QPushButton#listen:hover { background: @accent-hover; border-color: @accent-hover; }
 QPushButton#explain {
-    background: transparent; color: #6d7b89; border: none;
-    padding: 0px; text-align: left; font-size: 11px;
+    background: transparent; color: @text-3; border: none;
+    padding: 0px; text-align: left; font-size: 12px; min-height: 0px;
 }
-QPushButton#explain:hover { color: #8b98a5; }
-"""
+QPushButton#explain:hover { color: @accent-text; }
+""")
 
 
 def heard_phrase(seconds: float) -> str:
@@ -234,7 +234,7 @@ class ActivityCard(QFrame):
             self.sound.setText("")
             self.sound.setVisible(False)
         else:
-            colour = SOUND_COLOURS.get(verdict.kind, "#6d7b89")
+            colour = SOUND_COLOURS.get(verdict.kind, C.TEXT_3)
             mark = "" if verdict.certain else "?"
             self.sound.setVisible(True)
             self.sound.setText(f"{glyph(verdict.icon)} {verdict.label}{mark}")

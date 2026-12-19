@@ -51,48 +51,48 @@ from ...decode.p25follow import FollowPrefs, Outcome
 from ...decode.p25voice import VoiceState
 from ..learn import has
 from ..levels import Level
+from ..theme import C, qss
 from .aircraftcard import age_text
 from .icons import glyph
 
 Names = Mapping[int, str]
 
-CARD_STYLE = """
+CARD_STYLE = qss("""
 QFrame#callCard {
-    background: #10151c; border: 1px solid #1d232b; border-radius: 6px;
+    background: @surface; border: 1px solid @line; border-radius: 10px;
 }
-QFrame#callCard[playing="true"] { border-color: #5ad1ff; background: #0f1a22; }
-QFrame#callCard[emergency="true"] { border-color: #e5534b; background: #1c1214; }
-QLabel#callIcon { font-size: 20px; }
-QLabel#callTitle { color: #e6edf3; font-size: 15px; font-weight: 600; }
-QLabel#callDetail { color: #8b98a5; font-size: 12px; }
-QLabel#callReason { color: #6d7b89; font-size: 11px; }
-QFrame#callCard[playing="true"] QLabel#callReason { color: #5ad1ff; }
+QFrame#callCard[playing="true"] { border-color: @accent; background: @accent-soft; }
+QFrame#callCard[emergency="true"] { border-color: @bad; background: @bad-soft; }
+QLabel#callIcon {
+    background: @field; color: @accent-text; border-radius: 10px;
+    min-width: 40px; max-width: 40px; min-height: 40px; max-height: 40px;
+    font-size: 20px; qproperty-alignment: AlignCenter;
+}
+QLabel#callTitle { color: @text; font-size: 15px; font-weight: 600; }
+QLabel#callDetail { color: @text-2; font-size: 12px; }
+QLabel#callReason { color: @text-3; font-size: 12px; }
+QFrame#callCard[playing="true"] QLabel#callReason { color: @accent-text; }
 /* A call that has just ended, kept long enough to be read: last, so it wins
    over the emergency border - the badge still says it was one. */
-QFrame#callCard[ended="true"] { border-color: #161b22; background: #0d1117; }
-QFrame#callCard[ended="true"] QLabel#callTitle { color: #8b98a5; }
-QFrame#callCard[ended="true"] QLabel#callDetail { color: #6d7b89; }
-QPushButton#callButton {
-    background: #161b22; color: #8b98a5;
-    border: 1px solid #2b323b; border-radius: 4px; padding: 3px 10px;
-}
-QPushButton#callButton:hover { border-color: #3d4650; color: #e6edf3; }
-QPushButton#callButton:checked { color: #e6edf3; border-color: #5ad1ff; }
-"""
+QFrame#callCard[ended="true"] { border-color: @line; background: @bg; }
+QFrame#callCard[ended="true"] QLabel#callTitle { color: @text-2; }
+QFrame#callCard[ended="true"] QLabel#callDetail { color: @text-3; }
+QPushButton#callButton { padding: 3px 10px; min-height: 0px; }
+""")
 
 # Each badge's colours. A badge is a fact the system stated - encryption and
 # emergency come from the grant's own service options - so it is drawn only
 # where the system said it, never inferred.
 _BADGE_COLOURS = {
-    "EMERGENCY": ("#0b0e13", "#e5534b"),
-    "ENCRYPTED": ("#0b0e13", "#d4a72c"),
-    "CLEAR": ("#0b0e13", "#57ab5a"),
-    "PHASE I": ("#0b0e13", "#8b98a5"),
-    "PHASE II": ("#0b0e13", "#8b98a5"),
+    "EMERGENCY": (C.BG, C.BAD),
+    "ENCRYPTED": (C.BG, C.WARN),
+    "CLEAR": (C.BG, C.GOOD),
+    "PHASE I": (C.BG, C.TEXT_2),
+    "PHASE II": (C.BG, C.TEXT_2),
 }
 _BADGE_STYLE = (
-    "color: {fg}; background: {bg}; border-radius: 3px; "
-    "padding: 0px 5px; font-size: 10px; font-weight: 600;"
+    "color: {fg}; background: {bg}; border-radius: 4px; "
+    "padding: 0px 6px; font-size: 10px; font-weight: 700;"
 )
 # The Learn article behind each badge. A badge is the one word on the card a
 # newcomer has certainly never met, so clicking it is the way to what it

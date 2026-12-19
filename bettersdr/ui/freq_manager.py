@@ -33,24 +33,9 @@ from ..core.bookmarks import Bookmark, BookmarkStore, format_hz
 from ..dsp import demod
 from .widgets.icons import glyph
 
-DIALOG_STYLE = """
-QDialog { background: #0b0e13; }
-QTreeWidget {
-    background: #10151c; color: #e6edf3;
-    border: 1px solid #2b323b; alternate-background-color: #131923;
-}
-QTreeWidget::item:selected { background: #1f3a4a; }
-QHeaderView::section {
-    background: #161b22; color: #8b98a5;
-    border: none; border-right: 1px solid #2b323b; padding: 4px;
-}
-QPushButton {
-    background: #1b222c; color: #cbd5e0;
-    border: 1px solid #2b323b; border-radius: 3px; padding: 5px 12px;
-}
-QPushButton:hover { background: #232b37; }
-QPushButton:disabled { color: #4a5460; border-color: #1d232b; }
-"""
+# Drawn entirely by the application stylesheet now; kept as a name because
+# the window still sets it, and a page-specific rule belongs here.
+DIALOG_STYLE = ""
 
 COLUMNS = ("Name", "Frequency", "Mode", "Bandwidth", "Notes")
 

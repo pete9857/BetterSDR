@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 from ..core.engine import Engine
 from ..decode.adsb import AdsbState, Aircraft
 from .levels import Level
+from .theme import C, qss
 from .widgets.aircraftcard import AircraftCard
 from .widgets.planemap import PlaneMap
 
@@ -57,23 +58,16 @@ MAX_LIST_SHARE = 0.6
 # strip.
 OPENING_SHARES = (0.6, 0.4)
 
-VIEW_STYLE = """
-QWidget#aircraft { background: #0b0e13; }
-QLabel#heading { color: #e6edf3; font-size: 19px; font-weight: 600; }
-QLabel#subheading { color: #8b98a5; font-size: 12px; }
-QLabel#status { color: #8b98a5; font-size: 12px; }
-QLabel#empty { color: #6d7b89; font-size: 13px; }
+VIEW_STYLE = qss("""
+QWidget#aircraft { background: @bg; }
 QPushButton#receive {
-    background: #5ad1ff; color: #0b0e13; border: none;
-    border-radius: 4px; padding: 8px 24px; font-weight: 600; font-size: 13px;
+    background: @accent; color: @on-accent; border: 1px solid @accent;
+    padding: 7px 22px; font-weight: 600;
 }
-QPushButton#receive:hover { background: #7cdcff; }
-/* Both the scroll area and its viewport have to be named - see
-   `discover_view.py` for what happens when only one of them is. */
-QScrollArea { border: none; background: #0b0e13; }
-QWidget#planeList { background: #0b0e13; }
-QSplitter::handle { background: #161c25; height: 3px; }
-"""
+QPushButton#receive:hover { background: @accent-hover; border-color: @accent-hover; }
+QPushButton#receive:checked { background: @good-soft; color: @good; border-color: @good; }
+QWidget#planeList { background: @bg; }
+""")
 
 WAITING = (
     "Nothing heard yet. Aircraft are heard best with the aerial by a window "
@@ -163,7 +157,7 @@ class AircraftView(QWidget):
         self.list_area.setWidgetResizable(True)
         self.list_area.viewport().setAutoFillBackground(True)
         palette = self.list_area.viewport().palette()
-        palette.setColor(self.list_area.viewport().backgroundRole(), QColor("#0b0e13"))
+        palette.setColor(self.list_area.viewport().backgroundRole(), QColor(C.BG))
         self.list_area.viewport().setPalette(palette)
         holder = QWidget()
         holder.setObjectName("planeList")

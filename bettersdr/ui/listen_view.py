@@ -59,6 +59,7 @@ from ..scan.classifier import Signal
 from . import results
 from .freq_manager import FrequencyManager
 from .levels import Level
+from .theme import qss
 from .widgets import colormaps, panel, viewspan
 from .widgets.digitalnotice import DigitalNotice
 from .widgets.frequency import FrequencyDisplay
@@ -134,22 +135,15 @@ DEEMPHASIS_CHOICES = (
     ("Off", None),
 )
 
-HEADER_STYLE = """
-QLabel { color: #8b98a5; }
-QLabel#bandName { color: #e6edf3; font-size: 13px; font-weight: 600; }
-QLabel#bandInfo { color: #8b98a5; }
-QLabel#hdStatus { color: #8b98a5; }
-QPushButton#stepButton {
-    background: #10151c; color: #cbd5e0;
-    border: 1px solid #2b323b; border-radius: 4px;
-    padding: 8px 6px; font-size: 12px;
-}
-QPushButton#stepButton:hover { border-color: #5ad1ff; color: #e6edf3; }
-QPushButton#stepButton:disabled { color: #3d4650; border-color: #1a2028; }
-QSplitter::handle:horizontal { background: #161c25; width: 4px; }
-QSplitter::handle:vertical { background: #161c25; height: 2px; }
-QSplitter::handle:hover { background: #2b3a49; }
-"""
+HEADER_STYLE = qss("""
+QLabel { color: @text-2; }
+QLabel#bandName { color: @text; font-size: 14px; font-weight: 600; }
+QLabel#bandInfo { color: @text-2; }
+QLabel#hdStatus { color: @text-2; }
+QPushButton#stepButton { padding: 7px 12px; }
+QSplitter::handle { background: @line; }
+QSplitter::handle:hover { background: @accent-soft; }
+""")
 
 
 def band_headline(hz: float, level: Level) -> tuple[str, str]:
@@ -736,15 +730,21 @@ class ListenView(QWidget):
         """
         section = self.panel.section("Sound and tuning", Level.SIMPLE)
 
-        self.volume = QSlider(Qt.Orientation.Horizontal)
+        # The volume and the mute are on the window's now-playing bar now,
+        # which is on every page, and a second slider here would be two
+        # controls for one setting on one screen. They are still made here
+        # and still owned here, never shown: this is where the settings file
+        # and the Recordings screen's hold read and write them, and the bar
+        # is bound to these two by `MainWindow` rather than keeping a copy.
+        self.volume = QSlider(Qt.Orientation.Horizontal, self)
         self.volume.setRange(0, 100)
         self.volume.setValue(int(self.engine.volume * 100))
         self.volume.valueChanged.connect(lambda v: self.engine.set_volume(v / 100.0))
-        section.add("Volume", self.volume, topic="volume")
+        self.volume.hide()
 
-        self.mute = QCheckBox("Mute")
+        self.mute = QCheckBox("Mute", self)
         self.mute.toggled.connect(self.engine.set_mute)
-        section.add_wide(self.mute)
+        self.mute.hide()
 
         self.audio_device = QComboBox()
         self.audio_device.addItem("System default", None)

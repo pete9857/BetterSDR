@@ -68,6 +68,7 @@ from ...decode.hdradio import HdState
 from ...decode.rds import RdsState
 from ...dsp.stereo import BLEND_MONO_FLOOR
 from ..levels import Level
+from ..theme import qss
 from .help import HelpLabel, label_for
 from .icons import glyph
 
@@ -128,46 +129,46 @@ PLAIN_CAPTION = "Station"
 # weight rather than by being set larger, because a 16 px name beside a 12 px
 # programme type is two lines of type sharing a line of space - the ragged look
 # this panel was reshaped to get rid of.
-PANEL_STYLE = """
+PANEL_STYLE = qss("""
 QFrame#stationCard {
-    background: #10151c; border: 1px solid #1d232b; border-radius: 6px;
+    background: @surface; border: 1px solid @line; border-radius: 10px;
 }
-QLabel#stationCardCaption { color: #8b98a5; font-size: 13px; }
-QLabel#stationCardName { color: #5ad1ff; font-size: 13px; font-weight: 600; }
+QLabel#stationCardCaption { color: @text-2; font-size: 13px; }
+QLabel#stationCardName { color: @accent-text; font-size: 13px; font-weight: 600; }
 QLabel#stationCardName[waiting="true"] {
-    color: #6d7b89; font-weight: 400; font-style: italic;
+    color: @text-3; font-weight: 400; font-style: italic;
 }
-QLabel#stationCardDetail { color: #8b98a5; font-size: 13px; }
-QLabel#stationCardText { color: #e6edf3; font-size: 12px; }
+QLabel#stationCardDetail { color: @text-2; font-size: 13px; }
+QLabel#stationCardText { color: @text; font-size: 12px; }
 QLabel#badgeHd {
-    color: #0b0e13; background: #5ad1ff; border: 1px solid #5ad1ff;
-    border-radius: 3px; padding: 1px 6px; font-size: 10px; font-weight: 700;
+    color: @on-accent; background: @accent; border: 1px solid @accent;
+    border-radius: 4px; padding: 1px 6px; font-size: 10px; font-weight: 700;
 }
 QLabel#badgeHdIdle {
-    color: #5ad1ff; background: transparent; border: 1px solid #2f5a6d;
-    border-radius: 3px; padding: 1px 6px; font-size: 10px; font-weight: 700;
+    color: @accent; background: transparent; border: 1px solid @accent-line;
+    border-radius: 4px; padding: 1px 6px; font-size: 10px; font-weight: 700;
 }
 QLabel#badgeStereo {
-    color: #0b0e13; background: #7ee081; border: 1px solid #7ee081;
-    border-radius: 3px; padding: 1px 6px; font-size: 10px; font-weight: 700;
+    color: @on-accent; background: @good; border: 1px solid @good;
+    border-radius: 4px; padding: 1px 6px; font-size: 10px; font-weight: 700;
 }
 QLabel#badgeMono {
-    color: #8b98a5; background: transparent; border: 1px solid #3d4650;
-    border-radius: 3px; padding: 1px 6px; font-size: 10px; font-weight: 700;
+    color: @text-2; background: transparent; border: 1px solid @border-strong;
+    border-radius: 4px; padding: 1px 6px; font-size: 10px; font-weight: 700;
 }
 QLabel#badgeTraffic {
-    color: #0b0e13; background: #c9a33a; border: 1px solid #c9a33a;
-    border-radius: 3px; padding: 1px 6px; font-size: 10px; font-weight: 700;
+    color: @on-accent; background: @warn; border: 1px solid @warn;
+    border-radius: 4px; padding: 1px 6px; font-size: 10px; font-weight: 700;
 }
 QLabel#badgeDigital {
-    color: #0b0e13; background: #b48cff; border: 1px solid #b48cff;
-    border-radius: 3px; padding: 1px 6px; font-size: 10px; font-weight: 700;
+    color: @on-accent; background: @music; border: 1px solid @music;
+    border-radius: 4px; padding: 1px 6px; font-size: 10px; font-weight: 700;
 }
 QLabel#badgeDigitalIdle {
-    color: #b48cff; background: transparent; border: 1px solid #4f3f73;
-    border-radius: 3px; padding: 1px 6px; font-size: 10px; font-weight: 700;
+    color: @music; background: transparent; border: 1px solid @music-line;
+    border-radius: 4px; padding: 1px 6px; font-size: 10px; font-weight: 700;
 }
-"""
+""")
 
 
 @dataclass(frozen=True)

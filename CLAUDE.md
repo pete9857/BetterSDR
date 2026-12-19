@@ -19,6 +19,23 @@ The measurements behind every design decision: **[docs/FACTS.md](docs/FACTS.md)*
 Phases 0–6 are all complete. Phase-by-phase detail, the remaining gaps and the
 manual hardware checklist are in docs/PLAN.md.
 
+**In progress: the redesign**, Amendment 27 in docs/PLAN.md (2026-12-18).
+**Step 1, the foundation, is built and the user approved it** ("a big
+improvement overall"), and the user ran its hardware check on the radio and
+reported it fine (2026-12-18). `ui/theme.py`
+holds every colour as a token and draws every widget by role, on Fusion with
+a dark palette, Segoe UI and Segoe Fluent Icons. `ui/shell.py` replaced the
+top strip with a rail of pages (level picker at its foot) and the status bar
+with a now-playing bar on every page that carries the volume and mute.
+**Next is step 2, the Discover page**: the plan proposed for it is in the
+amendment, and the user has not said yes to it yet, so confirm it before
+building. Then Listen, Trunked, Recordings, Aircraft and Learn, one at a
+time. **The loop for each page**: rework it, photograph it at all three levels
+with `tools/screenshots.py` (BetterSDR itself closed, since it holds the
+dongle), show the user the pictures, and wait for their steer before starting
+the next page. The amendment lists the faults step 1 left for each page.
+Read the amendment before touching a stylesheet.
+
 **Just built, decoded on air headless, never heard: DMR voice on the
 listening screen**, steps 1-5 of Amendment 26 in docs/PLAN.md (2026-12-18).
 The survey found local DMR nearly all trunked, mostly Capacity Plus, and
@@ -149,13 +166,13 @@ are proven:
   air and was reported working; the screen as reshaped on 2026-09-20 (a
   fifth page with a Songs tab and a Remove silence tab, muted radio, sortable
   list) has only been driven offscreen. Check: on that same recording, press
-  *Recordings* on the nav bar, or *Extract songs or remove silence...* in
-  the Recording section; the Mute box on the listening screen should tick
-  itself and the speakers go quiet. Select the recording and its songs
+  *Recordings* on the rail, or *Extract songs or remove silence...* in
+  the Recording section; the speaker on the now-playing bar should show
+  muted, greyed, and the speakers go quiet. Select the recording and its songs
   should list in the Songs tab at once; tick, play, *Save ticked songs*, and
   every song should land in `Songs/`, one file each, playable, tagged with
   the album the station named. Click *When* and the list should turn round.
-  Go back to Listen and Mute should untick itself and the playback stop;
+  Go back to Listen and the speaker should come back and the playback stop;
   come back and the selection and the ticks should still be there. Then the
   same with HD off, on the analog path.
 - **Remove silence** — never met air in any form, and its numbers are
@@ -772,6 +789,20 @@ vendor/nrsc5/     the NRSC-5 decoder itself - a separate GPL-3 program,
     app shell     main_window.py, levels.py, listen_view.py, discover_view.py,
                   aircraft_view.py, trunk_view.py, recordings.py,
                   learn_view.py
+    theme.py      the one place the look is decided: `C`, every colour named
+                  for its job; `qss()`, which fills in a stylesheet's `@tokens`
+                  and `asset(name)`s and raises on an unknown one; the
+                  application stylesheet, which draws every widget by its
+                  `role` (primary, subtle, chip, card, title...); and
+                  `apply()` - Fusion, a dark palette, Segoe UI with Segoe
+                  Fluent Icons as its fallback family
+    shell.py      the frame around the pages: the rail (pages down the left,
+                  the level picker at its foot) and the now-playing bar on
+                  every page - what is playing or which page has borrowed
+                  the radio, recording and overload, and the volume and
+                  speaker button, bound to the listening screen's own
+                  controls. What the bar says is `describe` and
+                  `sound_state`, plain functions
     results.py    ordering and filtering the Discover list: the sort orders,
                   the per-type chips and their counts, and the step from one
                   found signal to the next. No Qt
@@ -848,7 +879,10 @@ vendor/nrsc5/     the NRSC-5 decoder itself - a separate GPL-3 program,
                   long a flag keeps its place, against an injectable
                   clock, because a per-frame measurement painted 30 times
                   a second strobes),
-                  planemap.py, pagerlog.py, icons.py,
+                  planemap.py, pagerlog.py,
+                  icons.py (Segoe Fluent Icons code points by name, in
+                  ordinary strings; Qt falls back to the icon font for any
+                  private-use character, so no widget sets a font for one),
                   flow.py (a row of buttons that wraps rather than widening
                   the window - the Discover band chips, which side by side
                   were 1312 px of a 900 px window),
@@ -898,6 +932,12 @@ tools/
   build_basemap.py  compiles ui/basemap/us.bsm from Natural Earth and the
                   US Census. Run by hand; its output is committed, so nothing
                   at runtime parses a shapefile or downloads anything
+  screenshots.py  photographs every page of the real window at every
+                  level, offscreen, on the real dongle after a real scan:
+                  how the redesign is shown to the user between pages.
+                  Silent, writes no settings, and works on copies of the
+                  bookmarks, history and talkgroup names. Needs BetterSDR
+                  closed, since that holds the dongle
 tests/
   synth.py        synthetic IQ generator — most tests need no hardware
   synth_adsb.py   Mode S bursts; synth_pocsag.py  pager transmissions;
@@ -1119,18 +1159,36 @@ Device control calls are serialised through a command queue consumed by the read
 
 ### The interface
 
+- **A colour is a token, and a widget says what it is.** Nothing in `ui/`
+  types a hex value the theme owns: Python uses `theme.C`, a stylesheet uses
+  `@token` through `theme.qss()`, and a widget that is a primary button, a
+  chip or a card gets `theme.set_role` rather than a rule of its own. A page's
+  stylesheet holds only what is particular to that page. Domain palettes -
+  the map, the verdict strip, the meter's gradient - are their own business.
+  `tests/test_shell.py` fails if a retired palette colour comes back.
+- **Fusion, always.** The Windows 11 style draws parts of itself from the
+  system's light or dark setting, which put white drop-downs in a dark app
+  on a light-mode Windows; Fusion draws only from the palette and the sheet,
+  so the offscreen screenshot is the window.
+- **The radio is on every page, so its sound control is too.** The bar's
+  volume and speaker button are bound to the listening screen's slider and
+  Mute box, which are not in the column any more and are still the one
+  record of both - the Recordings page's mute still goes through that box
+  (`ListenView.hold_mute`), and the bar only shows it. The launch silence is
+  a Play button: not started is not muted, and showing either as the other is
+  the app misdescribing its own speakers.
 - **Discover is the landing screen at every level.** Opening on a spectrum is what
   every other SDR application does; being shown a list of what is actually out there
   is the argument this one is making.
-- **The app opens silent, and the listening screen is what starts the speakers.**
+- **The app opens silent, and a person's choice is what starts the speakers.**
   The frequency it opens on was chosen by the settings file, not by the user this
-  morning, so playing it at launch means greeting somebody with static from a screen
-  that has no volume control on it. `Engine.start_audio` lifts that silence, from
-  the listening screen appearing and from a monitor session starting with audio, and
-  nothing puts it back - the radio goes on playing behind Discover afterwards,
-  because by then it is what was chosen. The lift has to happen no later than the
-  listening screen appearing: that is where the Mute checkbox lives, and an unticked
-  box over silence is the app lying about its own state.
+  morning, so playing it at launch means greeting somebody with static.
+  `Engine.start_audio` lifts that silence, from three places: the listening screen
+  appearing (`MainWindow._show_page`), a monitor session starting with audio, and
+  the ▶ on the now-playing bar. Nothing puts it back - the radio goes on playing
+  behind Discover afterwards, because by then it is what was chosen. Until it is
+  lifted the bar shows ▶, never a speaker, because a speaker over silence is the
+  app lying about its own state (`shell.sound_state`, `Engine.silent`).
 - **What the station says about itself is a panel, not a caption.** RDS and HD Radio
   are the one place on the dial where the transmitter tells you who it is, and they
   used to arrive as two unheaded lines under the band description with the HD and
@@ -1239,8 +1297,11 @@ Device control calls are serialised through a command queue consumed by the read
   Windows 11 style puts them *side by side*, up to the left of down, with four dead
   pixels above and below, so aiming at the top right corner steps the wrong way.
   It does the same with no stylesheet at all, so this is every page's problem,
-  not the column's: any page with a spin box carries `panel.SPIN_ARROWS`, and
-  `tests/test_spin_arrows.py` clicks each page's arrows under Windows 11. The
+  not the column's: the application sheet carries `theme.SPIN_ARROWS` for every
+  spin box in the app, a page sheet that styles one must append it again
+  (`panel.SPIN_ARROWS` is the same string), and `tests/test_spin_arrows.py`
+  clicks each page's arrows under both styles, with and without the application
+  sheet, and fails a source file that styles a spin box without it. The
   Trunked page's frequency box was reported dead on hardware for want of it.
   The step can be too small to see: 1 kHz of a bandwidth box that runs to 2500 is
   two hundred presses to double 200 kHz, so `proportional_step` makes it about a

@@ -18,6 +18,7 @@ import pyqtgraph as pg
 from PySide6.QtCore import Signal
 from PySide6.QtGui import QColor, QTransform
 
+from ..theme import C
 from . import colormaps
 from .axes import BlankAxis
 from .viewspan import PanZoom
@@ -118,7 +119,7 @@ class WaterfallWidget(PanZoom, pg.PlotWidget):
         self.setMenuEnabled(False)
         self.setMouseEnabled(x=False, y=False)
         self.hideButtons()
-        self.setBackground("#0b0e13")
+        self.setBackground(C.BG)
         plot = self.getPlotItem()
         plot.showAxis("bottom", False)
         plot.setContentsMargins(0, 0, 0, 0)

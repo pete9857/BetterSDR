@@ -370,7 +370,9 @@ categories:
         summary: >
           How loud the audio is - and the last thing in the chain, so it cannot
           damage anything upstream.
-        where: The Sound and tuning section of the control column, at every level.
+        where: >
+          The bar along the bottom of the window, on every screen and at every
+          level, beside the speaker button that mutes it.
         body:
           - >
             Volume is applied right at the end, after every filter,
@@ -1565,8 +1567,8 @@ categories:
             closed. The talkgroup being held is shown in the Voice box, its
             number lit, with Stop holding beside it - whether it was typed in
             or held from a card - and the skipped ones are listed beside Stop
-            skipping. The sound comes out at the volume set on the Listen
-            screen, and the Mute box there mutes it here too.
+            skipping. The sound comes out at the volume set in the bar along
+            the bottom of the window, and its speaker button mutes it.
         see: [trunked, talkgroups, p25-phases, encrypted-calls, digital-voice,
           monitor-mode]
 
@@ -2175,10 +2177,10 @@ categories:
           silence, dead air, compacted, per transmission, Songs folder,
           Re-Cut audio, transmissions, gap between transmissions, pause
           between transmissions]
-        where: The Recordings tab at the top of the window, between Aircraft
-          and Learn, at every level; also the Extract songs or remove silence
-          button in the Recording section of the control column, which goes
-          there.
+        where: Recordings, in the list of pages down the left of the window,
+          between Trunked and Learn, at every level; also the Extract songs or
+          remove silence button in the Recording section of the control
+          column, which goes there.
         body:
           - >
             A [[recording|recording]] is what came out of the radio, start to
@@ -2206,9 +2208,9 @@ categories:
             it.
           - >
             The radio is muted while this screen is showing, so a recording
-            played here is the only thing you hear. The Mute box on the
-            listening screen shows it, and it is unticked again when you go
-            to another screen - unless it was ticked before.
+            played here is the only thing you hear. The speaker button in the
+            bar along the bottom of the window shows it, and the sound comes
+            back when you go to another screen - unless it was muted before.
           - >
             Select one or more recordings and the bottom half is what can be
             done with them, on two tabs. **Songs** - the [[song-review|Songs

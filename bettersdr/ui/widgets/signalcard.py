@@ -24,11 +24,12 @@ from PySide6.QtWidgets import (
 )
 
 from ...scan.classifier import Signal, Strength
+from ..theme import C, qss
 from .icons import glyph
 
 BARS = 4
-BAR_ON = QColor("#5ad1ff")
-BAR_OFF = QColor("#2b323b")
+BAR_ON = QColor(C.ACCENT)
+BAR_OFF = QColor(C.BORDER)
 
 # What a card offers in place of Listen when the channel is a trunked system's
 # control channel: the listening screen would play a buzz, and the Trunked
@@ -54,33 +55,37 @@ def fit_both_labels(button: QPushButton) -> None:
     button.setMinimumWidth(text + 2 * 18 + 14)
 
 
-CARD_STYLE = """
-QFrame#card { background: #10151c; border: 1px solid #1d232b; border-radius: 6px; }
-QFrame#card:hover { border-color: #2b323b; }
-QLabel#cardIcon { font-size: 24px; }
-QLabel#cardTitle { color: #e6edf3; font-size: 15px; font-weight: 600; }
-QLabel#cardWhere { color: #8b98a5; font-size: 12px; }
-QLabel#cardWhy { color: #6d7b89; font-size: 11px; }
-QLabel#cardAbout { color: #8b98a5; font-size: 12px; }
+CARD_STYLE = qss("""
+QFrame#card { background: @surface; border: 1px solid @line; border-radius: 10px; }
+QFrame#card:hover { border-color: @border; }
+QLabel#cardIcon {
+    background: @field; color: @accent-text; border-radius: 10px;
+    min-width: 40px; max-width: 40px; min-height: 40px; max-height: 40px;
+    font-size: 20px; qproperty-alignment: AlignCenter;
+}
+QLabel#cardTitle { color: @text; font-size: 15px; font-weight: 600; }
+QLabel#cardWhere { color: @text-2; font-size: 12px; }
+QLabel#cardWhy { color: @text-3; font-size: 12px; }
+QLabel#cardAbout { color: @text-2; font-size: 12px; }
 QLabel#cardHd {
-    color: #0b0e13; background: #5ad1ff; border-radius: 3px;
-    padding: 0px 5px; font-size: 10px; font-weight: 600;
+    color: @accent-text; background: @accent-soft; border: 1px solid @accent-line;
+    border-radius: 4px; padding: 0px 6px; font-size: 10px; font-weight: 700;
 }
 QLabel#cardGuess {
-    color: #0b0e13; background: #c9a33a; border-radius: 3px;
-    padding: 0px 5px; font-size: 10px; font-weight: 600;
+    color: @warn; background: @warn-soft; border: 1px solid @warn-line;
+    border-radius: 4px; padding: 0px 6px; font-size: 10px; font-weight: 700;
 }
 QPushButton#listen {
-    background: #5ad1ff; color: #0b0e13; border: none;
-    border-radius: 4px; padding: 6px 18px; font-weight: 600;
+    background: @accent; color: @on-accent; border: 1px solid @accent;
+    padding: 6px 18px; font-weight: 600;
 }
-QPushButton#listen:hover { background: #7cdcff; }
+QPushButton#listen:hover { background: @accent-hover; border-color: @accent-hover; }
 QPushButton#explain {
-    background: transparent; color: #6d7b89; border: none;
-    padding: 0px; text-align: left; font-size: 11px;
+    background: transparent; color: @text-3; border: none;
+    padding: 0px; text-align: left; font-size: 12px; min-height: 0px;
 }
-QPushButton#explain:hover { color: #8b98a5; }
-"""
+QPushButton#explain:hover { color: @accent-text; }
+""")
 
 
 class StrengthBars(QWidget):

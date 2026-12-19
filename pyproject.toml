@@ -46,6 +46,7 @@ bettersdr = [
     "ui/basemap/*.bsm",
     "ui/learn/*.yaml",
     "ui/assets/*.ico",
+    "ui/assets/*.svg",
 ]
 
 [tool.ruff]

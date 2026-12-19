@@ -54,6 +54,7 @@ from PySide6.QtWidgets import (
 from ...decode.flex import FlexPage
 from ...decode.pager import FLEX, POCSAG, AnyPage, PagerState, is_flex
 from ..levels import Level
+from ..theme import C, qss
 
 # How tall the pane opens when it first appears, in a column whose other pane
 # is the controls. Stated rather than left to the size hint, because a pane
@@ -68,34 +69,29 @@ MIN_WIDTH = 200
 # the whole log the user can scroll back through, across channels.
 MAX_ROWS = 250
 
-LOG_STYLE = """
-QWidget#pagerLog { background: #0d1219; border-top: 1px solid #1d232b; }
-QLabel#pagerTitle { color: #e6edf3; font-size: 13px; font-weight: 600; }
-QLabel#pagerStatus { color: #6d7b89; font-size: 11px; }
-QLabel#pagerEmpty { color: #6d7b89; font-size: 12px; }
-QPushButton#pagerClear {
-    color: #b6c2ce; background: #161c25; border: 1px solid #26303b;
-    border-radius: 3px; padding: 2px 8px; font-size: 11px;
-}
-QPushButton#pagerClear:hover { background: #1d2530; color: #e6edf3; }
-QPushButton#pagerClear:disabled { color: #4a545f; border-color: #1d232b; }
+LOG_STYLE = qss("""
+QWidget#pagerLog { background: @surface; border-top: 1px solid @line; }
+QLabel#pagerTitle { color: @text; font-size: 13px; font-weight: 600; }
+QLabel#pagerStatus { color: @text-3; font-size: 12px; }
+QLabel#pagerEmpty { color: @text-3; font-size: 12px; }
+QPushButton#pagerClear { padding: 2px 10px; font-size: 12px; min-height: 0px; }
 /* Both the scroll area and its viewport have to be named - see
    `discover_view.py` for what happens when only one of them is. */
-QScrollArea { border: none; background: #0d1219; }
-QWidget#pagerRows { background: #0d1219; }
-QFrame#pagerRow { background: transparent; border-bottom: 1px solid #161c25; }
-QLabel#pagerTime { color: #6d7b89; font-size: 11px; }
-QLabel#pagerWhere { color: #6d7b89; font-size: 11px; }
-QLabel#pagerWho { color: #5ad1ff; font-size: 11px; font-weight: 600; }
+QScrollArea { border: none; background: @surface; }
+QWidget#pagerRows { background: @surface; }
+QFrame#pagerRow { background: transparent; border-bottom: 1px solid @line; }
+QLabel#pagerTime { color: @text-3; font-size: 11px; }
+QLabel#pagerWhere { color: @text-3; font-size: 11px; }
+QLabel#pagerWho { color: @accent-text; font-size: 11px; font-weight: 600; }
 /* The message is a text edit rather than a label - see `_Message` - so it
    has a background and a border of its own to take away. */
 QTextEdit#pagerText, QTextEdit#pagerBeep {
     background: transparent; border: none; padding: 0; font-size: 12px;
 }
-QTextEdit#pagerText { color: #e6edf3; }
-QTextEdit#pagerBeep { color: #8b98a5; font-style: italic; }
-QLabel#pagerNote { color: #6d7b89; font-size: 11px; }
-"""
+QTextEdit#pagerText { color: @text; }
+QTextEdit#pagerBeep { color: @text-2; font-style: italic; }
+QLabel#pagerNote { color: @text-3; font-size: 11px; }
+""")
 
 WAITING = (
     "Pager traffic on this channel. Messages appear here as they are sent - "
@@ -407,7 +403,7 @@ class PagerLog(QWidget):
         self.area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.area.viewport().setAutoFillBackground(True)
         palette = self.area.viewport().palette()
-        palette.setColor(self.area.viewport().backgroundRole(), QColor("#0d1219"))
+        palette.setColor(self.area.viewport().backgroundRole(), QColor(C.SURFACE))
         self.area.viewport().setPalette(palette)
         holder = QWidget()
         holder.setObjectName("pagerRows")

@@ -23,12 +23,13 @@ from PySide6.QtGui import QColor, QFont, QFontMetricsF
 from ...dsp.psd import PeakHold, noise_floor_db
 from ...scan import bandplan
 from ..levels import Level
+from ..theme import C
 from .axes import AXIS_WIDTH, BlankAxis, FrequencyAxis
 from .viewspan import EDGE_GRAB_PX, PanZoom
 
-BACKGROUND = "#0b0e13"
+BACKGROUND = C.BG
 GRID_ALPHA = 0.18
-TRACE_COLOUR = "#5ad1ff"
+TRACE_COLOUR = C.ACCENT
 PEAK_COLOUR = "#f0a24a"
 PASSBAND_COLOUR = QColor(90, 209, 255, 40)
 
@@ -280,7 +281,7 @@ class BandRibbon(pg.PlotWidget):
                 left,
                 right,
                 RANK_TUNED if band.contains(tuned_hz) else RANK_BAND,
-                "#e6edf3",
+                C.TEXT,
             )
 
         if self.level >= Level.STANDARD:
@@ -307,7 +308,7 @@ class BandRibbon(pg.PlotWidget):
                     left,
                     right,
                     RANK_TUNED if allocation.contains(tuned_hz) else RANK_ALLOCATION,
-                    "#8b98a5",
+                    C.TEXT_2,
                 )
 
         for cell in cells:
@@ -315,7 +316,7 @@ class BandRibbon(pg.PlotWidget):
                 max(cell.start_hz, low_hz),
                 min(cell.end_hz, high_hz),
                 brush=QColor(90, 209, 255, 55 if cell.tuned else 12),
-                pen=pg.mkPen("#5ad1ff" if cell.tuned else "#2b323b", width=1),
+                pen=pg.mkPen(C.ACCENT if cell.tuned else C.BORDER, width=1),
                 span=(0.0, CHANNEL_LANE),
             )
             # Measured against the channel itself rather than its visible part:
@@ -331,7 +332,7 @@ class BandRibbon(pg.PlotWidget):
                 cell.start_hz,
                 cell.end_hz,
                 RANK_TUNED if cell.tuned else RANK_CHANNEL,
-                "#5ad1ff" if cell.tuned else "#b6c2cf",
+                C.ACCENT if cell.tuned else C.TEXT_2,
                 point_size=CHANNEL_POINT_SIZE,
             )
 
@@ -446,16 +447,16 @@ class SpectrumWidget(PanZoom, pg.PlotWidget):
         plot.showGrid(x=True, y=True, alpha=GRID_ALPHA)
         plot.setLabel("left", "dBFS")
         plot.getViewBox().setDefaultPadding(0.0)
-        plot.getAxis("left").setTextPen("#8b98a5")
+        plot.getAxis("left").setTextPen(C.TEXT_2)
         plot.getAxis("left").setWidth(AXIS_WIDTH)
-        plot.getAxis("bottom").setTextPen("#8b98a5")
+        plot.getAxis("bottom").setTextPen(C.TEXT_2)
 
         self._peak_curve = plot.plot(pen=pg.mkPen(PEAK_COLOUR, width=1))
         self._curve = plot.plot(pen=pg.mkPen(TRACE_COLOUR, width=1))
 
         self._passband = pg.LinearRegionItem(
             brush=PASSBAND_COLOUR,
-            pen=pg.mkPen("#5ad1ff", width=1),
+            pen=pg.mkPen(C.ACCENT, width=1),
             movable=True,
         )
         self._passband.setZValue(-5)

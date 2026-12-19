@@ -26,15 +26,18 @@ from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
+from ..theme import C
+
 # 1.766 GHz needs ten digits, and a fixed width stops the readout jumping
 # about as the frequency changes.
 DIGITS = 10
 GROUP = 3
-ACTIVE_COLOUR = QColor("#e6edf3")
-LEADING_ZERO_COLOUR = QColor("#3d4650")
-SEPARATOR_COLOUR = QColor("#5a6672")
-HIGHLIGHT_COLOUR = QColor(90, 209, 255, 46)
-UNIT_COLOUR = QColor("#8b98a5")
+ACTIVE_COLOUR = QColor(C.TEXT)
+LEADING_ZERO_COLOUR = QColor(C.TEXT_OFF)
+SEPARATOR_COLOUR = QColor(C.TEXT_3)
+HIGHLIGHT_COLOUR = QColor(C.ACCENT)
+HIGHLIGHT_COLOUR.setAlpha(46)
+UNIT_COLOUR = QColor(C.TEXT_2)
 
 
 def digit_step_hz(index: int) -> int:
@@ -141,7 +144,7 @@ class FrequencyDisplay(QWidget):
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.fillRect(self.rect(), QColor("#0b0e13"))
+        painter.fillRect(self.rect(), QColor(C.BG))
 
         painter.setFont(self._font)
         metrics = QFontMetricsF(self._font)

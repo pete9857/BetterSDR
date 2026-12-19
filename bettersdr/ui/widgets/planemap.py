@@ -46,6 +46,7 @@ from PySide6.QtWidgets import QWidget
 
 from ...decode.adsb import Aircraft
 from ..basemap import Basemap, load
+from ..theme import C
 
 # One nautical mile in degrees of latitude. A minute of arc, by definition,
 # which is why aviation uses it and why no conversion constant is needed in
@@ -85,7 +86,7 @@ CITY_LABEL_COLOUR = "#6a8094"
 SYMBOL_EDGE_COLOUR = "#080d13"
 # The ring drawn round the aircraft the user has picked out, and the same
 # blue the rest of the app uses for the thing it is currently talking about.
-SELECTED_COLOUR = "#5ad1ff"
+SELECTED_COLOUR = C.ACCENT
 # How near a click has to land to count as being on an aircraft. The symbol
 # is about 16 px across and a finger-sized target is bigger than the thing
 # it is pointing at, so this is deliberately generous - but not so generous
@@ -231,9 +232,9 @@ def altitude_colour(altitude_ft: float | None, on_ground: bool = False) -> QColo
     obvious as a gradient and invisible as a column of digits.
     """
     if on_ground:
-        return QColor("#8b98a5")
+        return QColor(C.TEXT_2)
     if altitude_ft is None:
-        return QColor("#6d7b89")
+        return QColor(C.TEXT_3)
     fraction = min(1.0, max(0.0, (altitude_ft - LOW_FT) / (HIGH_FT - LOW_FT)))
     # Amber through green to the same blue the rest of the app uses for
     # things it is confident about.
@@ -588,7 +589,7 @@ class PlaneMap(QWidget):
         painter.end()
 
     def _paint_empty(self, painter: QPainter) -> None:
-        painter.setPen(QPen(QColor("#6d7b89")))
+        painter.setPen(QPen(QColor(C.TEXT_3)))
         font = QFont(self.font())
         font.setPointSizeF(max(9.0, font.pointSizeF()))
         painter.setFont(font)
@@ -800,11 +801,11 @@ class PlaneMap(QWidget):
         if left + widest > projection.width - 4.0:
             left = x - 9.0 - widest
         painter.setPen(
-            QPen(QColor(SELECTED_COLOUR) if picked else QColor("#cbd5e0"))
+            QPen(QColor(SELECTED_COLOUR) if picked else QColor(C.TEXT))
         )
         painter.drawText(QPointF(left, y + 1.0), plane.label)
         if detail:
-            painter.setPen(QPen(QColor("#8b98a5")))
+            painter.setPen(QPen(QColor(C.TEXT_2)))
             painter.drawText(QPointF(left, y + 12.0), detail)
 
     def _paint_scale(self, painter: QPainter, projection: Projection) -> None:
@@ -815,7 +816,7 @@ class PlaneMap(QWidget):
         # labels along the bottom, and this is the corner nothing else wants.
         y = 26.0
         left = projection.width - pixels - 16.0
-        painter.setPen(QPen(QColor("#8b98a5"), 1.5))
+        painter.setPen(QPen(QColor(C.TEXT_2), 1.5))
         painter.drawLine(QPointF(left, y), QPointF(left + pixels, y))
         painter.drawLine(QPointF(left, y - 4.0), QPointF(left, y + 4.0))
         painter.drawLine(

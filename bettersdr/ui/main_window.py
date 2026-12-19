@@ -10,13 +10,11 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QButtonGroup,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QMainWindow,
-    QPushButton,
     QStackedWidget,
-    QStatusBar,
     QVBoxLayout,
     QWidget,
 )
@@ -27,29 +25,28 @@ from ..core.engine import Engine
 from ..core.history import History
 from ..core.settings import Settings
 from ..core.talkgroups import TalkgroupBook
+from ..scan import bandplan
 from ..scan.classifier import Signal
+from . import theme
 from .aircraft_view import AircraftView
 from .discover_view import DiscoverView
 from .learn_view import LearnView
 from .levels import Level
 from .listen_view import ListenView
 from .recordings import RecordingsView
+from .shell import NavRail, NowPlayingBar, describe, sound_state
 from .trunk_view import TrunkView
+from .widgets.icons import glyph
+from .widgets.stationpanel import station_info
 
-WINDOW_STYLE = """
-QMainWindow, QWidget#root { background: #0b0e13; }
-QStatusBar { background: #10151c; color: #8b98a5; }
-QStatusBar::item { border: none; }
-QWidget#toolbar { background: #10151c; border-bottom: 1px solid #1d232b; }
-QPushButton#level, QPushButton#nav {
-    background: #161b22; color: #8b98a5;
-    border: 1px solid #2b323b; padding: 3px 14px;
+PROBLEM_STYLE = theme.qss("""
+QFrame#problem {
+    background: @surface; border: 1px solid @line; border-radius: 14px;
 }
-QPushButton#level:checked { background: #5ad1ff; color: #0b0e13; font-weight: 600; }
-QPushButton#nav:checked { background: #2b323b; color: #e6edf3; font-weight: 600; }
-QLabel#problemTitle { color: #e6edf3; font-size: 17px; font-weight: 600; }
-QLabel#problemBody { color: #8b98a5; font-size: 12px; }
-"""
+QLabel#problemIcon { color: @warn; font-size: 30px; }
+QLabel#problemTitle { color: @text; font-size: 20px; font-weight: 600; }
+QLabel#problemBody { color: @text-2; font-size: 13px; }
+""")
 
 
 class ProblemView(QWidget):
@@ -62,11 +59,24 @@ class ProblemView(QWidget):
 
     def __init__(self, title: str, body: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(48, 48, 48, 48)
-        layout.setSpacing(14)
-        layout.addStretch(1)
+        self.setStyleSheet(PROBLEM_STYLE)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(48, 48, 48, 48)
+        outer.addStretch(1)
 
+        card = QFrame()
+        card.setObjectName("problem")
+        # A width, not a maximum: wrapped labels are only given the height
+        # their text needs once the width they wrap at is settled, and a
+        # card centred at its size hint never settles it - the title came
+        # out cut in half and the second step missing.
+        card.setFixedWidth(600)
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(32, 28, 32, 30)
+        layout.setSpacing(12)
+
+        icon = QLabel(glyph("warning"))
+        icon.setObjectName("problemIcon")
         heading = QLabel(title)
         heading.setObjectName("problemTitle")
         heading.setWordWrap(True)
@@ -75,9 +85,11 @@ class ProblemView(QWidget):
         detail.setWordWrap(True)
         detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
+        layout.addWidget(icon)
         layout.addWidget(heading)
         layout.addWidget(detail)
-        layout.addStretch(2)
+        outer.addWidget(card, 0, Qt.AlignmentFlag.AlignHCenter)
+        outer.addStretch(2)
 
 
 class MainWindow(QMainWindow):
@@ -89,6 +101,8 @@ class MainWindow(QMainWindow):
     # not.
     PAGES = ("Discover", "Listen", "Aircraft", "Trunked", "Recordings", "Learn")
     DISCOVER, LISTEN, AIRCRAFT, TRUNKED, RECORDINGS, LEARN = range(len(PAGES))
+    # The rail's glyph for each page, in the same order.
+    ICONS = ("search", "headphones", "plane", "tower", "record", "book")
 
     def __init__(
         self,
@@ -100,8 +114,11 @@ class MainWindow(QMainWindow):
         talkgroups: TalkgroupBook | None = None,
     ) -> None:
         super().__init__()
+        # Here as well as in `app.main`, so a window built by a test or a
+        # script has the same look as the one a user opens.
+        theme.apply()
         self.setWindowTitle("BetterSDR")
-        self.resize(1180, 760)
+        self.resize(1240, 800)
         # Below this the listening screen stops being usable rather than
         # merely cramped: the readout and the buttons either side of it run
         # into each other, and the control column loses the room its widest
@@ -109,7 +126,6 @@ class MainWindow(QMainWindow):
         # minimum anyway - this states the intent, and stops a dragged edge
         # producing a screen nobody could take a sensible screenshot of.
         self.setMinimumSize(900, 600)
-        self.setStyleSheet(WINDOW_STYLE)
         self.engine = engine
         self.settings = settings
         # One store shared by both screens, so a frequency saved from a scan
@@ -138,22 +154,29 @@ class MainWindow(QMainWindow):
         # means the control they were looking at, and by then the
         # stack no longer knows which that was.
         self._before_learn = self.DISCOVER
+        self.level = level
 
         root = QWidget()
         root.setObjectName("root")
-        layout = QVBoxLayout(root)
+        outer = QHBoxLayout(root)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        self.rail = NavRail(tuple(zip(self.ICONS, self.PAGES, strict=True)), level)
+        self.rail.pageClicked.connect(self._nav_clicked)
+        self.rail.levelChosen.connect(self._level_changed)
+        outer.addWidget(self.rail)
+        column = QWidget()
+        layout = QVBoxLayout(column)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addWidget(self._toolbar(level))
+        outer.addWidget(column, 1)
+        self.bar = NowPlayingBar()
 
         if engine is None:
             headline, steps = self._explain_failure()
             layout.addWidget(ProblemView(headline, steps), 1)
-            self._levels.setExclusive(False)
-            for button in self._levels.buttons():
-                button.setEnabled(False)
-            for button in self._nav.buttons():
-                button.setEnabled(False)
+            self.rail.set_enabled_pages(False)
+            self.bar.hide()
         else:
             # Discover is the landing screen at every level. Opening on a
             # spectrum is what every other SDR application does, and being
@@ -218,18 +241,21 @@ class MainWindow(QMainWindow):
             self._stack.addWidget(self.recordings)
             self._stack.addWidget(self.learn)
             layout.addWidget(self._stack, 1)
+            self._bind_bar(self.view)
 
+        layout.addWidget(self.bar)
         self.setCentralWidget(root)
-        self.setStatusBar(QStatusBar())
-        self._status_text = ""
-        self._show_status()
-        # The status line reports hardware state that the views change behind
-        # its back - the window narrows to 240 kS/s the moment anyone tunes to
-        # the AM band - so it is polled rather than pushed. Slowly, and only
-        # repainted when the text actually differs.
+        self._held = False
+        # The bar reports state the views change behind its back - a station
+        # naming itself, the window narrowing to 240 kS/s the moment anyone
+        # tunes to the AM band, another page borrowing the radio - so it is
+        # polled rather than pushed. Four times a second: quick enough that
+        # a press of the speaker button is answered at once, and every label
+        # in it is only set when what it says has changed.
         self._status_timer = QTimer(self)
-        self._status_timer.timeout.connect(self._show_status)
-        self._status_timer.start(500)
+        self._status_timer.timeout.connect(self._refresh_bar)
+        self._status_timer.start(250)
+        self._refresh_bar()
 
     @staticmethod
     def _explain_failure() -> tuple[str, str]:
@@ -262,46 +288,41 @@ class MainWindow(QMainWindow):
             "in, and restart BetterSDR.",
         )
 
-    def _toolbar(self, level: Level) -> QWidget:
-        bar = QWidget()
-        bar.setObjectName("toolbar")
-        bar.setFixedHeight(38)
-        layout = QHBoxLayout(bar)
-        layout.setContentsMargins(10, 4, 10, 4)
+    def _bind_bar(self, view: ListenView) -> None:
+        """The bar's volume and speaker button, as the listening screen's own.
 
-        title = QLabel("BetterSDR")
-        title.setStyleSheet("color: #e6edf3; font-weight: 600; font-size: 13px;")
-        layout.addWidget(title)
-        layout.addSpacing(16)
+        That screen's slider and Mute box stay the one record of both -
+        they are what is remembered between sittings, and what the
+        Recordings screen holds - so the bar copies them in both directions
+        rather than keeping a value of its own. Qt does not report a value
+        set to what it already is, so neither direction can echo forever.
+        """
+        self.bar.volume.setValue(view.volume.value())
+        self.bar.volume.valueChanged.connect(view.volume.setValue)
+        view.volume.valueChanged.connect(self.bar.volume.setValue)
+        view.mute.toggled.connect(lambda _on: self._refresh_bar())
+        self.bar.soundPressed.connect(self._sound_pressed)
+        self.bar.listenRequested.connect(lambda: self._show_page(self.LISTEN))
 
-        self._nav = QButtonGroup(self)
-        self._nav.setExclusive(True)
-        for index, name in enumerate(self.PAGES):
-            button = QPushButton(name)
-            button.setObjectName("nav")
-            button.setCheckable(True)
-            button.setChecked(index == 0)
-            self._nav.addButton(button, index)
-            layout.addWidget(button)
-        self._nav.idClicked.connect(self._nav_clicked)
-
-        layout.addStretch(1)
-
-        self._levels = QButtonGroup(self)
-        self._levels.setExclusive(True)
-        for candidate in Level:
-            button = QPushButton(candidate.label)
-            button.setObjectName("level")
-            button.setCheckable(True)
-            button.setToolTip(candidate.description)
-            button.setChecked(candidate is level)
-            self._levels.addButton(button, int(candidate))
-            layout.addWidget(button)
-        self._levels.idClicked.connect(self._level_changed)
-        return bar
+    def _sound_pressed(self, action: str) -> None:
+        if self.engine is None or self.view is None:
+            return
+        if action == "start":
+            # The same lift the listening screen gives on arrival, and only
+            # ever by a press: the bar is on Discover at launch, and the
+            # app still opens silent.
+            self.engine.start_audio()
+            self.view.mute.setChecked(False)
+        elif action == "mute":
+            self.view.mute.setChecked(True)
+        elif action == "unmute":
+            self.view.mute.setChecked(False)
+        self._refresh_bar()
 
     def _level_changed(self, value: int) -> None:
         level = Level(value)
+        self.level = level
+        self.rail.set_level(level)
         for page in self._pages:
             if page is not None:
                 page.set_level(level)
@@ -347,12 +368,12 @@ class MainWindow(QMainWindow):
             # speakers are doing, and this is the crossing: neither view
             # knows the other exists.
             self.view.hold_mute(index == self.RECORDINGS)
+            self._held = index == self.RECORDINGS
         if arriving is not None:
             arriving.start()
         self._stack.setCurrentIndex(index)
-        button = self._nav.button(index)
-        if button is not None:
-            button.setChecked(True)
+        self.rail.select(index)
+        self._refresh_bar()
 
     @property
     def _pages(self) -> tuple:
@@ -445,30 +466,78 @@ class MainWindow(QMainWindow):
         self._show_page(self.TRUNKED)
         self.trunked.open_system(control_hz)
 
-    def _show_status(self) -> None:
-        if self.engine is None:
-            self.statusBar().showMessage("No radio connected")
+    def _refresh_bar(self) -> None:
+        """What the radio is doing, and how loud, along the bottom."""
+        engine = self.engine
+        if engine is None or self.view is None:
             return
-        gain = self.engine.gain
-        rate = self.engine.sample_rate
-        parts = [
-            f"{rate / 1e6:.1f} MS/s"
-            if rate >= 1_000_000
-            else f"{rate / 1e3:.0f} kS/s"
-        ]
-        if gain is not None:
-            parts.append(f"gain {gain.gain_db:.1f} dB")
-            if gain.overloaded:
-                parts.append("front end overloaded - try a shorter antenna")
-        recording = self.engine.recording
-        if recording.active:
-            parts.append("recording")
-        if recording.message:
-            parts.append(recording.message)
-        text = "   ".join(parts)
-        if text != self._status_text:
-            self._status_text = text
-            self.statusBar().showMessage(text)
+        band = bandplan.find(engine.center_hz)
+        station = programme = ""
+        frame = engine.latest()
+        if frame is not None and not (engine.receiving_adsb or engine.receiving_trunk):
+            info = station_info(frame.rds, frame.hd, self.level)
+            station = info.name
+            programme = info.text
+        self.bar.show_now(
+            describe(
+                center_hz=engine.center_hz,
+                band_name=band.name if band is not None else "",
+                band_icon=band.icon if band is not None else "",
+                station=station,
+                programme=programme,
+                scanning=engine.scanning and not engine.monitoring,
+                monitoring=engine.monitoring,
+                receiving_adsb=engine.receiving_adsb,
+                receiving_trunk=engine.receiving_trunk,
+            )
+        )
+        self.bar.show_sound(
+            sound_state(
+                silent=engine.silent, muted=self.view.mute.isChecked(), held=self._held
+            )
+        )
+
+        recording = engine.recording
+        repro = engine.repro
+        calls = engine.trunk_recording
+        if repro.recording:
+            self.bar.recording.say(
+                f"{glyph('dot')}  Recording {_clock(repro.clip_seconds)}",
+                repro.clip_path or "",
+            )
+        elif calls.recording:
+            self.bar.recording.say(
+                f"{glyph('dot')}  Recording calls", calls.clip_path or ""
+            )
+        elif recording.active:
+            self.bar.recording.say(
+                f"{glyph('dot')}  Recording IQ {_clock(recording.iq_seconds)}",
+                recording.iq_path or "",
+            )
+        else:
+            self.bar.recording.say("")
+
+        gain = engine.gain
+        overloaded = gain is not None and gain.overloaded
+        self.bar.overload.say(
+            f"{glyph('warning')}  Overloaded" if overloaded else "",
+            "The signal is too strong for the radio's input. A shorter aerial, "
+            "or less gain, will make it cleaner.",
+        )
+        tech = ""
+        if self.level is Level.EXPERT:
+            rate = engine.sample_rate
+            parts = [
+                f"{rate / 1e6:.1f} MS/s"
+                if rate >= 1_000_000
+                else f"{rate / 1e3:.0f} kS/s"
+            ]
+            if gain is not None:
+                parts.append(f"gain {gain.gain_db:.1f} dB")
+            tech = "  ·  ".join(parts)
+        if tech != self.bar.tech.text():
+            self.bar.tech.setText(tech)
+        self.bar.tech.setVisible(bool(tech))
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -493,6 +562,13 @@ class MainWindow(QMainWindow):
             # Stops the radio *and* closes any recording with a valid header.
             self.engine.stop()
         super().closeEvent(event)
+
+
+def _clock(seconds: float) -> str:
+    seconds = int(max(0.0, seconds))
+    hours, rest = divmod(seconds, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
 
 
 __all__ = ["MainWindow", "ProblemView"]

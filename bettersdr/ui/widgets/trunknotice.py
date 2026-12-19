@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 from ...decode.p25 import P25State
 from ..learn import has
 from ..levels import Level
+from ..theme import qss
 from .help import HelpButton
 from .trunkcard import system_title
 
@@ -44,17 +45,17 @@ EXPLAIN = (
 )
 OPEN = "Open on the Trunked screen"
 
-NOTICE_STYLE = """
-QWidget#trunkNotice { background: #0d1219; border-top: 1px solid #1d232b; }
-QLabel#noticeTitle { color: #e6edf3; font-size: 13px; font-weight: 600; }
-QLabel#noticeSystem { color: #cbd5e0; font-size: 12px; font-weight: 600; }
-QLabel#noticeText { color: #8b98a5; font-size: 11px; }
+NOTICE_STYLE = qss("""
+QWidget#trunkNotice { background: @surface; border-top: 1px solid @line; }
+QLabel#noticeTitle { color: @text; font-size: 13px; font-weight: 600; }
+QLabel#noticeSystem { color: @text; font-size: 12px; font-weight: 600; }
+QLabel#noticeText { color: @text-2; font-size: 12px; }
 QPushButton#noticeOpen {
-    background: #5ad1ff; color: #0b0e13; border: none;
-    border-radius: 4px; padding: 5px 12px; font-weight: 600; font-size: 12px;
+    background: @accent; color: @on-accent; border: 1px solid @accent;
+    padding: 5px 14px; font-weight: 600;
 }
-QPushButton#noticeOpen:hover { background: #7cdcff; }
-"""
+QPushButton#noticeOpen:hover { background: @accent-hover; border-color: @accent-hover; }
+""")
 
 
 def system_line(state: P25State, level: Level) -> str:

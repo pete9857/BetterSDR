@@ -86,6 +86,7 @@ from PySide6.QtWidgets import (
 from ..audio import extract
 from ..audio.library import SongLibrary
 from ..scan import voice
+from .theme import C, qss
 from .widgets.help import label_for
 
 try:  # pragma: no cover - present in every supported install
@@ -122,16 +123,16 @@ VERDICT_COLOURS = {
     voice.DATA: "#3c4654",
     voice.NOISE: "#2a2f38",
     voice.SILENCE: "#1a1e25",
-    voice.UNCLEAR: "#333a45",
+    voice.UNCLEAR: C.BORDER,
 }
-UNKNOWN_COLOUR = "#333a45"
+UNKNOWN_COLOUR = C.BORDER
 # The songs laid over the verdicts: the ticked ones solid, the rest outlined,
 # and whichever row is selected picked out. A row that is not going to be cut
 # still has to be visible, because seeing where it sits is how somebody
 # decides to tick it.
-SONG_COLOUR = "#5ad1ff"
+SONG_COLOUR = C.ACCENT
 SONG_OFF_COLOUR = "#46606e"
-SONG_PICKED_COLOUR = "#9ae6ff"
+SONG_PICKED_COLOUR = C.ACCENT_TEXT
 HEAD_COLOUR = "#ffd166"
 
 # How far one press of a nudge button moves a boundary. A second is about the
@@ -400,7 +401,7 @@ class Strip(QWidget):
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt's name
         painter = QPainter(self)
         width, height = self.width(), self.height()
-        painter.fillRect(0, 0, width, height, QColor("#0e1218"))
+        painter.fillRect(0, 0, width, height, QColor(C.SURFACE))
         top, bottom = 0, height - 18
         if self._verdicts is not None and self.seconds > 0:
             want = (width, self.seconds, len(self._verdicts.times))
@@ -567,7 +568,7 @@ class SongPane(QWidget):
             "either end from where you are listening."
         )
         lead.setWordWrap(True)
-        lead.setStyleSheet("color: #8b98a5;")
+        lead.setStyleSheet(qss("color: @text-2;"))
         layout.addWidget(lead)
 
         self.tree = QTreeWidget()
@@ -609,7 +610,7 @@ class SongPane(QWidget):
         # What the button will do, beside the button, so the window's status
         # line is free to say what it did.
         self.plan = QLabel("")
-        self.plan.setStyleSheet("color: #8b98a5;")
+        self.plan.setStyleSheet(qss("color: @text-2;"))
         # A label's minimum width is its whole text, and this one can be a
         # sentence - which would widen the window rather than the label.
         self.plan.setSizePolicy(
@@ -736,7 +737,7 @@ class SongPane(QWidget):
         self.play_button.setAutoDefault(False)
         self.play_button.clicked.connect(self._play_pause)
         self.here_label = QLabel("0:00.0")
-        self.here_label.setStyleSheet("color: #e6edf3;")
+        self.here_label.setStyleSheet(qss("color: @text;"))
         play.addWidget(self.play_button)
         for text, slot, tip in (
             ("Play from the start", self._play_start, "Listen from where it begins."),
@@ -838,7 +839,7 @@ class SongPane(QWidget):
                 )
                 if not choice.keep:
                     for column in range(len(COLUMNS)):
-                        item.setForeground(column, QColor("#6b7683"))
+                        item.setForeground(column, QColor(C.TEXT_3))
         if self.choices:
             row = min(max(picked, 0), len(self.choices) - 1)
             self.tree.setCurrentItem(self.tree.topLevelItem(row))
@@ -882,7 +883,7 @@ class SongPane(QWidget):
             for column, text in enumerate(self._cells(choice, len(self.sessions) > 1)):
                 item.setText(column, text)
                 item.setForeground(
-                    column, QColor("#e6edf3" if choice.keep else "#6b7683")
+                    column, QColor(C.TEXT if choice.keep else C.TEXT_3)
                 )
             item.setCheckState(
                 0, Qt.CheckState.Checked if choice.keep else Qt.CheckState.Unchecked

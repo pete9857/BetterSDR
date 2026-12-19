@@ -44,23 +44,24 @@ from PySide6.QtCore import Signal as QtSignal
 from PySide6.QtWidgets import QLabel, QPushButton, QWidget
 
 from ..learn import get, has
+from ..theme import C, qss
 
 # The caption colour of every other row in the panel. A help label at rest is
 # indistinguishable from a caption that is not one, deliberately: discovering
 # that a word is clickable is the reward for pointing at it, not a demand made
 # of every reader on every row.
-REST = "#8b98a5"
-HOVER = "#5ad1ff"
+REST = C.TEXT_2
+HOVER = C.ACCENT
 
 TOOLTIP = "What does this mean?"
 
-HELP_BUTTON_STYLE = """
+HELP_BUTTON_STYLE = qss("""
 QPushButton#helpButton {
-    background: transparent; color: #4d5865; border: none;
+    background: transparent; color: @text-off; border: none;
     padding: 0px; font-size: 11px; font-weight: 700;
 }
-QPushButton#helpButton:hover { color: #5ad1ff; }
-"""
+QPushButton#helpButton:hover { color: @accent; }
+""")
 
 
 def tooltip_for(topic: str) -> str:

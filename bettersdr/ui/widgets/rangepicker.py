@@ -48,6 +48,7 @@ from ...core.frontend import DEFAULT_SAMPLE_RATE, safe_sample_rate
 from ...scan import bandplan
 from ...scan.classifier import format_bandwidth, format_frequency
 from ...scan.sweeper import plan_steps
+from ..theme import qss
 from .icons import glyph
 
 # How long one step of a sweep costs, end to end: retune, settle, dwell and
@@ -62,33 +63,27 @@ SECONDS_PER_STEP = 0.15
 # list below it is the point of the screen; this is how you aim it.
 PICKER_HEIGHT_PX = 190
 
-PICKER_STYLE = """
-QWidget#rangePicker { background: #0b0e13; }
+PICKER_STYLE = qss("""
+QWidget#rangePicker { background: @bg; }
 QScrollArea#rangeScroll {
-    border: 1px solid #1d232b; border-radius: 4px; background: #0e1218;
+    border: 1px solid @line; border-radius: 10px; background: @surface;
 }
-QWidget#rangeList { background: #0e1218; }
+QWidget#rangeList { background: @surface; }
 QCheckBox#range {
-    color: #8b98a5; font-size: 12px; padding: 2px 6px; spacing: 7px;
+    color: @text-2; font-size: 12px; padding: 2px 6px; spacing: 7px;
 }
-QCheckBox#range:hover { color: #e6edf3; }
-QCheckBox#range:checked { color: #e6edf3; }
-QCheckBox#range[band="true"] { color: #b9c6d3; }
-QCheckBox#range[band="true"]:checked { color: #e6edf3; font-weight: 600; }
-QCheckBox::indicator {
-    width: 13px; height: 13px; border-radius: 3px;
-    border: 1px solid #2b323b; background: #10151c;
-}
-QCheckBox::indicator:hover { border-color: #3d4650; }
-QCheckBox::indicator:checked { background: #5ad1ff; border-color: #5ad1ff; }
-QLabel#rangeSummary { color: #6d7b89; font-size: 11px; }
+QCheckBox#range:hover { color: @text; }
+QCheckBox#range:checked { color: @text; }
+QCheckBox#range[band="true"] { color: @text; }
+QCheckBox#range[band="true"]:checked { color: @text; font-weight: 600; }
+QLabel#rangeSummary { color: @text-3; font-size: 12px; }
 QPushButton#rangeAction {
-    background: transparent; color: #5ad1ff; border: none;
-    padding: 2px 6px; font-size: 11px;
+    background: transparent; color: @accent-text; border: none;
+    padding: 2px 6px; font-size: 12px; min-height: 0px;
 }
-QPushButton#rangeAction:hover { color: #7cdcff; }
-QPushButton#rangeAction:disabled { color: #3d4650; }
-"""
+QPushButton#rangeAction:hover { color: @accent-hover; }
+QPushButton#rangeAction:disabled { color: @text-off; }
+""")
 
 
 def span_label(segment: bandplan.Segment) -> str:
