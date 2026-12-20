@@ -13,6 +13,8 @@ the user's scroll position, and slam shut anything they were reading.
 
 from __future__ import annotations
 
+import math
+from html import escape
 from urllib.parse import quote
 
 from PySide6.QtCore import Qt, QUrl
@@ -28,10 +30,14 @@ from PySide6.QtWidgets import (
 )
 
 from ...decode.adsb import Aircraft
+from ...decode.airlines import flight_name
 from ...scan.classifier import Strength
+from ..basemap import Basemap, City, load
 from ..levels import Level
-from ..theme import qss
+from ..theme import hover_text, qss
+from .elided import ElidedLabel, PhraseLabel
 from .icons import glyph
+from .planemap import altitude_colour, distance_nm
 from .signalcard import StrengthBars
 
 CARD_STYLE = qss("""
@@ -48,6 +54,7 @@ QLabel#planeIcon {
     font-size: 20px; qproperty-alignment: AlignCenter;
 }
 QLabel#planeTitle { color: @text; font-size: 15px; font-weight: 600; }
+QLabel#planeCallsign { color: @text-3; font-size: 12px; }
 QLabel#planeDetail { color: @text-2; font-size: 12px; }
 QLabel#planeWhere { color: @text-3; font-size: 12px; }
 QLabel#planeGround {
@@ -75,6 +82,20 @@ QPushButton#planeLookup:hover { color: @text; }
 # already has and the request is theirs, made deliberately, one aircraft at
 # a time.
 LOOKUP_BASE = "https://flightaware.com/live/modes"
+
+# Statute miles to the nautical mile. A town is so many *miles* away in
+# anybody's mouth; the nautical mile stays on the map's scale bar, which is
+# measuring the sky.
+MILES_PER_NM = 1.150779
+# Closer than this to a town's centre, an aircraft is over it.
+OVER_MILES = 1.0
+# Further than this from every town, a town is no help in saying where.
+PLACE_REACH_MILES = 60.0
+# One separator for every line of a card, which used to mix three spaces
+# with a dot.
+SEPARATOR = "   ·   "
+# The same, in a tooltip, where three spaces either side is wasted width.
+TIP_SEPARATOR = " · "
 
 # Eight points is as fine as a heading is worth putting in words. The number
 # is there too, for anyone who wants it.
@@ -115,12 +136,19 @@ def speed_text(
     ground_speed_kt: float | None, track_deg: float | None = None
 ) -> str:
     """Speed over the ground and the direction it is going."""
+    return SEPARATOR.join(speed_phrases(ground_speed_kt, track_deg))
+
+
+def speed_phrases(
+    ground_speed_kt: float | None, track_deg: float | None = None
+) -> list[str]:
+    """The same, as the two facts a card may put on separate lines."""
     parts = []
     if ground_speed_kt is not None:
         parts.append(f"{ground_speed_kt:,.0f} kt")
     if track_deg is not None:
         parts.append(f"heading {compass(track_deg)} ({track_deg:.0f}°)")
-    return "   ".join(parts)
+    return parts
 
 
 def position_text(latitude: float | None, longitude: float | None) -> str:
@@ -130,6 +158,90 @@ def position_text(latitude: float | None, longitude: float | None) -> str:
     ns = "N" if latitude >= 0 else "S"
     ew = "E" if longitude >= 0 else "W"
     return f"{abs(latitude):.4f}° {ns}, {abs(longitude):.4f}° {ew}"
+
+
+def place_text(latitude: float | None, longitude: float | None, city: City | None) -> str:
+    """Where an aircraft is, said against the nearest town.
+
+    "Over Bellevue", "4 miles north of Kirkland": the map's own places, so
+    the card and the picture agree. Empty where there is no position, no
+    town, or none near enough to be a help.
+    """
+    if latitude is None or longitude is None or city is None:
+        return ""
+    miles = (
+        distance_nm(city.latitude, city.longitude, latitude, longitude)
+        * MILES_PER_NM
+    )
+    if miles > PLACE_REACH_MILES:
+        return ""
+    if miles < OVER_MILES:
+        return f"Over {city.name}"
+    # Which way from the town, on the same flat reckoning the map draws with.
+    squeeze = math.cos(math.radians(city.latitude))
+    bearing = math.degrees(
+        math.atan2(
+            (longitude - city.longitude) * squeeze, latitude - city.latitude
+        )
+    )
+    count = round(miles)
+    unit = "mile" if count == 1 else "miles"
+    return f"{count} {unit} {compass(bearing % 360.0)} of {city.name}"
+
+
+def where_line(aircraft: Aircraft, level: Level, basemap: Basemap | None) -> str:
+    """The place in words, and from Standard the coordinates too."""
+    return SEPARATOR.join(where_phrases(aircraft, level, basemap))
+
+
+def where_phrases(
+    aircraft: Aircraft, level: Level, basemap: Basemap | None
+) -> list[str]:
+    """`where_line` as its separate facts."""
+    city = None
+    if basemap is not None and aircraft.has_position:
+        city = basemap.nearest_city(
+            float(aircraft.latitude), float(aircraft.longitude)
+        )
+    parts = [place_text(aircraft.latitude, aircraft.longitude, city)]
+    if level >= Level.STANDARD:
+        parts.append(position_text(aircraft.latitude, aircraft.longitude))
+    return [part for part in parts if part]
+
+
+def title_text(aircraft: Aircraft) -> tuple[str, str]:
+    """What a card is titled, and the callsign beside it if that differs.
+
+    The airline's name where the callsign gives one, and the callsign beside
+    it at every level, because the callsign is what the map writes by the
+    aircraft and the two have to be matched up by eye.
+    """
+    name = flight_name(aircraft.callsign)
+    if name is None:
+        return aircraft.label, ""
+    return name, aircraft.callsign.strip().upper()
+
+
+def map_tip(aircraft: Aircraft, basemap: Basemap | None) -> str:
+    """What the map says about the aircraft the pointer rests on.
+
+    Its label already gives the callsign and the height, so this gives what
+    the label has no room for: who is flying it, which way and how fast, and
+    over where. Three short lines at most, the name in bold, and rich text
+    held to its lines rather than wrapped, because a tooltip is a glance.
+    """
+    title, callsign = title_text(aircraft)
+    head = f"<b>{escape(title)}</b>"
+    if callsign:
+        head += f"&nbsp;&nbsp;{escape(callsign)}"
+    lines = [head]
+    summary = summary_phrases(aircraft)
+    if summary:
+        lines.append(escape(TIP_SEPARATOR.join(summary)))
+    place = where_phrases(aircraft, Level.SIMPLE, basemap)
+    if place:
+        lines.append(escape(place[0]))
+    return f'<div style="white-space:pre">{"<br>".join(lines)}</div>'
 
 
 def age_text(age_s: float) -> str:
@@ -185,13 +297,18 @@ def lookup_url(address: str, callsign: str | None = None) -> str:
 
 def summary_line(aircraft: Aircraft) -> str:
     """Altitude and speed on one line, with whichever half is known."""
+    return SEPARATOR.join(summary_phrases(aircraft))
+
+
+def summary_phrases(aircraft: Aircraft) -> list[str]:
+    """`summary_line` as its separate facts."""
     parts = [
         altitude_text(
             aircraft.altitude_ft, aircraft.on_ground, aircraft.vertical_rate_fpm
         ),
-        speed_text(aircraft.ground_speed_kt, aircraft.track_deg),
+        *speed_phrases(aircraft.ground_speed_kt, aircraft.track_deg),
     ]
-    return "   ·   ".join(part for part in parts if part)
+    return [part for part in parts if part]
 
 
 def heard_line(aircraft: Aircraft, level: Level) -> str:
@@ -203,19 +320,25 @@ def heard_line(aircraft: Aircraft, level: Level) -> str:
     card that will still be true tomorrow, so it comes first once it is
     shown at all.
     """
+    return SEPARATOR.join(heard_phrases(aircraft, level))
+
+
+def heard_phrases(aircraft: Aircraft, level: Level) -> list[str]:
+    """`heard_line` as its separate facts."""
     parts = [f"Heard {age_text(aircraft.age_s)}"]
     if level >= Level.STANDARD:
-        parts.append(f"{aircraft.messages} messages")
+        count = aircraft.messages
+        parts.append(f"{count} message" if count == 1 else f"{count} messages")
     if level >= Level.EXPERT:
         parts.append(f"ICAO {aircraft.address}")
         parts.append(f"{aircraft.rssi_dbfs:.0f} dBFS")
-    return "   ·   ".join(parts)
+    return parts
 
 
 class AircraftCard(QFrame):
     """One aircraft: who it is, where it is, and how well it is being heard."""
 
-    # Clicked anywhere that is not the Lookup button. The map and the list
+    # Clicked anywhere that is not the Look up button. The map and the list
     # are two views of one selection, so picking a row highlights the symbol
     # for the same reason picking a symbol scrolls to the row.
     chosen = QtSignal(object)
@@ -225,10 +348,14 @@ class AircraftCard(QFrame):
         aircraft: Aircraft,
         level: Level = Level.SIMPLE,
         parent: QWidget | None = None,
+        basemap: Basemap | None = None,
     ) -> None:
         super().__init__(parent)
         self.icao = aircraft.icao
         self.level = level
+        # The map's own places, so "over Bellevue" here is the Bellevue drawn
+        # there. The loader is cached; this costs nothing per card.
+        self.basemap = basemap if basemap is not None else load()
         self.setObjectName("planeCard")
         self.setStyleSheet(CARD_STYLE)
 
@@ -236,32 +363,42 @@ class AircraftCard(QFrame):
         outer.setContentsMargins(12, 10, 12, 10)
         outer.setSpacing(12)
 
-        icon = QLabel(glyph("plane"))
-        icon.setObjectName("planeIcon")
-        icon.setAlignment(Qt.AlignmentFlag.AlignTop)
-        outer.addWidget(icon)
+        self.icon = QLabel(glyph("plane"))
+        self.icon.setObjectName("planeIcon")
+        self.icon.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self._icon_colour = ""
+        outer.addWidget(self.icon, 0, Qt.AlignmentFlag.AlignTop)
 
         column = QVBoxLayout()
         column.setSpacing(2)
 
         title_row = QHBoxLayout()
         title_row.setSpacing(8)
-        self.title = QLabel()
+        # Ends in "..." rather than widening the card: the list is a column
+        # beside the map on a wide window, and "Air Canada Express 8123" is
+        # the longest title it has to hold.
+        self.title = ElidedLabel()
         self.title.setObjectName("planeTitle")
         title_row.addWidget(self.title)
+        self.callsign = QLabel()
+        self.callsign.setObjectName("planeCallsign")
+        title_row.addWidget(self.callsign)
         self.ground = QLabel("ON GROUND")
         self.ground.setObjectName("planeGround")
         title_row.addWidget(self.ground)
         title_row.addStretch(1)
         column.addLayout(title_row)
 
-        self.summary = QLabel()
+        # Wrapped between facts rather than cut: in a narrow column these
+        # are the lines that say where it is and what it is doing, and half
+        # of one is worse than two lines of it.
+        self.summary = PhraseLabel(SEPARATOR)
         self.summary.setObjectName("planeDetail")
         column.addWidget(self.summary)
-        self.position = QLabel()
+        self.position = PhraseLabel(SEPARATOR)
         self.position.setObjectName("planeDetail")
         column.addWidget(self.position)
-        self.heard = QLabel()
+        self.heard = PhraseLabel(SEPARATOR)
         self.heard.setObjectName("planeWhere")
         column.addWidget(self.heard)
         outer.addLayout(column, 1)
@@ -271,7 +408,7 @@ class AircraftCard(QFrame):
         side.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.bars = StrengthBars(strength_from_rssi(aircraft.rssi_dbfs))
         side.addWidget(self.bars, 0, Qt.AlignmentFlag.AlignRight)
-        self.lookup = QPushButton("Lookup")
+        self.lookup = QPushButton("Look up")
         self.lookup.setObjectName("planeLookup")
         self.lookup.setCursor(Qt.CursorShape.PointingHandCursor)
         self.lookup.clicked.connect(self._lookup_clicked)
@@ -291,22 +428,32 @@ class AircraftCard(QFrame):
         # A station that has said its callsign names the row better than its
         # address can - "UAL245" against "A1B2C3" - but the callsign arrives
         # in its own message type, so a new aircraft is the address until one
-        # does. Same reasoning as the RDS bookmark name.
-        self.title.setText(aircraft.label)
+        # does. Same reasoning as the RDS bookmark name. And an airline's
+        # name better still, with the callsign kept beside it for the map.
+        title, callsign = title_text(aircraft)
+        self.title.setText(title)
+        self.callsign.setText(callsign)
+        self.callsign.setVisible(bool(callsign))
         self.ground.setVisible(aircraft.on_ground)
-        summary = summary_line(aircraft)
-        self.summary.setText(summary)
+        # The icon in the colour the map draws this aircraft in, which is
+        # what ties a card to its arrow at a glance.
+        colour = altitude_colour(aircraft.altitude_ft, aircraft.on_ground).name()
+        if colour != self._icon_colour:
+            self._icon_colour = colour
+            self.icon.setStyleSheet(f"color: {colour};")
+        summary = summary_phrases(aircraft)
+        self.summary.set_phrases(summary)
         self.summary.setVisible(bool(summary))
-        position = position_text(aircraft.latitude, aircraft.longitude)
-        self.position.setText(position)
+        position = where_phrases(aircraft, self.level, self.basemap)
+        self.position.set_phrases(position)
         self.position.setVisible(bool(position))
-        self.heard.setText(heard_line(aircraft, self.level))
+        self.heard.set_phrases(heard_phrases(aircraft, self.level))
         self.bars.set_strength(strength_from_rssi(aircraft.rssi_dbfs))
-        self.lookup.setToolTip(
+        self.lookup.setToolTip(hover_text(
             f"Open {aircraft.label} on FlightAware in your web browser. "
             "This is the one thing in the app that uses the internet, and it "
             "only happens when you press it."
-        )
+        ))
 
     # -- selection ---------------------------------------------------------
 
@@ -345,14 +492,24 @@ class AircraftCard(QFrame):
 
 __all__ = [
     "LOOKUP_BASE",
+    "SEPARATOR",
+    "TIP_SEPARATOR",
     "AircraftCard",
     "age_text",
     "altitude_text",
     "compass",
     "heard_line",
+    "heard_phrases",
     "lookup_url",
+    "map_tip",
+    "place_text",
     "position_text",
+    "speed_phrases",
     "speed_text",
     "strength_from_rssi",
     "summary_line",
+    "summary_phrases",
+    "title_text",
+    "where_line",
+    "where_phrases",
 ]

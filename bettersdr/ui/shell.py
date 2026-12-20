@@ -53,7 +53,7 @@ from ..scan.classifier import format_frequency
 from . import theme
 from .assets import icon_path
 from .levels import Level
-from .theme import C
+from .theme import C, hover_text
 from .widgets.icons import glyph
 
 RAIL_WIDTH = 76
@@ -322,9 +322,15 @@ class NavRail(QFrame):
         self.picker.set_level(level)
         self.level_button.set_text(level.label)
 
-    def set_enabled_pages(self, enabled: bool) -> None:
-        for button in (*self.buttons, self.level_button):
-            button.setEnabled(enabled)
+    def set_enabled_pages(self, enabled: bool, keep: Sequence[int] = ()) -> None:
+        """Every page button and the level, on or off - all but `keep`.
+
+        `keep` is what stays usable without a radio: the page the problem
+        is shown on, and Learn.
+        """
+        for index, button in enumerate(self.buttons):
+            button.setEnabled(enabled or index in keep)
+        self.level_button.setEnabled(enabled)
 
     def _open_levels(self) -> None:
         self.picker.open_beside(self.level_button)
@@ -369,6 +375,7 @@ def describe(
     monitoring: bool = False,
     receiving_adsb: bool = False,
     receiving_trunk: bool = False,
+    trunk_call: str = "",
 ) -> NowPlaying:
     """What the radio is doing, in the bar's two lines.
 
@@ -383,6 +390,13 @@ def describe(
             "plane", "Listening for aircraft", "1090 MHz · on the Aircraft page", False
         )
     if receiving_trunk:
+        # `trunk_call` is the talkgroup a call is being played from, as the
+        # Trunked page names it: what is coming out of the speakers, which
+        # is what this bar is for.
+        if trunk_call:
+            return NowPlaying(
+                "tower", trunk_call, "Playing a call · on the Trunked page", False
+            )
         return NowPlaying(
             "tower", "Following a trunked system", "On the Trunked page", False
         )
@@ -451,7 +465,7 @@ class _Pill(QLabel):
             return
         if text != self.text():
             self.setText(text)
-        self.setToolTip(tooltip)
+        self.setToolTip(hover_text(tooltip))
         self.show()
 
 
@@ -575,7 +589,7 @@ class NowPlayingBar(QFrame):
         if not sound.action:
             colour = C.TEXT_OFF
         self.sound.setIcon(theme.icon(glyph(sound.glyph), colour, 18))
-        self.sound.setToolTip(sound.tooltip)
+        self.sound.setToolTip(hover_text(sound.tooltip))
         self.sound.setEnabled(bool(sound.action))
 
     def _sound_clicked(self) -> None:

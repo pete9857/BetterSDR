@@ -54,7 +54,7 @@ from PySide6.QtWidgets import (
 from ...decode.flex import FlexPage
 from ...decode.pager import FLEX, POCSAG, AnyPage, PagerState, is_flex
 from ..levels import Level
-from ..theme import C, qss
+from ..theme import C, hover_text, qss
 
 # How tall the pane opens when it first appears, in a column whose other pane
 # is the controls. Stated rather than left to the size hint, because a pane
@@ -380,10 +380,10 @@ class PagerLog(QWidget):
         head.addStretch(1)
         self.clear_button = QPushButton("Clear log")
         self.clear_button.setObjectName("pagerClear")
-        self.clear_button.setToolTip(
+        self.clear_button.setToolTip(hover_text(
             "Forget every message in the list, including any heard on other "
             "frequencies."
-        )
+        ))
         # A button that empties an empty list is a control that cannot do
         # anything, which is the one thing nothing on screen may look like.
         self.clear_button.setEnabled(False)

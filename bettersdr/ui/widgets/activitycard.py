@@ -18,20 +18,15 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtCore import Signal as QtSignal
-from PySide6.QtWidgets import (
-    QFrame,
-    QHBoxLayout,
-    QLabel,
-    QPushButton,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtWidgets import QLabel, QPushButton, QWidget
 
 from ...scan import voice
+from ...scan.classifier import Signal
 from ...scan.monitor import Activity
-from ..theme import C, qss
+from ..theme import C, hover_text, set_state
+from .elided import ElidedLabel
 from .icons import glyph
-from .signalcard import OPEN_SYSTEM, OPEN_SYSTEM_TIP, StrengthBars, fit_both_labels
+from .signalcard import SEP, PickCard, card_text
 
 # What each verdict is worth saying in colour. Voice is the one anybody came
 # for, so it is the only one that gets the accent; data is worth noticing and
@@ -47,42 +42,12 @@ SOUND_COLOURS: dict[str, str] = {
     voice.UNCLEAR: C.TEXT_3,
 }
 
-CARD_STYLE = qss("""
-QFrame#activity { background: @surface; border: 1px solid @line; border-radius: 10px; }
-QFrame#activity:hover { border-color: @border; }
-QFrame#activity[playing="true"] { border-color: @good; background: @good-soft; }
-QLabel#cardIcon {
-    background: @field; color: @accent-text; border-radius: 10px;
-    min-width: 40px; max-width: 40px; min-height: 40px; max-height: 40px;
-    font-size: 20px; qproperty-alignment: AlignCenter;
-}
-QLabel#cardTitle { color: @text; font-size: 15px; font-weight: 600; }
-QLabel#cardWhere { color: @text-2; font-size: 12px; }
-QLabel#cardBusy { color: @text-3; font-size: 12px; }
-QLabel#cardAbout { color: @text-2; font-size: 12px; }
-QLabel#cardPlaying {
-    color: @on-accent; background: @good; border: 1px solid @good;
-    border-radius: 4px; padding: 0px 6px; font-size: 10px; font-weight: 700;
-}
-QLabel#cardSkipped {
-    color: @text-3; background: transparent; border: 1px solid @border;
-    border-radius: 4px; padding: 0px 6px; font-size: 10px; font-weight: 700;
-}
-QLabel#cardGuess {
-    color: @warn; background: @warn-soft; border: 1px solid @warn-line;
-    border-radius: 4px; padding: 0px 6px; font-size: 10px; font-weight: 700;
-}
-QPushButton#listen {
-    background: @accent; color: @on-accent; border: 1px solid @accent;
-    padding: 6px 18px; font-weight: 600;
-}
-QPushButton#listen:hover { background: @accent-hover; border-color: @accent-hover; }
-QPushButton#explain {
-    background: transparent; color: @text-3; border: none;
-    padding: 0px; text-align: left; font-size: 12px; min-height: 0px;
-}
-QPushButton#explain:hover { color: @accent-text; }
-""")
+
+def _fit_widest(button: QPushButton, *labels: str) -> None:
+    """Wide enough for every label it can show, so the row does not shuffle."""
+    metrics = button.fontMetrics()
+    widest = max(metrics.horizontalAdvance(label) for label in labels)
+    button.setMinimumWidth(widest + 2 * 10 + 6)
 
 
 def heard_phrase(seconds: float) -> str:
@@ -101,114 +66,74 @@ def heard_phrase(seconds: float) -> str:
     return f"{seconds / 3600:.0f} h ago"
 
 
-class ActivityCard(QFrame):
-    """One channel the monitor is watching: how busy, how strong, what it is."""
+class ActivityCard(PickCard):
+    """One channel the monitor is watching: how busy, how strong, what it is.
 
-    listenRequested = QtSignal(object)
-    # A control channel's card opens the system instead; see `SignalCard`.
-    trunkRequested = QtSignal(float)
+    Picked like a sweep's card - anywhere on it listens - with Hold and Skip
+    beside the Listen button. Those two are always shown, as outlines rather
+    than filled buttons, because on this list they are the controls and a
+    session's state lives on them: a held channel reads Holding, lit, and a
+    skipped one Un-skip. Bare words, which is what a quiet button is at rest,
+    read as labels.
+    """
+
     holdRequested = QtSignal(float)
     releaseRequested = QtSignal(float)
     skipRequested = QtSignal(float)
     resumeRequested = QtSignal(float)
 
-    def __init__(self, activity: Activity, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
+    def __init__(
+        self, activity: Activity, name: str = "", parent: QWidget | None = None
+    ) -> None:
+        super().__init__(activity.signal, parent)
         self.activity = activity
-        self.setObjectName("activity")
-        self.setStyleSheet(CARD_STYLE)
+        self._name = name
+        self._sound_colour = ""
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(12, 10, 12, 10)
-        outer.setSpacing(6)
-        outer.addLayout(self._row(activity))
-
-        self.about = QLabel("")
-        self.about.setObjectName("cardAbout")
-        self.about.setWordWrap(True)
-        self.about.setVisible(False)
-
-        self.explain = QPushButton("What is this?")
-        self.explain.setObjectName("explain")
-        self.explain.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.explain.clicked.connect(self._toggle)
-        outer.addWidget(self.explain)
-        outer.addWidget(self.about)
-        self.update_activity(activity)
-
-    # -- construction ------------------------------------------------------
-
-    def _row(self, activity: Activity) -> QHBoxLayout:
-        row = QHBoxLayout()
-        row.setSpacing(12)
-
-        self.icon = QLabel(glyph(activity.signal.icon))
-        self.icon.setObjectName("cardIcon")
-        self.icon.setFixedWidth(34)
-        self.icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        row.addWidget(self.icon)
-
-        text = QVBoxLayout()
-        text.setSpacing(1)
-
-        title_row = QHBoxLayout()
-        title_row.setSpacing(6)
-        self.title = QLabel(activity.label)
-        self.title.setObjectName("cardTitle")
-        title_row.addWidget(self.title)
         self.sound = QLabel("")
         self.sound.setObjectName("cardSound")
-        title_row.addWidget(self.sound)
+        self.title_row.addWidget(self.sound)
         self.playing = QLabel("PLAYING")
         self.playing.setObjectName("cardPlaying")
         self.playing.setVisible(False)
-        title_row.addWidget(self.playing)
+        self.title_row.addWidget(self.playing)
         self.skipped = QLabel("SKIPPED")
         self.skipped.setObjectName("cardSkipped")
         self.skipped.setVisible(False)
-        title_row.addWidget(self.skipped)
-        title_row.addStretch(1)
-        text.addLayout(title_row)
+        self.title_row.addWidget(self.skipped)
+        self.title_row.addStretch(1)
 
-        self.where = QLabel("")
-        self.where.setObjectName("cardWhere")
-        text.addWidget(self.where)
-
-        self.busy = QLabel("")
+        self.busy = ElidedLabel()
         self.busy.setObjectName("cardBusy")
-        text.addWidget(self.busy)
-        row.addLayout(text, 1)
-
-        self.bars = StrengthBars(activity.signal.strength)
-        row.addWidget(self.bars)
+        self.extra.addWidget(self.busy)
 
         self.hold_button = QPushButton("Hold")
         self.hold_button.setObjectName("minor")
+        self.hold_button.setCheckable(True)
         self.hold_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.hold_button.setToolTip(
+        self.hold_button.setToolTip(hover_text(
             "Stay on this channel and keep playing it, instead of going back "
             "to sweeping when it goes quiet."
-        )
+        ))
+        _fit_widest(self.hold_button, "Hold", "Holding")
         self.hold_button.clicked.connect(self._hold_clicked)
-        row.addWidget(self.hold_button)
+        self.actions.insertWidget(0, self.hold_button)
 
         self.skip_button = QPushButton("Skip")
         self.skip_button.setObjectName("minor")
         self.skip_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.skip_button.setToolTip(
+        self.skip_button.setToolTip(hover_text(
             "Stop stopping on this channel. It stays on the list and keeps "
             "being counted."
-        )
+        ))
+        _fit_widest(self.skip_button, "Skip", "Un-skip")
         self.skip_button.clicked.connect(self._skip_clicked)
-        row.addWidget(self.skip_button)
+        self.actions.insertWidget(1, self.skip_button)
 
-        self.listen_button = QPushButton("Listen")
-        self.listen_button.setObjectName("listen")
-        self.listen_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        fit_both_labels(self.listen_button)
-        self.listen_button.clicked.connect(self._listen_clicked)
-        row.addWidget(self.listen_button)
-        return row
+        self.update_activity(activity)
+
+    def current_signal(self) -> Signal:
+        return self.activity.signal
 
     # -- keeping up with the ledger ---------------------------------------
 
@@ -217,15 +142,14 @@ class ActivityCard(QFrame):
         self.activity = activity
         signal = activity.signal
         self.icon.setText(glyph(signal.icon))
-        self.title.setText(activity.label)
+        title, kind = card_text(
+            signal, self._name, activity.label, *(("up now",) if activity.active else ())
+        )
+        self.title.setText(title)
+        self.kind.setText(kind)
         self.bars.set_strength(signal.strength)
-
-        where = f"{signal.display_frequency}  -  {signal.strength.label}"
-        if activity.active:
-            where += "  -  up now"
-        self.where.setText(where)
         self.busy.setText(
-            f"{activity.activity_phrase}  -  last heard "
+            f"{activity.activity_phrase}{SEP}last heard "
             f"{heard_phrase(activity.silent_for)}"
         )
 
@@ -238,25 +162,27 @@ class ActivityCard(QFrame):
             mark = "" if verdict.certain else "?"
             self.sound.setVisible(True)
             self.sound.setText(f"{glyph(verdict.icon)} {verdict.label}{mark}")
-            self.sound.setStyleSheet(f"color: {colour}; font-size: 11px;")
-            self.sound.setToolTip(verdict.explanation)
+            # Only on a change: a stylesheet set five times a second on every
+            # card is a re-polish nobody asked for.
+            if colour != self._sound_colour:
+                self._sound_colour = colour
+                self.sound.setStyleSheet(f"color: {colour}; font-size: 11px;")
+            self.sound.setToolTip(hover_text(verdict.explanation))
 
         # Relabelled rather than rebuilt, like everything else here. A channel
         # is often seen several times before one look reads a control
         # channel's frame header, and the button changes then.
-        control = signal.trunk_control
-        self.listen_button.setText(OPEN_SYSTEM if control else "Listen")
-        self.listen_button.setToolTip(OPEN_SYSTEM_TIP if control else "")
+        if signal.trunk_control != self._control:
+            self.set_control(signal.trunk_control)
 
         self.playing.setVisible(playing)
         self.skipped.setVisible(activity.skipped)
         self.hold_button.setText("Holding" if activity.held else "Hold")
+        self.hold_button.setChecked(activity.held)
         self.skip_button.setText("Un-skip" if activity.skipped else "Skip")
-        # A property rather than a second stylesheet, so the accent border on
-        # the channel being played comes and goes without rebuilding anything.
-        self.setProperty("playing", "true" if playing else "false")
-        self.style().unpolish(self)
-        self.style().polish(self)
+        # A property rather than a second stylesheet, so the border on the
+        # channel being played comes and goes without rebuilding anything.
+        set_state(self, "playing", "true" if playing else "false")
 
         self.about.setText(self._explanation(activity))
 
@@ -303,13 +229,6 @@ class ActivityCard(QFrame):
 
     # -- the buttons -------------------------------------------------------
 
-    def _listen_clicked(self) -> None:
-        signal = self.activity.signal
-        if signal.trunk_control:
-            self.trunkRequested.emit(float(signal.frequency_hz))
-        else:
-            self.listenRequested.emit(signal)
-
     def _hold_clicked(self) -> None:
         if self.activity.held:
             self.releaseRequested.emit(self.activity.frequency_hz)
@@ -321,11 +240,6 @@ class ActivityCard(QFrame):
             self.resumeRequested.emit(self.activity.frequency_hz)
         else:
             self.skipRequested.emit(self.activity.frequency_hz)
-
-    def _toggle(self) -> None:
-        showing = not self.about.isVisible()
-        self.about.setVisible(showing)
-        self.explain.setText("Hide" if showing else "What is this?")
 
 
 __all__ = ["SOUND_COLOURS", "ActivityCard", "heard_phrase"]

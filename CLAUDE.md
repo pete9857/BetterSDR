@@ -27,14 +27,105 @@ holds every colour as a token and draws every widget by role, on Fusion with
 a dark palette, Segoe UI and Segoe Fluent Icons. `ui/shell.py` replaced the
 top strip with a rail of pages (level picker at its foot) and the status bar
 with a now-playing bar on every page that carries the volume and mute.
-**Next is step 2, the Discover page**: the plan proposed for it is in the
-amendment, and the user has not said yes to it yet, so confirm it before
-building. Then Listen, Trunked, Recordings, Aircraft and Learn, one at a
-time. **The loop for each page**: rework it, photograph it at all three levels
-with `tools/screenshots.py` (BetterSDR itself closed, since it holds the
-dongle), show the user the pictures, and wait for their steer before starting
-the next page. The amendment lists the faults step 1 left for each page.
-Read the amendment before touching a stylesheet.
+**Step 2, the Discover page, is built, approved and checked on
+hardware** (2026-12-18). Its cards are titled by name or frequency and
+clicked anywhere to listen, in one to four columns by width. **Step 3,
+the Listen page, is built and approved** ("the listen view looks good",
+2026-12-18; plan confirmed first). The Discover pair at the
+edges read *Previous found* and *Next found*, with the dial buttons against
+the digits and *Bookmark frequency* beside them (the star alone until
+2026-12-19, below). The meter is a fixed width, and
+the band's description is held to two lines. The column's broadcast
+switches follow the mode, and its drop-downs read whole. RadioText shows
+only whole messages, and a scrolling station name is never shown as a
+fragment (`RdsState.whole_text`, `NAME_REPEATS`). Its check on hardware is
+in the amendment. **Step 4, the Aircraft page, is built, approved and
+tried on the radio** ("Looks good. I've tested it with real radio",
+2026-12-18; plan confirmed first, and taken ahead of Trunked at the user's
+suggestion). The list is beside the map on a wide
+window. Cards carry airline names (`decode/airlines.py`) and towns ("3
+miles north-east of Seattle"). Two faults the user reported are fixed: the
+map no longer re-fits every refresh (`planemap.AutoFrame`, which moves only
+when an aircraft nears the edge and glides when it does; the wheel and a
+drag take it over), and land reads against water, with Lake Washington
+added (`more_lakes`). The map's hover text is three short lines about
+the aircraft under the pointer (`aircraftcard.map_tip`), not a paragraph.
+**Step 5, the Trunked page, is built and waits for the user's steer on
+its pictures** (2026-12-19; plan confirmed first, with three choices: the
+side panel as tabs, Play calls remembered, and the systems read before
+offered back). A system bar (frequency, *Recent*, Listen, the system's
+name) and a calls bar (Play calls, Record calls and its menu, the hold)
+over the calls as cards beside a tab panel - Heard, System from Standard,
+Messages at Expert. The paragraph is the empty state, with *Read again*
+buttons. The status line no longer says the channel was lost while a call
+plays or just after (`ControlHunt.regaining`). The user went on to
+Recordings without a word on it.
+**Step 6, the Recordings page, is built and waits for the user's
+feedback** (2026-12-19; plan confirmed first, with three choices: the list
+beside as cards, the player on the page, and the saved songs and re-cuts
+listed with Delete to the Recycle Bin). The user asked for "simple playback
+controls available to all recordings, regardless of which band they came
+from". Every recording that is sound now plays - eight of the user's own
+could not, four airband sessions listed as empty over minutes of audio -
+in a player at the foot of the page (`widgets/player.py`): a strip to seek
+on, back 10 s, forward 30 s, a clock and its own volume. The list is cards
+(`widgets/recordingcard.py`) under chips for Recordings, Saved songs and
+Re-cuts, read by `audio/catalog.py`. The user's first word, the same day,
+was "Looking much better" and two asks, both done: a zoom on the strip,
+"to more precisely catch the start/end of songs", and the player moved
+from above the tabs to under *Save ticked songs*. The user went on to
+Learn without a word on those.
+**Step 7, the Learn page, is built and waits for the user's feedback**
+(2026-12-19; plan confirmed first, with three choices: cards in columns
+under heading chips, *Go to* the page a control is on, and Learn usable
+with no radio). The home page is titled like the others, with the search
+beside the title and a chip per heading; the cards stand in one to four
+columns. An article is a centred reading column with its heading's other
+articles beside it on a wide window, *Back to Listen* (the page the
+control was on), *Go to <page>* under *Where to find it* (`page:` in the
+glossary), and *Previous* / *Next* in reading order. Articles no longer
+print `**stars**`, and a bare `[[slug]]` reads as words in its sentence
+(`learn.link_words`): "the The spectrum" was in most articles. Search-only
+words moved to `keywords:`. With no radio, the problem screen links to
+Learn and the rail keeps it, and that card no longer cuts its title. That
+is the last of the six pages.
+**Then a seventh: Bookmarks, Amendment 28, is built and waits for the
+user's feedback** (2026-12-19; plan confirmed first, with three choices:
+the star means saved and pins replace favourites, everything at every
+level, and two extras - an edit panel and Monitor my bookmarks). *My list*
+and its pop-up (`freq_manager.py`, deleted) became a page third on the rail
+with a star (`ui/bookmarks_view.py`): cards by group from Standard, a pin
+and a pencil on each, an editor beside them that saves as each field is
+left. Pinned cards stand on Discover under the explanation until there is
+a list. *Monitor* hands the saved channels to Discover's monitor as its
+list (`ui/watch.py`, `monitor.on_channels`), leaving broadcast stations
+out and saying so. The old favourites load as pins. The watch ran on air
+headless; the page has been driven offscreen only.
+**Then four usability notes on Listen, built 2026-12-19 and tested by the
+user the same day** ("Good stuff. It's all been tested"; in step 3 of
+Amendment 27): the record buttons are red (`_RecordButton`, the theme's
+`record` role) and read *Stop recording* while they run; every tooltip in
+`ui/` is wrapped at 360 px by `theme.hover_text` and the Listen page's
+wordiest were cut to a sentence; the star is a button reading *Bookmark
+frequency* / *Bookmarked*; and it opens a pop-up that names the bookmark
+as it is saved, or renames or removes a saved one
+(`widgets/bookmarkpopup.py`). **Their one further note, built the same
+day and driven offscreen only: a bookmark keeps its HD Radio programme**
+(`Bookmark.hd_program`). HD2 and HD3 are bookmarks of their own, found by
+`Bookmark.key`; HD1 is one entry with the analog broadcast. Recalling one
+turns HD Radio on at that programme. The fifth item of the step 3 notes
+has the rules and the check.
+**The loop for each
+page**: rework it, then photograph it at all three levels *and at the
+common screen sizes* with `tools/screenshots.py --sizes common` (BetterSDR
+itself closed, since it holds the dongle). The user asked that the app
+look right at common resolutions, not only on their monitor (decision 4).
+**The pictures are for checking our own work now, not for showing**: since
+2026-12-19 the user looks at each page in the app and gives feedback from
+there. Say what changed and what to check by hand, and wait for that
+feedback before starting the next page. The amendment lists the faults
+step 1 left for each page, and what step 2 taught. Read the amendment
+before touching a stylesheet.
 
 **Just built, decoded on air headless, never heard: DMR voice on the
 listening screen**, steps 1-5 of Amendment 26 in docs/PLAN.md (2026-12-18).
@@ -133,9 +224,9 @@ measured — see the step 5 progress note.
 | **1** Listen (demod, audio, spectrum/waterfall) | Verified on hardware |
 | **2** Discovery (sweep, detect, classify) | Verified on hardware |
 | **3** SDR# parity | Verified on hardware; small gaps listed in docs/PLAN.md |
-| **4** Decoders and UI | RDS, FM stereo, ADS-B with map, HD Radio, POCSAG and FLEX pagers, favourites and history, stereo blend, channel names, zoom/pan/click-to-tune, the Learn tab (87 articles), Monitor mode and voice detection, the whole dial at Expert |
+| **4** Decoders and UI | RDS, FM stereo, ADS-B with map, HD Radio, POCSAG and FLEX pagers, bookmarks (a page, pinned to Discover) and history, stereo blend, channel names, zoom/pan/click-to-tune, the Learn tab (89 articles), Monitor mode and voice detection, the whole dial at Expert |
 | **5** Packaging | Clone-and-run via `BetterSDR.cmd`, reshaped around Zadig; the frozen build ships but is unverified |
-| **6** Recording | Squelch-gated MP3/WAV recording with notes beside every file (verified on air), and songs or dead air cut out of a finished recording from the Recordings screen (Amendment 24; never run on a real recording) |
+| **6** Recording | Squelch-gated MP3/WAV recording with notes beside every file (verified on air), songs or dead air cut out of a finished recording from the Recordings screen (Amendment 24), and every recording, saved song and re-cut played back there (Amendment 27, step 6; driven offscreen only) |
 | **7** Trunked radio | P25 control channel read off air on both local systems (`decode/p25.py`), a trunked session in the engine and the Trunked page - steps 1-3 of Amendment 25, the page live at Standard on one system. Voice (step 7) is built: dsd-neo is fetched on request and fed over loopback sockets, and it has played real calls on both systems. Discover has a Trunked Radio chip at Standard, and recognises a control channel there with *Open system* to the page; the listening screen recognises one too. Talkgroup names, a Public Safety chip and the Learn articles finish steps 4-6. Calls can be recorded, never on air |
 
 **What has shipped but has never met real air.** Say so rather than implying these
@@ -163,18 +254,23 @@ are proven:
   showed, at the right seconds into the file, `"source": "hd"` on the first
   line, and about one `v` line a second.
 - **The song extractor and the Recordings screen** — the extractor has met
-  air and was reported working; the screen as reshaped on 2026-09-20 (a
-  fifth page with a Songs tab and a Remove silence tab, muted radio, sortable
-  list) has only been driven offscreen. Check: on that same recording, press
-  *Recordings* on the rail, or *Extract songs or remove silence...* in
-  the Recording section; the speaker on the now-playing bar should show
-  muted, greyed, and the speakers go quiet. Select the recording and its songs
-  should list in the Songs tab at once; tick, play, *Save ticked songs*, and
-  every song should land in `Songs/`, one file each, playable, tagged with
-  the album the station named. Click *When* and the list should turn round.
-  Go back to Listen and the speaker should come back and the playback stop;
-  come back and the selection and the ticks should still be there. Then the
-  same with HD off, on the analog path.
+  air and was reported working; the screen as redesigned on 2026-12-19
+  (Amendment 27, step 6: cards beside a player, saved songs and re-cuts
+  listed, Delete to the Recycle Bin, the strip zoomed) has only been
+  driven offscreen, on the user's own folder. Check: on that same
+  recording, press *Recordings* on the rail, or *Play or edit
+  recordings...* in the Recording section; the speaker on the now-playing
+  bar should show muted and the speakers go quiet. Pick the recording and
+  its songs should list in the Songs tab at once; zoom in on a song's
+  start, set it from where you are listening, tick, play, *Save ticked
+  songs*, and every song should land in
+  `Songs/`, one file each, playable, tagged with the album the station
+  named - and listed under *Saved songs*, where each should play. *Oldest
+  first* under Sort should turn the list round. Go back to Listen and the
+  speaker should come back and the playback stop; come back and the
+  selection and the ticks should still be there. Then the same with HD
+  off, on the analog path. The rest of the page's checks are in the
+  amendment.
 - **Remove silence** — never met air in any form, and its numbers are
   reasoned rather than measured. Check: record a marine or walkie-talkie
   channel for ten minutes with *no* squelch set; on the Recordings screen it
@@ -190,11 +286,15 @@ are proven:
   standby control channel has never met a channel going away. Check: open
   Trunked, type 854.4875 and press Listen; within a few seconds the header
   should name the system and *Talking now* fill. Switch to Expert and the
-  message log should scroll. Press *Go there* on a neighbour and the status
+  Messages tab should scroll. Press *Go there* on a neighbour, in the
+  System tab, and the status
   line should name its frequency within five seconds; *Back to site N*
-  beside Stop should then return to the first. The two boxes along the top
-  and the neighbours' grid, as regrouped on 2026-12-17, have only been
-  driven offscreen.
+  beside Stop should then return to the first. The page as redesigned on
+  2026-12-19 (Amendment 27, step 5) was read live on 854.4875 with calls
+  playing, through the real window offscreen at every level and common
+  size; the user has not used it. Its checks are in the amendment: Play
+  calls remembered and silent until Listen, *Recent*, the tabs, holding
+  from Heard's right-click menu.
 - **The Trunked Radio chip and Open system on Discover** — swept on air
   (2026-12-17), headless and through the real window offscreen, but never
   by the user. Check:
@@ -220,7 +320,7 @@ are proven:
     played anywhere here. A PHASE I call that plays, at Standard, is still
     what would test the `-mq` guess.
   - **Check Hold's release:** hold a talkgroup and let its call end. The
-    Voice box should keep its number lit beside *Holding talkgroup:*, and
+    calls bar should keep its number lit beside *Holding talkgroup:*, and
     *Stop holding* beside it should put every talkgroup back.
   - **Check the linger:** a card should stay about two seconds after its
     call ends, greyed, saying *Ended a moment ago* (or *Just finished* if
@@ -232,11 +332,12 @@ are proven:
     should put its number in the same field, lit.
 - **Talkgroup names** — driven offscreen against a stub engine; never with
   a real system or a real downloaded list. Check:
-  1. On the Motorola system, press *Name...* on a call and type a name.
-     The card should read *Name (number)* at Standard, and Heard the same.
-  2. Download the system's talkgroups from RadioReference as CSV and press
-     *Import names...* under Heard. The line beside it should say how many
-     it took, and most calls should then carry names.
+  1. On the Motorola system, press the pencil beside a call's name and
+     type a name. The card should read *Name (number)* at Standard, and
+     Heard the same.
+  2. Download the system's talkgroups from RadioReference as CSV and choose
+     *Import names...* from *Names* above Heard. The line under the list
+     should say how many it took, and most calls should then carry names.
   3. Go to the L3Harris system. None of those names should appear there.
 - **The listening screen's control-channel notice** — run on air headless
   and through the real window offscreen (2026-12-17), never by the user.
@@ -244,6 +345,25 @@ are proven:
   controls should read *Trunked radio control channel* and name the system.
   *Open on the Trunked screen* should open that page reading it. Then tune
   to 94.9; the box should go.
+- **The Bookmarks page, the pins and Monitor my bookmarks** (Amendment
+  28, 2026-12-19) — the watch ran on air headless and silent on the
+  user's eight bookmarks (KEXP left out, seven channels in five looks,
+  both pager channels read as data, an airband call held); the page, the
+  editor and the pins were driven offscreen only. Check:
+  1. Open the app: the two old favourites should stand on Discover under
+     the explanation, as *PINNED*, and one click should listen.
+  2. *Bookmark frequency* on Listen opens a pop-up with a name already
+     typed; Save, and the button reads *Bookmarked*, at Simple too, and the
+     frequency is on the Bookmarks page under that name; its pin puts it on
+     Discover. Pressed again, the pop-up renames it or removes it. (Tested
+     by the user, 2026-12-19.) On HD2 the pop-up says *94.9 MHz HD2* and
+     saves a second card beside HD1's; clicking it with HD Radio off turns
+     the switch on and plays HD2 without HD1 first. That part is offscreen
+     only.
+  3. *Monitor* on the page opens Discover watching the saved channels,
+     saying KEXP is left out. In ten minutes a saved channel that talks
+     should play under its own name, Hold and Skip working.
+  The rest is in the amendment.
 - **The CB Radio chip** (2026-12-18) — swept on air headless the same day,
   never through the window. Five sweeps each found one AM signal, on
   channel 27 (once 28). Check: at Simple, pick CB Radio and Monitor it
@@ -584,7 +704,12 @@ rule applies: don't re-derive it. The headlines, so you know when to go and look
   and not just a phase; an early-late timing detector does not work on biphase; a
   station's eight-character name is not necessarily its name, so frames are accepted
   whole; the PI code needs confirming too. `_FmBase.mpx_sink` is the tap, and it is
-  the only place the multiplex exists. RadioText is a 64-character *buffer*, so a
+  the only place the multiplex exists. A name is believed only after four
+  whole frames say the same thing with nothing else in the last eight
+  (`NAME_REPEATS`), because stations scroll titles through the field a word
+  at a time and send each word more than once - reasoned from one station,
+  not measured. A screen shows `whole_text`, the last message that arrived
+  whole, never `text` filling in. RadioText is a 64-character *buffer*, so a
   new message blanks it rather than only resetting the tally — a shorter message
   over a longer one otherwise wears the old tail and is never called steady, which
   is how a slogan-alternating station stopped Repro-Radio naming any song at all.
@@ -627,8 +752,12 @@ bettersdr/
     frontend.py   gain selection, safe_sample_rate, safe_center_hz
     engine.py     the DSP thread, device ownership, single-slot mailbox
     settings.py   persisted preferences, atomic JSON, defaults on any fault
-    bookmarks.py  named frequencies with groups, favourites and CSV
-                  exchange (no Qt)
+    bookmarks.py  named frequencies with groups, pins and CSV exchange
+                  (no Qt). A pin puts one on Discover; it was a favourite
+                  until Amendment 28, and old files read their favourites
+                  as pins. An entry keeps the HD Radio programme it was
+                  saved on and is found by `key` - frequency and programme,
+                  HD1 and the analog broadcast being one
     talkgroups.py the user's names for a trunked system's talkgroups, kept
                   per system (WACN and system ID), because nothing on the
                   air names one. Same shape as bookmarks, and its CSV reader
@@ -681,12 +810,19 @@ bettersdr/
     monitor.py    the activity ledger and the scanner state machine - how
                   often each channel has been up, where the radio goes next,
                   and when to stop on a channel and when to let it go. Pure
-                  logic against an injectable clock
+                  logic against an injectable clock. Held to a list of saved
+                  channels (`Watched`) it keeps only what lands on one, in
+                  that channel's saved mode and width (`on_channels`), and
+                  `watch_ranges` plans one look per cluster that fits a tile
   decode/
     rds.py        the 57 kHz subcarrier: BPSK, block sync, station name,
                   radio text, PI code and the US callsign it encodes
     adsb.py       1090 MHz Mode S: preamble, PPM slicing, CRC-24, CPR
                   positions and the aircraft list
+    airlines.py   an airliner's callsign read as its airline and flight -
+                  ASA379 is Alaska Airlines 379 - from a list of ICAO
+                  designators. Data and a regular expression; anything not
+                  on the list keeps the callsign it sent
     hdradio.py    the bundled nrsc5 child process: cu8 down its stdin,
                   44.1 kHz audio up its stdout, station metadata off its
                   stderr. Engine.set_hd borrows the window for it;
@@ -772,7 +908,9 @@ vendor/nrsc5/     the NRSC-5 decoder itself - a separate GPL-3 program,
                   MP3 is a run of frames, so a cut is the bytes between two
                   frame boundaries, begun two frames early because that is
                   how far the bit reservoir reaches. WAV is the same on a
-                  sample. What the extractors write with
+                  sample. What the extractors write with, and
+                  `seconds_of`, a file's length measured once and
+                  remembered by its size and time
     extract.py    what a finished recording and its notes yield: the
                   folder's clips grouped into sessions on one clock, the
                   song rule run over each session's events with the whole
@@ -783,19 +921,30 @@ vendor/nrsc5/     the NRSC-5 decoder itself - a separate GPL-3 program,
                   own dead air between transmissions, never synthesised -
                   or per transmission, and the folder listing the
                   Recordings screen draws, which counts transmissions as
-                  well as songs because most recordings name none. Where
-                  every threshold lives
+                  well as songs because most recordings name none. A
+                  recording whose notes say nothing of what was heard is
+                  `NO_READINGS` - played, never cut, never "empty" - and one
+                  with no notes is named by its file name (`name_facts`).
+                  Where every threshold lives
+    catalog.py    what the Recordings screen lists: the recordings (off
+                  `extract.listing`), the saved songs in `Songs/` (named by
+                  their tags, then the library's index, then the file name)
+                  and the re-cuts in `Re-Cut audio/`, each an `Item` that
+                  says whether it can be played and why not, whether it can
+                  be worked on, and which files Delete takes with it. No Qt
   ui/
     app shell     main_window.py, levels.py, listen_view.py, discover_view.py,
-                  aircraft_view.py, trunk_view.py, recordings.py,
-                  learn_view.py
+                  bookmarks_view.py, aircraft_view.py, trunk_view.py,
+                  recordings.py, learn_view.py
     theme.py      the one place the look is decided: `C`, every colour named
                   for its job; `qss()`, which fills in a stylesheet's `@tokens`
                   and `asset(name)`s and raises on an unknown one; the
                   application stylesheet, which draws every widget by its
-                  `role` (primary, subtle, chip, card, title...); and
-                  `apply()` - Fusion, a dark palette, Segoe UI with Segoe
-                  Fluent Icons as its fallback family
+                  `role` (primary, subtle, chip, card, record, title...);
+                  `hover_text`, which every tooltip goes through, broken
+                  into lines of 360 px; and `apply()` - Fusion, a dark
+                  palette, Segoe UI with Segoe Fluent Icons as its fallback
+                  family
     shell.py      the frame around the pages: the rail (pages down the left,
                   the level picker at its foot) and the now-playing bar on
                   every page - what is playing or which page has borrowed
@@ -804,57 +953,119 @@ vendor/nrsc5/     the NRSC-5 decoder itself - a separate GPL-3 program,
                   controls. What the bar says is `describe` and
                   `sound_state`, plain functions
     results.py    ordering and filtering the Discover list: the sort orders,
-                  the per-type chips and their counts, and the step from one
-                  found signal to the next. No Qt
+                  the per-type chips and their counts, the step from one
+                  found signal to the next, and `known_name` - what a card
+                  is titled: the user's saved name, the station's own from
+                  the history, or the band plan's channel name, never a
+                  saved classification. No Qt
     learn/        glossary.yaml + loader: what every control means, in plain
                   English, plus the search ranking and the [[slug]] link
                   resolver. Data, like the band plan; no Qt. Control captions
-                  link into it by slug, so a slug is a promise
+                  link into it by slug, so a slug is a promise. A bare
+                  [[slug]] reads as the title set into its sentence
+                  (`link_words`), **bold** and *italic* are drawn, and an
+                  article's `page:` is where its Go to leads. `keywords:`
+                  are searched like `also:` and never shown
+    learn_view.py the Learn screen, the last page: the title with the
+                  search beside it, a chip per heading with its count, and
+                  the topics as cards in a `CardGrid` whose rows are even.
+                  An article is a 720 px column centred on the page, its
+                  heading above the title, *Where to find it* with Go to
+                  (`pageRequested`, offered only for a page the window says
+                  is there and not where Back already goes), See also as
+                  wrapping chips, Previous and Next in reading order
+                  (`learn.neighbours`), and beside it from 1050 px the
+                  heading's other articles. Back names the page it returns
+                  to. Nothing is level-gated, and it is the one page the
+                  window keeps with no radio
     basemap/      us.bsm + loader: the land, lakes, state lines and places
                   the aircraft map draws on - filled areas, not an outline.
                   Data, like the band plan; a second region is a second file
-    freq_manager.py  the bookmark window
+    bookmarks_view.py  the Bookmarks page, third on the rail, with the star:
+                  the saved frequencies as cards (`BookmarkCard`), under a
+                  heading per group from Standard and in frequency order at
+                  Simple, each clicked to listen, with a pin and a pencil.
+                  The pencil opens `BookmarkEditor` - name, group, mode,
+                  bandwidth, notes, Pin to Discover, Listen, Delete - saved
+                  field by field as each is left, beside the cards from
+                  1100 px and in their place below. *Monitor* (a menu of
+                  groups from Standard) and Import/Export (Standard) head
+                  it. The watch runs on Discover, which the window shows
+                  (`DiscoverView.watch_bookmarks`); Discover also draws the
+                  pins, under its explanation, until there is a list
+    watch.py      which saved channels Monitor can watch and the sweep that
+                  covers them: broadcast stations left out
+                  (`Band.continuous`), and the words for both. No Qt, so the
+                  page that offers a watch and the one that runs it agree
     trunk_view.py    the Trunked screen, the sixth page: a control channel
                   typed in, the system it belongs to, *Talking now* as cards
                   updated in place, *Heard* as a sortable ledger, and from
                   Standard the neighbouring sites with a button to go to
                   each. The engine holds the radio for the session; leaving
                   the page gives it back, like the aircraft screen. Two
-                  boxes head the left column: *Control channel* (the
-                  frequency, the system's name, how well it reads, and Back
-                  after Go there) and *Voice* (set up, Play calls, what is
-                  playing). Hold and Skip are on each call. The Voice box
-                  holds a talkgroup typed in by number, and shows the hold
-                  however it was set: the number lit in that field, with
-                  Stop holding beside it. Skips are listed beside Stop
-                  skipping. Both stay because the card goes when its call
-                  does.
+                  bars head it: the system bar (the frequency, *Recent* -
+                  the control channels read before, by who they were -
+                  Listen, Back after Go there, the system's name) and the
+                  calls bar (Set up voice or Play calls, Record calls and
+                  a menu of its options, the hold, one line of what the
+                  voice is doing). Under them the explanation until the
+                  first Listen, then the calls as cards (`CardGrid`, no
+                  narrower than the widest card) beside a tab panel from
+                  1100 px and over it below: Heard, System from Standard
+                  (sites, standby channels, patches, plans, the decoder's
+                  upkeep) and Messages at Expert. Hold and Skip are on
+                  each call and in Heard's right-click menu. The hold field
+                  takes a number typed in and shows the hold however it
+                  was set, lit, with Stop holding beside it; skips are
+                  listed beside Stop skipping. Play calls is remembered
+                  where the decoder is installed and handed to the engine
+                  at Listen, never at launch.
                   Discover's *Open system* arrives through `open_system`,
                   and the page waits for the sweep to let go of the radio.
                   The listening screen's notice arrives the same way.
-                  Talkgroups are named on a card, in Heard or by CSV
-                  import, and a *Recording* box records each call as it
+                  Talkgroups are named on a card's pencil, in Heard or by
+                  CSV import, and Record calls records each call as it
                   plays, one conversation to a file
-    recordings.py    the Recordings screen, the fifth page: the folder's
-                  sessions off their notes in a sortable list, multi-select,
-                  and under it two tabs - the Songs pane and Remove silence -
-                  with one status line saying what was written and what was
-                  refused. Every decision is in audio/extract.py. The main
-                  window mutes the radio while it is the page showing,
-                  through the listening screen's own Mute box, and leaving
-                  it stops the player
+    recordings.py    the Recordings screen, the fifth page: chips for
+                  Recordings, Saved songs and Re-cuts, each with its count,
+                  over the list as cards (Sort; multi-select; Space plays,
+                  Delete deletes), beside the card picked from 1100 px and
+                  over it below: its heading with Show in folder and
+                  Delete, two tabs - the Songs pane and Remove silence - or
+                  a note saying why it cannot be cut, and the player at the
+                  foot, under Save ticked songs and outside what scrolls,
+                  so a short window never hides it. + and - in the list
+                  zoom it. One status line at the foot says what was written
+                  and what was refused. Delete is the Recycle Bin, asked
+                  once, a recording with its notes. Every decision is in
+                  audio/extract.py and audio/catalog.py. The main window
+                  mutes the radio while it is the page showing, through the
+                  listening screen's own Mute box, and leaving it stops the
+                  player
     songreview.py    the Songs pane: what the rule found in the selected
-                  recordings, ticked as it left them, with the recording
-                  drawn as a strip of verdicts, a player, and the two
-                  boundaries set from where you are listening. The one place
-                  the app decodes audio (QtMultimedia), to listen and never
-                  to cut. Edits are kept per recording across a change of
-                  selection and a Refresh
+                  recordings, ticked as it left them, the songs laid along
+                  the foot of the player's strip, and the two boundaries
+                  set from where you are listening, in an editor shown once
+                  a song is picked. Edits are kept per recording across a
+                  change of selection and a Refresh
     widgets/      spectrum.py, waterfall.py, meter.py,
                   frequency.py (the digit readout, and three ways to move
                   it: the wheel, a click on the top or bottom half of a
                   digit, and the step buttons the view puts either side),
-                  colormaps.py, axes.py, signalcard.py, aircraftcard.py,
+                  colormaps.py, axes.py, aircraftcard.py,
+                  signalcard.py (`PickCard`, the frame both Discover lists
+                  share: clicked anywhere to listen, its button a dim ▶
+                  lit on hover, focus or the card last picked; and
+                  `card_text`, the title and the line under it),
+                  cardgrid.py (the cards in as many columns as the width
+                  holds, up to four: `columns_for`; top-aligned, or with
+                  `fill_rows` each row as tall as its tallest card),
+                  elided.py (a one-line label that ends in "…" rather
+                  than widening its card, measured to the fraction of a
+                  pixel; `ClampedLabel`, prose held to a fixed number of
+                  lines - the band's description on the listening screen;
+                  and `PhraseLabel`, a line of facts that wraps between
+                  them, never after a separator - the aircraft cards),
                   trunkcard.py (one call on a trunked system, and every
                   word the Trunked page says, as plain functions - which
                   badge, why it is silent, what the status line reads -
@@ -866,6 +1077,13 @@ vendor/nrsc5/     the NRSC-5 decoder itself - a separate GPL-3 program,
                   trunknotice.py (the listening screen's word that the
                   channel is a control channel, under the pager log, with
                   the way to the Trunked page),
+                  bookmarkpopup.py (the Listen page's naming pop-up under
+                  *Bookmark frequency*: name, and group from Standard,
+                  saved only on Save; Edit and Remove on a saved one),
+                  bookmarkcard.py (a saved frequency as a card: its title
+                  and line as plain functions, the band's own mode not
+                  named twice; on the Bookmarks page a pin, a pencil and a
+                  ▶ that stays a glyph, on Discover the ▶ alone),
                   activitycard.py (one watched channel: how busy, what it
                   sounded like, Hold and Skip - updated rather than rebuilt,
                   because its numbers change five times a second and its
@@ -879,13 +1097,34 @@ vendor/nrsc5/     the NRSC-5 decoder itself - a separate GPL-3 program,
                   long a flag keeps its place, against an injectable
                   clock, because a per-frame measurement painted 30 times
                   a second strobes),
-                  planemap.py, pagerlog.py,
+                  planemap.py (the aircraft map, and `AutoFrame`: where
+                  it looks and when it may move - only when an aircraft
+                  nears the edge, drawing in only after 30 s, gliding
+                  either way, and the user's once they zoom or drag),
+                  pagerlog.py,
+                  player.py (the page's player: `Track`, one recording
+                  however many files the cap split it into; `Strip`, the
+                  recording drawn as its verdicts, clicked or dragged to
+                  seek, zoomed by buttons or the wheel down to ten seconds
+                  across, with a ruler of the times in view and a page
+                  turned after the head while it plays - the view's
+                  arithmetic is plain functions (`fit_view`, `zoom_view`,
+                  `follow_view`); and `PlayerPanel` - back 10 s, play,
+                  forward 30 s, the clock, the zoom and its scrollbar, and
+                  a volume. The one place the app decodes audio
+                  (QtMultimedia), to listen and never to cut),
+                  recordingcard.py (a recording, saved song or re-cut as a
+                  card: what it is titled, the facts under it, the order
+                  Sort puts them in, as plain functions, and the delegate
+                  that paints them),
                   icons.py (Segoe Fluent Icons code points by name, in
                   ordinary strings; Qt falls back to the icon font for any
                   private-use character, so no widget sets a font for one),
                   flow.py (a row of buttons that wraps rather than widening
                   the window - the Discover band chips, which side by side
-                  were 1312 px of a 900 px window),
+                  were 1312 px of a 900 px window, its type chips, and its
+                  Scan row, whose options `push_last` keeps at the right
+                  until they have to drop under it),
                   panel.py (the sectioned, level-gated control column: it
                   measures the width its widest row needs and is a splitter
                   pane the user can widen from there. Each heading also
@@ -935,6 +1174,11 @@ tools/
   screenshots.py  photographs every page of the real window at every
                   level, offscreen, on the real dongle after a real scan:
                   how the redesign is shown to the user between pages.
+                  `--sizes common` repeats it at the window's minimum and
+                  maximised on five common screens (logical pixels, which
+                  is what display scaling leaves the app). `--topic`
+                  photographs Learn articles after its home page, and
+                  `--search` the page with a search typed in.
                   Silent, writes no settings, and works on copies of the
                   bookmarks, history and talkgroup names. Needs BetterSDR
                   closed, since that holds the dongle
@@ -1054,6 +1298,14 @@ Device control calls are serialised through a command queue consumed by the read
   decodes across one fences out what was captured before it.
   What was borrowed is restored in the order it was taken — window, then frequency,
   then a fresh gain measurement at the frequency being returned to.
+  **A request made while the radio is out is what comes back, not a change
+  now.** A card pressed mid-sweep tunes and asks for its band's window before
+  the DSP thread has ended the sweep. So `set_sample_rate` records the request
+  as the window to hand back, under `_loan_lock`. The sweep returns to
+  `center_hz`, not to where it started, and the window handed back is checked
+  against it. The listening screen's re-check is `Engine.guard_window`, never
+  `set_sample_rate(engine.sample_rate)`, which mid-sweep is the borrowed rate.
+  Without this, 2 m opened at the AM band's 240 kHz (Amendment 27, step 3).
 - **The window width is a correctness setting, not a display preference.**
   `frontend.safe_sample_rate` guards every path that picks a frequency, and it only
   ever narrows — so a deliberate choice survives unless it would put the
@@ -1141,7 +1393,7 @@ Device control calls are serialised through a command queue consumed by the read
   there, and it carries a mode, a raster and a place on the ribbon that none of this
   wants.
 - **Nothing is fetched while the app is running; what it needs, it carries.** The
-  aircraft map's basemap is 350 KB of public-domain vectors compiled into the
+  aircraft map's basemap is 400 KB of public-domain vectors compiled into the
   package, not tiles — because a tile is a network request, a service that can go
   away and an attribution obligation, in an application whose whole claim is that it
   works off a dongle and a laptop. Same bargain as `drivers/win-x64/`.
@@ -1166,6 +1418,23 @@ Device control calls are serialised through a command queue consumed by the read
   stylesheet holds only what is particular to that page. Domain palettes -
   the map, the verdict strip, the meter's gradient - are their own business.
   `tests/test_shell.py` fails if a retired palette colour comes back.
+- **A page reads at every common screen size, not one monitor's.** Windows'
+  display scaling makes a 1920 x 1080 laptop at 150% a 1280 x 720 window,
+  so the same machine can want one column at one setting and three at the
+  next. Layouts take their shape from the room they are given: columns
+  from `cardgrid.columns_for`, rows that wrap (`FlowLayout`), lines that
+  elide (`ElidedLabel`), a picker that gives way on a short window. Every
+  page of the redesign is photographed at `--sizes common` before it is
+  shown.
+- **Hover text is wrapped, because Qt will not.** A plain tooltip is drawn
+  on one line until it is wider than the whole screen, which on a 2560
+  monitor was 1,400 px of explanation (2026-12-19). Every tooltip in `ui/`
+  goes through `theme.hover_text` - `setToolTip`, `setTabToolTip`, a model's
+  tooltip role and `QToolTip.showText` alike - and `tests/test_tooltips.py`
+  fails a file that sets one any other way, short literals excepted. Not
+  an application-wide event filter: that is a Python call, and a grab of
+  the interpreter lock, for each of ~3,000 events a second. A tooltip is a
+  sentence; the explanation is the Learn article behind the control's name.
 - **Fusion, always.** The Windows 11 style draws parts of itself from the
   system's light or dark setting, which put white drop-downs in a dark app
   on a light-mode Windows; Fusion draws only from the palette and the sheet,

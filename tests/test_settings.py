@@ -12,7 +12,7 @@ import json
 import numpy as np
 import pytest
 
-from bettersdr.core.bookmarks import Bookmark, BookmarkStore, from_signal
+from bettersdr.core.bookmarks import Bookmark, BookmarkStore, from_signal, parse_hd
 from bettersdr.core.calibrate import calibrate, measure_offset_hz, ppm_from_offset
 from bettersdr.core.settings import DEFAULTS, Settings
 
@@ -135,6 +135,93 @@ def test_csv_import_keeps_usable_rows_and_skips_broken_ones():
 def test_label_reads_naturally():
     assert _entry().label == "KUOW - 94.9 MHz"
     assert Bookmark("KIRO", 710_000).label == "KIRO - 710.0 kHz"
+
+
+# -- HD Radio programmes (2026-12-19) ---------------------------------------
+
+
+def _hd(name="KUOW", program=None, hz=94_900_000) -> Bookmark:
+    return Bookmark(name=name, frequency_hz=hz, group="FM", hd_program=program)
+
+
+def test_hd2_is_a_bookmark_of_its_own_beside_the_station():
+    """HD2 is a different station on the same carrier."""
+    store = BookmarkStore()
+    store.add(_hd("KUOW"))
+    store.add(_hd("KUOW Jazz", 1))
+    assert len(store) == 2
+    assert store.find(94_900_000).name == "KUOW"
+    assert store.find(94_900_000, program=1).name == "KUOW Jazz"
+    assert store.find(94_900_000, program=2) is None
+    # In programme order beside each other, HD1 first.
+    assert [e.name for e in store] == ["KUOW", "KUOW Jazz"]
+
+
+def test_hd1_and_the_analog_broadcast_are_one_station():
+    store = BookmarkStore()
+    store.add(_hd("Analog"))
+    store.add(_hd("Digital", 0))
+    assert len(store) == 1
+    assert store.entries[0].name == "Digital"
+    assert store.entries[0].hd_program == 0
+    assert store.find(94_900_000) is store.entries[0]
+
+
+def test_a_station_saved_without_hd_can_learn_hd1_but_not_become_hd2():
+    store = BookmarkStore()
+    entry = store.add(_hd("KUOW"))
+    learned = store.update(entry, hd_program=0)
+    assert learned.hd_program == 0
+    with pytest.raises(ValueError):
+        store.update(learned, hd_program=1)
+
+
+def test_the_programme_is_part_of_where_it_is():
+    assert _hd(program=1).frequency_text == "94.9 MHz HD2"
+    assert _hd(program=0).frequency_text == "94.9 MHz HD1"
+    assert _hd().frequency_text == "94.9 MHz"
+    assert _hd("KUOW Jazz", 1).label == "KUOW Jazz - 94.9 MHz HD2"
+
+
+def test_the_programme_survives_the_file(tmp_path):
+    store = BookmarkStore.open(tmp_path / "b.json")
+    store.add(_hd("KUOW"))
+    store.add(_hd("KUOW Jazz", 1))
+    store.save()
+    reloaded = BookmarkStore.open(tmp_path / "b.json")
+    assert [e.hd_program for e in reloaded] == [None, 1]
+
+
+def test_a_file_from_before_hd_or_with_a_programme_nobody_has_reads_as_no_hd(
+    tmp_path,
+):
+    path = tmp_path / "b.json"
+    path.write_text(json.dumps([
+        {"name": "Old", "frequency_hz": 94_900_000},
+        {"name": "Odd", "frequency_hz": 96_500_000, "hd_program": 12},
+        {"name": "Text", "frequency_hz": 97_300_000, "hd_program": "HD2"},
+    ]), encoding="utf-8")
+    assert [e.hd_program for e in BookmarkStore.open(path)] == [None, None, None]
+
+
+def test_the_programme_survives_a_csv_written_as_a_car_radio_shows_it():
+    store = BookmarkStore()
+    store.add(_hd("KUOW"))
+    store.add(_hd("KUOW Jazz", 1))
+    text = store.to_csv()
+    assert "HD2" in text.splitlines()[2]
+    restored = BookmarkStore()
+    assert restored.from_csv(text, merge=False) == 2
+    assert [e.hd_program for e in restored] == [None, 1]
+
+
+@pytest.mark.parametrize(
+    ("typed", "program"),
+    [("HD2", 1), ("hd3", 2), (" 2 ", 1), ("HD1", 0), ("", None), ("HD9", None),
+     ("0", None), ("yes", None)],
+)
+def test_a_typed_hd_column_is_read_as_the_number_a_person_means(typed, program):
+    assert parse_hd(typed) == program
 
 
 def test_from_signal_keeps_the_classifier_decision():

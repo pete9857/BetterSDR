@@ -11,16 +11,31 @@ the device. It asks the engine to scan, then polls a mailbox on a timer for
 progress and results. The engine runs the sweep on the DSP thread it already
 owns, so scanning and listening take turns rather than competing for the same
 sample stream.
+
+The page as redesigned (Amendment 27, step 2): a short title and a one-line
+subtitle, the band chips, then Scan - the one bright button on the screen -
+and Monitor, with the list's options at the right of the same row, ending in
+*Save these to Bookmarks*. Below them, the cards, in as many columns as the
+window has room for (`widgets/cardgrid.py`). Before anything has been swept,
+the empty list is where the page explains itself: what it does and how Scan
+differs from Monitor - and under that, the frequencies pinned on the
+Bookmarks page, so the screen the app opens on is one click from them
+(Amendment 28).
+
+Monitor can also be handed a list of saved channels instead of a band, from
+the Bookmarks page (`watch_bookmarks`): the same session and the same list,
+held to those channels and heard the way each was saved.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtCore import Signal as QtSignal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QButtonGroup,
     QComboBox,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QProgressBar,
@@ -30,27 +45,39 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..core.bookmarks import BookmarkStore, from_signal
+from ..core.bookmarks import Bookmark, BookmarkStore, from_signal
 from ..core.engine import Engine, ScanUpdate
+from ..core.history import History
 from ..core.settings import Settings
 from ..scan import bandplan
 from ..scan import monitor as mon
 from ..scan.classifier import Signal, format_frequency
 from ..scan.detector import SENSITIVITY_DB
-from . import results
-from .freq_manager import FrequencyManager
+from . import results, watch
 from .levels import Level
-from .theme import C, qss
+from .theme import C, hover_text, qss, set_role
 from .widgets.activitycard import ActivityCard
+from .widgets.bookmarkcard import BookmarkCard
+from .widgets.cardgrid import ACTIVITY_MIN_PX, CARD_MIN_PX, CardGrid
 from .widgets.flow import FlowLayout
 from .widgets.help import HelpButton, HelpLabel, label_for
 from .widgets.icons import glyph
 from .widgets.rangepicker import RangePicker, ranges_for
-from .widgets.signalcard import SignalCard
+from .widgets.signalcard import PickCard, SignalCard
 
 REFRESH_HZ = 20
 # The band chip chosen when the screen opens: busy, legal and loud everywhere.
 DEFAULT_CHIP = "FM Radio"
+SAVE_FOUND = "Save these to Bookmarks"
+# How narrow a pinned card may get, under the explanation: two across its
+# 960 px. Three were 314 px each, and "155.6853 MHz" was cut to "155.6853 M...".
+PINNED_MIN_PX = 420
+# How long a watch handed over from the Bookmarks page waits for a sweep or
+# a monitor session to let go of the radio, in tries 100 ms apart.
+WATCH_WAIT_TRIES = 30
+# The widest the explanation is drawn before the first scan. Beyond about
+# this, a line of it is too long to read in one sweep of the eye.
+INTRO_MAX_PX = 960
 
 # Three positions, worded as what they do rather than as decibels. The dB
 # value only appears at Expert, where it means something to the reader.
@@ -71,13 +98,7 @@ QPushButton#band:checked {
     background: @accent-soft; color: @accent-text; border-color: @accent;
     font-weight: 600;
 }
-QPushButton#scan {
-    background: @accent; color: @on-accent; border: 1px solid @accent;
-    padding: 7px 24px; font-weight: 600;
-}
-QPushButton#scan:hover { background: @accent-hover; border-color: @accent-hover; }
-QPushButton#scan:pressed { background: @accent-pressed; }
-QPushButton#scan:disabled { background: @field; border-color: @line; color: @text-off; }
+QPushButton#scan { padding: 7px 26px; }
 /* Deliberately not the accent Scan wears. They are two ways of asking the
    same screen a question, not a primary action and a secondary one, and a
    second bright button beside the first would read as the important one. */
@@ -87,6 +108,13 @@ QPushButton#monitor[running="true"] {
     background: @good-soft; color: @good; border-color: @good;
 }
 QLabel#nowPlaying { color: @good; font-size: 12px; font-weight: 600; }
+QPushButton#saveFound { padding: 6px 12px; }
+QLabel#pinnedHeading { font-size: 12px; font-weight: 700; color: @text-3; }
+QLabel#wayIcon {
+    background: @field; color: @accent-text; border-radius: 8px;
+    min-width: 32px; max-width: 32px; min-height: 32px; max-height: 32px;
+    font-size: 16px; qproperty-alignment: AlignCenter;
+}
 QWidget#cardList { background: @bg; }
 QLabel#filterLabel { color: @text-3; font-size: 12px; }
 /* Deliberately not the band chip's accent when on. A band chip marks one
@@ -116,11 +144,12 @@ class DiscoverView(QWidget):
     """Sweep a band and list what is transmitting in it."""
 
     listenRequested = QtSignal(object)
-    # A saved frequency picked out of the list window this screen can open.
-    # Separate from `listenRequested` because what it carries is a
-    # `Bookmark` and not a `Signal` - the mode and bandwidth were decided
-    # when it was saved, not by the classifier just now.
+    # A pinned frequency, clicked. Separate from `listenRequested` because
+    # what it carries is a `Bookmark` and not a `Signal` - the mode and
+    # bandwidth were decided when it was saved, not by the classifier just now.
     tuneRequested = QtSignal(object)
+    # The pinned cards' way to the page they are pinned from.
+    bookmarksRequested = QtSignal()
     # A card's Open system: a trunked system's control channel, by frequency,
     # for the Trunked screen rather than the listening one.
     trunkRequested = QtSignal(float)
@@ -141,12 +170,16 @@ class DiscoverView(QWidget):
         level: Level = Level.SIMPLE,
         bookmarks: BookmarkStore | None = None,
         settings: Settings | None = None,
+        history: History | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.engine = engine
         self.level = level
         self.bookmarks = bookmarks if bookmarks is not None else BookmarkStore()
+        # Read for one thing only: what a station called itself the last time
+        # it was listened to, which is the name its card wears.
+        self.history = history
         self.settings = settings
         self._levelled: list[tuple[QWidget, Level]] = []
         self._cards: list[SignalCard] = []
@@ -162,8 +195,19 @@ class DiscoverView(QWidget):
         # The chip chosen: every band it sweeps, which is one band for all
         # of them but Trunked Radio - see `bandplan.scan_choices`.
         self._choice: tuple[bandplan.Band, ...] = ()
-        self._manager: FrequencyManager | None = None
+        self._pinned_cards: list[BookmarkCard] = []
+        # A watch of saved channels asked for while the radio was still busy,
+        # and what the watch leaves out, said on its status line.
+        self._watch_request: tuple[watch.WatchPlan, str] | None = None
+        self._watch_tries = 0
+        self._watch_note = ""
         self._running = False
+        # Whether anything has been swept or watched since the window opened:
+        # until it has, the empty list is the page explaining itself.
+        self._asked = False
+        # The frequency of the card last picked, so the card it came from is
+        # still marked when the user comes back to the list.
+        self._selected_hz: float | None = None
 
         # Monitoring. The cards here are keyed and updated rather than
         # rebuilt - see `widgets/activitycard.py` - so what is kept is a map
@@ -196,24 +240,25 @@ class DiscoverView(QWidget):
         outer.setContentsMargins(20, 16, 20, 16)
         outer.setSpacing(10)
 
-        # Reworded at Expert, because the two pickers ask different
-        # questions: the chips are "where should I start?" and the whole-dial
-        # list is "what is on 150.8 MHz?". A heading that still said "pick a
-        # band" over sixty tick boxes would be describing the other screen.
-        self.heading = QLabel("")
-        self.heading.setObjectName("heading")
-        self.heading.setWordWrap(True)
-        outer.addWidget(self.heading)
-
-        #subheading = QLabel(
-        #    "Pick a band and press Scan. Anything transmitting shows up below."
-        #)
-        #subheading.setObjectName("subheading")
-        #outer.addWidget(subheading)
+        # A title and one line. The paragraph the page used to open with is
+        # its empty state now (`_intro`), where it is read once rather than
+        # over every list. The line is reworded at Expert, because the two
+        # pickers ask different questions: the chips are "where should I
+        # start?" and the whole-dial list is "what is on 150.8 MHz?".
+        header = QVBoxLayout()
+        header.setSpacing(2)
+        self.heading = QLabel("What's on the air")
+        set_role(self.heading, "title")
+        header.addWidget(self.heading)
+        self.subheading = QLabel("")
+        set_role(self.subheading, "subtitle")
+        self.subheading.setWordWrap(True)
+        header.addWidget(self.subheading)
+        outer.addLayout(header)
 
         outer.addWidget(self._band_chips())
         outer.addWidget(self._range_picker())
-        outer.addLayout(self._actions())
+        outer.addWidget(self._actions())
 
         self.progress = QProgressBar()
         self.progress.setRange(0, 1000)
@@ -223,6 +268,7 @@ class DiscoverView(QWidget):
 
         self.status = QLabel("")
         self.status.setObjectName("status")
+        self.status.setWordWrap(True)
         outer.addWidget(self.status)
 
         outer.addWidget(self._filters())
@@ -242,15 +288,167 @@ class DiscoverView(QWidget):
         self.list_layout = QVBoxLayout(holder)
         self.list_layout.setContentsMargins(0, 0, 8, 0)
         self.list_layout.setSpacing(8)
-        self.empty = QLabel(
-            "Nothing found yet. Choose a band above and press Scan."
-        )
+        # Centred between two stretches rather than by an alignment flag. A
+        # box that aligns an item measures its wrapped text's height at the
+        # whole row's width, which is wider than the panel, so at 1920 px the
+        # second line of each paragraph was cut through the middle; a row
+        # asks each item at the width it is actually given.
+        self.intro = self._intro()
+        intro_row = QHBoxLayout()
+        intro_row.addStretch(1)
+        intro_row.addWidget(self.intro)
+        intro_row.addStretch(1)
+        self.list_layout.addLayout(intro_row)
+        self.pinned = self._pinned()
+        pinned_row = QHBoxLayout()
+        pinned_row.addStretch(1)
+        pinned_row.addWidget(self.pinned)
+        pinned_row.addStretch(1)
+        self.list_layout.addLayout(pinned_row)
+        self.empty = QLabel("")
         self.empty.setObjectName("empty")
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty.setWordWrap(True)
+        self.empty.setVisible(False)
         self.list_layout.addWidget(self.empty)
+        self.grid = CardGrid()
+        self.list_layout.addWidget(self.grid)
         self.list_layout.addStretch(1)
         self.list_area.setWidget(holder)
+        # The explanation is sized from the scroll area's viewport, which
+        # follows the window, rather than from the list inside it, which a
+        # fixed-width child stops from ever getting narrower.
+        self.list_area.viewport().installEventFilter(self)
         outer.addWidget(self.list_area, 1)
+
+    def _intro(self) -> QFrame:
+        """The page's own explanation, shown where the list will be.
+
+        What the heading used to say at every visit, said once, before the
+        first sweep, and with room for the one idea the heading never had
+        room for: that Scan and Monitor answer different questions, and
+        which bands want which. Gone as soon as there is a list to show,
+        and a click away in Learn after that.
+        """
+        panel = QFrame()
+        set_role(panel, "panel")
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(24, 20, 24, 22)
+        layout.setSpacing(10)
+
+        title = QLabel("Find out what's on the air around you")
+        set_role(title, "heading")
+        layout.addWidget(title)
+        self.intro_body = QLabel("")
+        set_role(self.intro_body, "body")
+        self.intro_body.setWordWrap(True)
+        layout.addWidget(self.intro_body)
+
+        ways = QHBoxLayout()
+        ways.setSpacing(28)
+        ways.addLayout(
+            self._way(
+                "search",
+                "Scan takes a snapshot",
+                "A few sweeps, a few seconds, and a list of what is transmitting "
+                "right now. Right for radio stations, weather radio and anything "
+                "else that is always on.",
+                self._help_label("More about scanning", topic="scanning"),
+            ),
+            1,
+        )
+        ways.addLayout(
+            self._way(
+                "walkie",
+                "Monitor keeps watching",
+                "It sweeps again and again, counts how often each channel comes "
+                "up, and stops to play anybody it hears talking. Right for "
+                "walkie-talkies, CB, boats and aircraft, which are quiet most "
+                "of the time, so a single scan often finds them empty.",
+                self._help_label("More about Monitor", topic="monitor-mode"),
+            ),
+            1,
+        )
+        layout.addSpacing(4)
+        layout.addLayout(ways)
+        return panel
+
+    def _pinned(self) -> QWidget:
+        """The frequencies pinned on the Bookmarks page, under the intro.
+
+        The landing screen is the one every session starts on, and a station
+        somebody listens to every morning should not be a scan away. Drawn
+        only while the explanation is - the list takes the room once there
+        is a list - and only when something is pinned, so a first run sees
+        the screen it always saw.
+        """
+        box = QWidget()
+        box.setObjectName("pinned")
+        column = QVBoxLayout(box)
+        column.setContentsMargins(0, 10, 0, 0)
+        column.setSpacing(8)
+        head = QHBoxLayout()
+        heading = QLabel("PINNED")
+        heading.setObjectName("pinnedHeading")
+        head.addWidget(heading)
+        head.addStretch(1)
+        self.edit_pins = QPushButton("Edit in Bookmarks")
+        set_role(self.edit_pins, "link")
+        self.edit_pins.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.edit_pins.clicked.connect(self.bookmarksRequested.emit)
+        head.addWidget(self.edit_pins)
+        column.addLayout(head)
+        self.pinned_grid = CardGrid(card_min=PINNED_MIN_PX, fill_rows=True)
+        column.addWidget(self.pinned_grid)
+        box.setVisible(False)
+        return box
+
+    def refresh_pins(self) -> None:
+        """Draw the pinned cards again from the store, which other pages edit."""
+        for card in self._pinned_cards:
+            card.setParent(None)
+            card.deleteLater()
+        self._pinned_cards = []
+        for entry in self.bookmarks.pinned:
+            # Where it is and what band, at every level: how it is heard is
+            # the Bookmarks page's business, and a shortcut wants no more.
+            card = BookmarkCard(entry, Level.SIMPLE, editable=False)
+            card.listenRequested.connect(self._pin_picked)
+            self._pinned_cards.append(card)
+        self.pinned_grid.set_cards(self._pinned_cards)
+        self._show_pins()
+
+    def _show_pins(self) -> None:
+        self.pinned.setVisible(self.intro.isVisibleTo(self) and bool(self._pinned_cards))
+
+    @property
+    def pinned_cards(self) -> tuple[BookmarkCard, ...]:
+        return tuple(self._pinned_cards)
+
+    def _pin_picked(self, entry: Bookmark) -> None:
+        self.tuneRequested.emit(entry)
+
+    @staticmethod
+    def _way(icon: str, name: str, text: str, link: QLabel) -> QVBoxLayout:
+        """One of the two ways of asking: its name, what it does, and more."""
+        column = QVBoxLayout()
+        column.setSpacing(6)
+        top = QHBoxLayout()
+        top.setSpacing(10)
+        tile = QLabel(glyph(icon))
+        tile.setObjectName("wayIcon")
+        top.addWidget(tile)
+        heading = QLabel(name)
+        set_role(heading, "heading")
+        top.addWidget(heading, 1)
+        column.addLayout(top)
+        body = QLabel(text)
+        set_role(body, "body")
+        body.setWordWrap(True)
+        column.addWidget(body)
+        column.addWidget(link, 0, Qt.AlignmentFlag.AlignLeft)
+        column.addStretch(1)
+        return column
 
     def _band_chips(self) -> QWidget:
         """One button per scannable band, straight out of the band plan.
@@ -281,7 +479,7 @@ class DiscoverView(QWidget):
                 f"{format_frequency(band.start_hz)} to {format_frequency(band.end_hz)}"
                 for band in bands
             )
-            button.setToolTip(f"{where} - {first.description}")
+            button.setToolTip(hover_text(f"{where} - {first.description}"))
             self._bands.addButton(button, index)
             row.addWidget(button)
             level = Level[first.scan_level.upper()]
@@ -310,16 +508,30 @@ class DiscoverView(QWidget):
         self.picker = picker
         return picker
 
-    def _actions(self) -> QHBoxLayout:
-        row = QHBoxLayout()
+    def _actions(self) -> QWidget:
+        """Scan and Monitor on the left, how the list is kept on the right.
+
+        A flow rather than a row, because the two halves together are wider
+        than the window's 900 px minimum leaves them at Standard. Side by side
+        where they fit, the options pushed to the right-hand edge; on a small
+        window the options take a line of their own under the buttons rather
+        than pushing the window wider or crushing a drop-down.
+        """
+        holder = QWidget()
+        flow = FlowLayout(holder, spacing=16, push_last=True)
+
+        actions = QWidget()
+        row = QHBoxLayout(actions)
+        row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(10)
         self.scan_button = QPushButton("Scan")
         self.scan_button.setObjectName("scan")
+        set_role(self.scan_button, "primary")
         self.scan_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.scan_button.setToolTip(
+        self.scan_button.setToolTip(hover_text(
             "Sweep this band a few times and list what is transmitting right "
             "now."
-        )
+        ))
         self.scan_button.clicked.connect(self._scan_clicked)
         row.addWidget(self.scan_button)
 
@@ -331,10 +543,10 @@ class DiscoverView(QWidget):
         self.monitor_button = QPushButton("Monitor")
         self.monitor_button.setObjectName("monitor")
         self.monitor_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.monitor_button.setToolTip(
+        self.monitor_button.setToolTip(hover_text(
             "Keep sweeping this band, count how often each channel is up, and "
             "stop and play anything that turns out to be somebody talking."
-        )
+        ))
         self.monitor_button.clicked.connect(self._monitor_clicked)
         row.addWidget(self.monitor_button)
 
@@ -351,20 +563,24 @@ class DiscoverView(QWidget):
         self.now_playing.setObjectName("nowPlaying")
         self.now_playing.setVisible(False)
         row.addWidget(self.now_playing)
+        flow.addWidget(actions)
 
+        options = QWidget()
+        row = QHBoxLayout(options)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(8)
         sensitivity_label = self._help_label("Sensitivity", topic="sensitivity")
         self.sensitivity = QComboBox()
         for label, key in SENSITIVITIES:
             self.sensitivity.addItem(label, key)
         self.sensitivity.setCurrentIndex(1)
-        self.sensitivity.setToolTip(
+        self.sensitivity.setToolTip(hover_text(
             "How far above the background noise something has to be before it "
             "counts as a signal."
-        )
+        ))
         row.addWidget(sensitivity_label)
         row.addWidget(self.sensitivity)
-        self._levelled.append((sensitivity_label, Level.STANDARD))
-        self._levelled.append((self.sensitivity, Level.STANDARD))
+        row.addSpacing(6)
 
         # Standard, not Simple. Strongest-first is the right answer for
         # somebody who does not yet know what they are looking for, and a
@@ -374,41 +590,34 @@ class DiscoverView(QWidget):
         self.sort = QComboBox()
         for label, key in results.SORTS:
             self.sort.addItem(label, key)
-        self.sort.setToolTip(
+        self.sort.setToolTip(hover_text(
             "What goes at the top of the list. Sorting does not change what "
             "was found."
-        )
+        ))
         self.sort.currentIndexChanged.connect(self._sort_chosen)
         row.addWidget(sort_label)
         row.addWidget(self.sort)
-        self._levelled.append((sort_label, Level.STANDARD))
-        self._levelled.append((self.sort, Level.STANDARD))
+        row.addSpacing(6)
 
-        # The one-click route from "the app found these" to "these are mine",
-        # which is the whole reason the frequency manager knows about
-        # `Signal`: a saved scan result keeps the mode and bandwidth the
-        # classifier chose, so recalling it later just works.
-        self.save_found = QPushButton("Save these to my list")
-        self.save_found.setObjectName("band")
+        # The one-click route from "the app found these" to "these are mine":
+        # a saved scan result keeps the mode and bandwidth the classifier
+        # chose, so recalling it later just works. It shared a menu with
+        # *Open my list...* until the list became a page on the rail
+        # (Amendment 28), and a menu of one is a button that hides itself.
+        self.save_found = QPushButton(f"{glyph('star')}  {SAVE_FOUND}")
+        self.save_found.setObjectName("saveFound")
         self.save_found.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.save_found.setToolTip(hover_text(
+            "Save everything listed here to Bookmarks, with how each is heard."
+        ))
         self.save_found.setEnabled(False)
         self.save_found.clicked.connect(self._save_found)
         row.addWidget(self.save_found)
-        self._levelled.append((self.save_found, Level.STANDARD))
-
-        # And the way back out of it, beside the way in. Saving a scan into
-        # the list and then having to leave for the listening screen to read
-        # it is the one place this screen sends somebody somewhere else to
-        # finish something it started.
-        self.open_list = QPushButton("Open my list...")
-        self.open_list.setObjectName("band")
-        self.open_list.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.open_list.clicked.connect(self.open_frequency_manager)
-        row.addWidget(self.open_list)
-        self._levelled.append((self.open_list, Level.STANDARD))
-
-        row.addStretch(1)
-        return row
+        flow.addWidget(options)
+        # The three are Standard, so at Simple the whole group goes and
+        # takes its place in the flow with it.
+        self._levelled.append((options, Level.STANDARD))
+        return holder
 
     def _help_label(self, text: str, topic: str = "") -> QLabel:
         """A control caption that is also the way in to what it means.
@@ -435,10 +644,10 @@ class DiscoverView(QWidget):
         readable list and an unreadable one - which a beginner needs more
         than anybody, not less.
         """
+        # A flow, so a sweep that found six kinds wraps them onto a second
+        # line on a small window rather than crushing every chip's words.
         holder = QWidget()
-        self._filter_row = QHBoxLayout(holder)
-        self._filter_row.setContentsMargins(0, 0, 0, 0)
-        self._filter_row.setSpacing(6)
+        self._filter_row = FlowLayout(holder, spacing=6)
 
         label = QLabel("Showing")
         label.setObjectName("filterLabel")
@@ -448,10 +657,10 @@ class DiscoverView(QWidget):
         self.voice_only.setObjectName("voiceChip")
         self.voice_only.setCheckable(True)
         self.voice_only.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.voice_only.setToolTip(
+        self.voice_only.setToolTip(hover_text(
             "Show only the channels somebody has actually been heard talking "
             "on. Everything else stays on the list underneath."
-        )
+        ))
         self.voice_only.setVisible(False)
         self.voice_only.toggled.connect(self._voice_only_toggled)
         self._filter_row.addWidget(self.voice_only)
@@ -467,7 +676,6 @@ class DiscoverView(QWidget):
         self.show_all.setVisible(False)
         self.show_all.clicked.connect(self._show_everything)
         self._filter_row.addWidget(self.show_all)
-        self._filter_row.addStretch(1)
 
         self._filter_holder = holder
         holder.setVisible(False)
@@ -666,10 +874,10 @@ class DiscoverView(QWidget):
             chip.setCheckable(True)
             chip.setChecked(kind.shown)
             chip.setCursor(Qt.CursorShape.PointingHandCursor)
-            chip.setToolTip(
+            chip.setToolTip(hover_text(
                 f"{kind.count} of these were found. Click to hide them; the "
                 f"chip stays here with the count on it."
-            )
+            ))
             # Connected after setChecked, so restoring a remembered filter
             # does not read as the user having just clicked it.
             chip.toggled.connect(
@@ -695,22 +903,11 @@ class DiscoverView(QWidget):
         for signal in signals:
             self.bookmarks.add(from_signal(signal, group=group), replace_existing=False)
         self.bookmarks.save()
-        self.save_found.setText(f"Saved {len(signals)}")
-
-    def open_frequency_manager(self) -> None:
-        """The saved list, from the screen that fills it.
-
-        Its own window rather than the listening screen's, because the two
-        screens do not know about each other; they share the one
-        `BookmarkStore`, which is where a bookmark actually lives, and each
-        window re-reads it as it opens.
-        """
-        if self._manager is None:
-            self._manager = FrequencyManager(self.bookmarks, self)
-            self._manager.tuneRequested.connect(self.tuneRequested.emit)
-        self._manager.refresh()
-        self._manager.show()
-        self._manager.raise_()
+        self.save_found.setText(f"{glyph('check')}  Saved {len(signals)}")
+        self.status.setText(
+            f"Saved {len(signals)} to Bookmarks, in {group}. They are on the "
+            f"Bookmarks page, on the rail."
+        )
 
     # -- level -------------------------------------------------------------
 
@@ -718,14 +915,27 @@ class DiscoverView(QWidget):
         self.level = level
         for widget, minimum in self._levelled:
             widget.setVisible(level >= minimum)
+        # The pins go with the explanation, which the level rewords.
+        self.refresh_pins()
         expert = self._expert
-        self.heading.setText(
-            "What's on the air around you? Tick any part of the dial - the "
-            "bands, and everything between them - then Scan for a snapshot "
-            "or Monitor to keep watching."
+        self.subheading.setText(
+            "Tick any part of the dial, then Scan for a snapshot or Monitor to "
+            "keep watching."
             if expert
-            else "What's on the air around you? Pick a band, then Scan for a "
-            "snapshot or Monitor to keep watching it."
+            else "Pick a band, then Scan for a snapshot or Monitor to keep "
+            "watching it."
+        )
+        where = (
+            "Tick any part of the dial above - the bands, and everything "
+            "between them - and press Scan."
+            if expert
+            else "Pick a band above and press Scan."
+        )
+        self.intro_body.setText(
+            f"{where} BetterSDR sweeps it and lists everything it hears, the "
+            f"way a Wi-Fi picker lists networks: what each signal most likely "
+            f"is, how strong it is, and why it thinks so. Click any card to "
+            f"listen to it."
         )
         # Arriving at Expert with a band chosen on the chips should show that
         # band ticked, not an empty list and a dead Scan button. Seeded only
@@ -745,10 +955,29 @@ class DiscoverView(QWidget):
         self._chip_holder.setVisible(not expert)
         self.picker.setVisible(expert)
         self._update_target_state()
+        if self._mode == "scan":
+            self._update_empty()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt's name
+        super().resizeEvent(event)
+        self.picker.fit_page(event.size().height())
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
+        if watched is self.list_area.viewport() and event.type() == QEvent.Type.Resize:
+            # A fixed width, never only a maximum: wrapping text in a centred
+            # box with just a maximum never settles its height (Amendment 27).
+            room = event.size().width() - self.list_layout.contentsMargins().right()
+            width = max(200, min(INTRO_MAX_PX, room))
+            self.intro.setFixedWidth(width)
+            self.pinned.setFixedWidth(width)
+        return super().eventFilter(watched, event)
 
     # -- lifecycle ---------------------------------------------------------
 
     def start(self) -> None:
+        # Pins are made and unmade on the Bookmarks page, so they are drawn
+        # again every time this page is arrived at.
+        self.refresh_pins()
         self._timer.start()
 
     def stop(self) -> None:
@@ -806,6 +1035,8 @@ class DiscoverView(QWidget):
             # the session it is replacing rather than silently doing nothing.
             self.engine.stop_monitor()
         self._mode = "scan"
+        self._asked = True
+        self.grid.set_card_min(CARD_MIN_PX)
         self._clear_activity()
         self._clear()
         # The chips describe the sweep that is being thrown away, so they go
@@ -818,8 +1049,8 @@ class DiscoverView(QWidget):
         self._signals = ()
         self._shown = ()
         self._publish(())
-        self._update_empty()
         self._running = True
+        self._update_empty()
         self.progress.setValue(0)
         self.status.setText(f"Listening across {self._target_phrase()}...")
         self.engine.start_scan(
@@ -844,8 +1075,61 @@ class DiscoverView(QWidget):
         ranges = ranges_for(self._targets())
         if not ranges:
             return
-        phrase = self._target_phrase()
+        self._watch_note = ""
+        self._start_monitor_session(self._target_phrase(), ranges)
+
+    def watch_bookmarks(self, entries, phrase: str) -> None:
+        """Monitor these saved channels rather than a band.
+
+        Asked for by the Bookmarks page, through the window. A sweep or a
+        monitor session running here is ended first, and the watch starts
+        once the engine has let go of the radio - it refuses a second
+        borrower, and the end of the first is queued on the DSP thread.
+        """
+        plan = watch.plan(entries)
+        if plan.empty:
+            return
+        if self.engine.scanning:
+            self.engine.stop_scan()
+        if self.engine.monitoring:
+            self.engine.stop_monitor()
+        self._watch_request = (plan, phrase)
+        self._watch_tries = 0
+        self._begin_watch()
+
+    def _begin_watch(self) -> None:
+        request = self._watch_request
+        if request is None:
+            return
+        if self.engine.scanning or self.engine.monitoring:
+            self._watch_tries += 1
+            if self._watch_tries < WATCH_WAIT_TRIES:
+                self.status.setText("Waiting for the radio to come back...")
+                QTimer.singleShot(100, self._begin_watch)
+            else:
+                self._watch_request = None
+                self.status.setText(
+                    "Could not start watching your bookmarks. Something else may "
+                    "have the radio."
+                )
+            return
+        self._watch_request = None
+        plan, phrase = request
+        self._watch_note = watch.left_out_note(plan.left_out)
+        self._start_monitor_session(phrase, plan.ranges, channels=plan.channels)
+
+    @property
+    def watching_bookmarks(self) -> bool:
+        """Whether the monitor on screen is held to saved channels."""
+        state = self.engine.monitor_update()
+        return self._mode == "monitor" and state is not None and state.watched > 0
+
+    def _start_monitor_session(self, phrase: str, ranges, channels=()) -> None:
         self._mode = "monitor"
+        self._asked = True
+        self.grid.set_card_min(ACTIVITY_MIN_PX)
+        self.intro.setVisible(False)
+        self._show_pins()
         self._clear()
         self._clear_activity()
         self._clear_chips()
@@ -856,14 +1140,14 @@ class DiscoverView(QWidget):
         self._filter_holder.setVisible(True)
         self.progress.setVisible(False)
         self.status.setText(f"Starting to watch {phrase}...")
-        # Not `_update_empty`, which speaks for the sweep and would greet a
-        # starting session with "press Scan".
+        # Not `_update_empty`, which speaks for the sweep.
         self.empty.setText(f"Listening across {phrase}...")
         self.empty.setVisible(True)
         self.engine.start_monitor(
             band_name=phrase,
             ranges=ranges,
             threshold_db=SENSITIVITY_DB[self.sensitivity.currentData()],
+            channels=channels,
         )
 
     def _monitor_tick(self) -> None:
@@ -909,7 +1193,14 @@ class DiscoverView(QWidget):
 
     def _monitor_status(self, state: mon.MonitorState, running: bool) -> str:
         band = state.band_name or self._target_phrase()
+        note = f"  {self._watch_note}" if self._watch_note else ""
         if not running:
+            if state.watched:
+                return (
+                    f"Stopped watching {band} after {state.passes} sweeps. "
+                    f"{len(state.channels)} of {state.watched} heard; Monitor on "
+                    f"the Bookmarks page starts it again."
+                )
             return (
                 f"Stopped watching {band} after {state.passes} sweeps. "
                 f"{len(state.channels)} channels found; press Monitor to carry on."
@@ -923,6 +1214,13 @@ class DiscoverView(QWidget):
             return (
                 f"Listening to {format_frequency(state.target_hz)} to hear what "
                 f"is on it..."
+            )
+        if state.watched:
+            return (
+                f"Watching {band}  -  sweep {state.passes}  -  "
+                f"{len(state.channels)} of {state.watched} heard, {state.busy} up "
+                f"now, {state.voices} with voices on them"
+                f"{self._held_note(state)}{note}"
             )
         return (
             f"Watching {band}  -  sweep {state.passes}  -  "
@@ -1002,22 +1300,24 @@ class DiscoverView(QWidget):
             key = int(round(channel.frequency_hz))
             card = self._activity.get(key)
             if card is None:
-                card = ActivityCard(channel)
-                card.listenRequested.connect(self.listenRequested.emit)
-                card.trunkRequested.connect(self.trunkRequested.emit)
+                card = ActivityCard(
+                    channel,
+                    name=results.known_name(
+                        channel.signal, self.bookmarks, self.history
+                    ),
+                )
+                self._connect(card)
                 card.holdRequested.connect(self.engine.monitor_hold)
                 card.releaseRequested.connect(self.engine.monitor_release)
                 card.skipRequested.connect(self.engine.monitor_skip)
                 card.resumeRequested.connect(self.engine.monitor_resume)
                 self._activity[key] = card
             wanted[key] = card
-        for key in [k for k in self._activity if k not in wanted]:
-            card = self._activity.pop(key)
-            self.list_layout.removeWidget(card)
+        gone = [self._activity.pop(k) for k in list(self._activity) if k not in wanted]
+        self.grid.set_cards([wanted[key] for key in order])
+        for card in gone:
             card.setParent(None)
             card.deleteLater()
-        for index, key in enumerate(order):
-            self.list_layout.insertWidget(index, wanted[key])
 
     def _update_empty_monitor(self, state: mon.MonitorState, any_shown: bool) -> None:
         """An empty monitor list has three causes, and they are not the same.
@@ -1039,6 +1339,12 @@ class DiscoverView(QWidget):
                 "Listening... nothing has been heard twice yet. A channel has "
                 "to come up in more than one sweep before it counts."
             )
+        elif state.watched:
+            self.empty.setText(
+                f"Nothing heard on {state.band_name} in {state.passes} sweeps. "
+                f"Most channels are quiet for long stretches - leave it running, "
+                f"or try turning the sensitivity up."
+            )
         else:
             self.empty.setText(
                 f"Nothing heard in {state.passes} sweeps of this band. Quiet "
@@ -1048,8 +1354,9 @@ class DiscoverView(QWidget):
         self.empty.setVisible(True)
 
     def _clear_activity(self) -> None:
-        for card in self._activity.values():
-            self.list_layout.removeWidget(card)
+        cards = list(self._activity.values())
+        self._keep_only(self._cards)
+        for card in cards:
             card.setParent(None)
             card.deleteLater()
         self._activity.clear()
@@ -1096,17 +1403,28 @@ class DiscoverView(QWidget):
                 f"Found {count} in {phrase}"
                 f"{self._hidden_note(update.signals)}. "
                 + (
-                    "Press Listen on any of them, or Open system on a control "
-                    "channel."
+                    "Click one to listen, or a control channel to open its "
+                    "system."
                     if control
-                    else "Press Listen on any of them."
+                    else "Click one to listen."
                 )
             )
         else:
-            self.status.setText(
-                f"Nothing found in {phrase}. Try turning the "
-                f"sensitivity up, or check the aerial is plugged in."
+            self.status.setText(f"Nothing found in {phrase}. {self._try_next()}")
+        self._update_empty()
+
+    def _try_next(self) -> str:
+        """What to try after an empty sweep, from what this level can reach.
+
+        Sensitivity is a Standard control, so telling somebody at Simple to
+        turn it up would send them looking for a control they do not have.
+        """
+        if self.level >= Level.STANDARD:
+            return (
+                "Try Include weak signals under Sensitivity, or check the "
+                "aerial is plugged in."
             )
+        return "Check the aerial is plugged in, or try another band."
 
     # -- the list ----------------------------------------------------------
 
@@ -1137,39 +1455,74 @@ class DiscoverView(QWidget):
         self._update_filters(kinds)
         self._clear()
         for signal in listed:
-            card = SignalCard(signal)
-            card.listenRequested.connect(self.listenRequested.emit)
-            card.trunkRequested.connect(self.trunkRequested.emit)
-            self.list_layout.insertWidget(self.list_layout.count() - 1, card)
+            card = SignalCard(
+                signal, name=results.known_name(signal, self.bookmarks, self.history)
+            )
+            self._connect(card)
             self._cards.append(card)
+        self.grid.set_cards(self._cards)
         self._update_empty()
-        # "Save these to my list" means what is on the screen, so a filtered
+        # "Save these to Bookmarks" means what is on the screen, so a filtered
         # list saves the filtered set - and it is reset rather than left
         # saying "Saved 12" over a different one.
         self.save_found.setEnabled(bool(listed))
-        self.save_found.setText("Save these to my list")
+        self.save_found.setText(f"{glyph('star')}  {SAVE_FOUND}")
+
+    def _connect(self, card: PickCard) -> None:
+        """What every card's click does, in either list."""
+        card.picked.connect(self._picked)
+        card.listenRequested.connect(self.listenRequested.emit)
+        card.trunkRequested.connect(self.trunkRequested.emit)
+        if self._selected_hz is not None:
+            card.set_selected(self._is_selected(card))
+
+    def _is_selected(self, card: PickCard) -> bool:
+        return (
+            self._selected_hz is not None
+            and abs(card.frequency_hz - self._selected_hz) <= results.MATCH_TOLERANCE_HZ
+        )
+
+    def _picked(self, frequency_hz: float) -> None:
+        """Mark the card a click came from, and unmark the last one."""
+        self._selected_hz = float(frequency_hz)
+        for card in (*self._cards, *self._activity.values()):
+            card.set_selected(self._is_selected(card))
 
     def _update_empty(self) -> None:
-        """An empty list has two quite different causes; say which one."""
+        """An empty list has several quite different causes; say which one.
+
+        And before anything has been asked of the screen at all, it is not
+        an empty list: it is the page explaining itself (`_intro`).
+        """
         held = results.hidden_count(self._signals, self._hidden)
+        nothing_ticked = self._expert and not self._targets()
+        intro = not self._asked and not self._cards
+        self.intro.setVisible(intro)
+        self._show_pins()
         if self._cards:
             self.empty.setVisible(False)
             return
         if held:
-            self.empty.setText(
+            text = (
                 f"All {held} found here are hidden. Turn one of the chips "
                 f"above back on to see them."
             )
-        elif self._expert and not self._targets():
-            self.empty.setText(
+        elif nothing_ticked:
+            text = (
                 "Nothing selected. Tick one or more ranges above, then press "
                 "Scan or Monitor."
             )
-        else:
-            self.empty.setText(
-                "Nothing found yet. Choose a band above and press Scan."
+        elif intro:
+            text = ""
+        elif self._running:
+            text = (
+                f"Listening across {self._target_phrase()}... A signal is listed "
+                f"once it has turned up in two sweeps."
             )
-        self.empty.setVisible(True)
+        else:
+            text = f"Nothing found in {self._target_phrase()}. {self._try_next()}"
+        self.empty.setText(text)
+        self.empty.setVisible(bool(text))
 
     def _hidden_note(self, signals: tuple[Signal, ...]) -> str:
         """", 83 hidden" - said out loud, every time, wherever a count is.
@@ -1182,12 +1535,16 @@ class DiscoverView(QWidget):
         return f"  -  {held} hidden" if held else ""
 
     def _clear(self) -> None:
-        for card in self._cards:
-            self.list_layout.removeWidget(card)
+        cards, self._cards = self._cards, []
+        self._keep_only(self._activity.values())
+        for card in cards:
             card.setParent(None)
             card.deleteLater()
-        self._cards.clear()
-        self.empty.setVisible(True)
+
+    def _keep_only(self, cards) -> None:
+        """Take every card out of the grid but these, in the order shown."""
+        keep = set(cards)
+        self.grid.set_cards([card for card in self.grid.cards if card in keep])
 
 
 __all__ = ["DiscoverView"]

@@ -19,9 +19,18 @@ runs its two network steps on a thread of its own, polled on the same timer.
 
 The names on the talkgroups are the user's, not the system's: it only ever
 sends numbers. They are kept per system in `core/talkgroups.py`, given here
-one at a time - Name on a card, or a double-click in Heard - or read in from
-a published list of the system, and handed to the engine so a recording's
-notes can say whose call it was.
+one at a time - the pencil on a card, or a double-click in Heard - or read in
+from a published list of the system, and handed to the engine so a
+recording's notes can say whose call it was.
+
+The page as redesigned (Amendment 27, step 5) is two bars and two panes. The
+system bar is which control channel and who it turned out to be; the calls
+bar is what plays - Play calls, Record calls, the hold and the skips - with
+one line saying what the voice is doing. Under them the calls being made are
+cards, in as many columns as the room allows, beside a side panel of tabs:
+Heard at every level, the system's own account of itself from Standard, and
+its raw messages at Expert. Before the first session the panes are the page
+explaining itself.
 """
 
 from __future__ import annotations
@@ -30,9 +39,10 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QRegularExpression, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QObject, QRegularExpression, Qt, QTimer, QUrl
 from PySide6.QtCore import Signal as QtSignal
 from PySide6.QtGui import (
+    QActionGroup,
     QColor,
     QDesktopServices,
     QFont,
@@ -41,7 +51,6 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
-    QComboBox,
     QDoubleSpinBox,
     QFileDialog,
     QFrame,
@@ -57,6 +66,8 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSplitter,
+    QStackedWidget,
+    QTabWidget,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -74,15 +85,23 @@ from ..decode.p25 import P25State, Site, Talkgroup
 from ..decode.p25follow import CONVERSATION_S, FollowPrefs
 from .learn import has
 from .levels import Level
-from .theme import C, qss
+from .theme import C, hover_text, qss, set_role
 from .widgets import panel
-from .widgets.help import HelpButton
+from .widgets.cardgrid import CardGrid
+from .widgets.elided import ElidedLabel
+from .widgets.flow import FlowLayout
+from .widgets.help import HelpButton, HelpLabel, label_for
+from .widgets.icons import glyph
 from .widgets.trunkcard import (
+    CALL_CARD_MIN_PX,
     HEARD_COLUMNS,
     HEARD_LEVELS,
+    HEARD_TIPS,
+    INTRO_TITLE,
     MAX_TALKGROUP,
     CallCard,
     CallLinger,
+    RecentSystem,
     decoder_text,
     heard_keys,
     heard_row,
@@ -90,14 +109,20 @@ from .widgets.trunkcard import (
     hold_state,
     import_text,
     install_prompt,
+    intro_paragraphs,
     log_line,
     mhz,
     name_prompt,
     names_text,
     patch_text,
     plan_text,
+    recent_entry,
+    recent_from_setting,
+    recent_text,
+    recent_to_setting,
     record_blocked,
     recording_text,
+    remember,
     site_number,
     site_text,
     sites_intro,
@@ -131,45 +156,58 @@ MIN_CONTROL_HZ = 25_000_000
 # second arrive on the busier local system, so this is a couple of minutes.
 LOG_LINES = 5_000
 SORT_ROLE = Qt.ItemDataRole.UserRole + 1
+# Whether a Heard row is drawn as held, skipped or neither, so its colour is
+# set once per change rather than five times a second.
+MARK_ROLE = Qt.ItemDataRole.UserRole + 2
 LAST_HEARD_COLUMN = 1
-# The page's opening paragraph is prose, and prose across a whole monitor is
-# a line the eye cannot get back from: about a hundred and twenty characters.
-INTRO_WIDTH = 760
-INTRO = (
-    "Police, fire and ambulance radio is mostly trunked: each call is handed "
-    "whichever frequency is free, so there is no one channel to tune to. "
-    "Instead, every call is announced on the system's control channel. This "
-    "screen reads it to show who is talking, and can follow the calls to play "
-    "them. While it runs, the station you were listening to goes quiet."
-)
+SUBTITLE = "Who is talking on the police, fire and public-service radio near you."
+# The explanation before the first session is at most this wide, as the
+# other pages' are: prose across a whole monitor is a line the eye cannot
+# get back from.
+INTRO_MAX_PX = 760
+# How many remembered systems the explanation offers as buttons. The Recent
+# menu beside the frequency box has all of them.
+INTRO_RECENT = 4
+# From this width the side panel is beside the calls rather than under them,
+# as the aircraft list is beside its map. Under them on a wide window, Heard
+# was a strip across 2,400 px with three columns at its left.
+SIDE_BY_SIDE_PX = 1100
+# The side panel's width beside the calls: a share of the page, held between
+# what Heard's columns need at Standard and what they can use.
+SIDE_SHARE = 0.36
+SIDE_PX = (520, 720)
+# What the call cards' column width is rounded up to; see `_fit_cards`.
+CARD_FIT_STEP_PX = 40
+# What the page opens at, calls over the side panel, on a narrow window.
+OPENING_SHARES = (0.55, 0.45)
+# Below this height the page drops its one-line subtitle: at 900 x 600, a page
+# of 540 px, it was a row of Heard, and by the second visit nobody is reading
+# it. A 1280 x 720 screen leaves about 580 and keeps it.
+SHORT_PAGE_PX = 560
+TAB_HEARD, TAB_SYSTEM, TAB_MESSAGES = 0, 1, 2
 
 VIEW_STYLE = qss("""
 QWidget#trunked { background: @bg; }
 QLabel#system { color: @text; font-size: 15px; font-weight: 600; }
-/* The two boxes along the top, drawn like the call cards under them. */
-QFrame#box {
-    background: @surface; border: 1px solid @line; border-radius: 10px;
-}
-QLabel#section { color: @text-3; font-size: 11px; font-weight: 700; }
 QLabel#detailText { color: @text-2; font-size: 12px; }
-QPushButton#listen {
-    background: @accent; color: @on-accent; border: 1px solid @accent;
-    padding: 6px 22px; font-weight: 600;
-}
-QPushButton#listen:hover { background: @accent-hover; border-color: @accent-hover; }
-QPushButton#voice {
-    color: @accent-text; border-color: @accent; padding: 6px 16px; font-weight: 600;
-}
-QPushButton#voice:checked { background: @accent; color: @on-accent; }
-QLabel#voiceStatus { color: @text; font-size: 12px; }
-QLabel#namesNote { color: @text-2; font-size: 12px; }
+QLabel#callsLine { color: @text; font-size: 12px; }
+QLabel#namesNote { color: @text-3; font-size: 12px; }
 /* The talkgroup being held, lit the way a playing call's card is. */
 QLineEdit[held="true"] {
     border-color: @accent; background: @accent-soft; color: @text; font-weight: 600;
 }
 QPlainTextEdit { color: @text-2; }
+/* Heard is a side panel: the application's header padding, less a little,
+   so six columns fit beside a name still long enough to read. */
+QTreeWidget#heard QHeaderView::section { padding: 6px 5px; }
 QWidget#callList, QWidget#details { background: @bg; }
 """)
+
+
+def side_panel_px(width: int) -> int:
+    """How wide the side panel is beside the calls, on a page `width` across."""
+    low, high = SIDE_PX
+    return int(max(low, min(high, round(width * SIDE_SHARE))))
 
 
 class _Item(QTreeWidgetItem):
@@ -184,14 +222,15 @@ class _Item(QTreeWidgetItem):
         return mine < theirs
 
 
-def _section(text: str) -> QLabel:
+def _eyebrow(text: str) -> QLabel:
+    """A small capitals heading: Qt's stylesheets cannot capitalise."""
     label = QLabel(text.upper())
-    label.setObjectName("section")
+    set_role(label, "eyebrow")
     return label
 
 
-def _section_row(label: QLabel, button: QWidget | None) -> QWidget:
-    """A section heading with its question mark, if there is one, beside it."""
+def _heading_row(label: QLabel, button: QWidget | None) -> QWidget:
+    """A heading with its question mark, if there is one, beside it."""
     row = QWidget()
     layout = QHBoxLayout(row)
     layout.setContentsMargins(0, 0, 0, 0)
@@ -223,6 +262,7 @@ class TrunkView(QWidget):
         settings: Settings | None = None,
         talkgroups: TalkgroupBook | None = None,
         parent: QWidget | None = None,
+        installer: Installer | None = None,
     ) -> None:
         super().__init__(parent)
         self.engine = engine
@@ -236,7 +276,7 @@ class TrunkView(QWidget):
         # The names the engine was last handed, by system and revision, so
         # they cross to the DSP thread once per change rather than per update.
         self._sent_names: tuple[str | None, int] | None = None
-        # Until when the line beside Import says how an import went.
+        # Until when the line beside Heard says how an import went.
         self._names_note_until = 0.0
         self.level = level
         self._cards: dict[tuple[str, int], CallCard] = {}
@@ -250,11 +290,22 @@ class TrunkView(QWidget):
         # each update appends only what is new. A new session starts its
         # clock at zero, which is how a move to another site is noticed.
         self._logged_until = -1.0
-        # The voice. Which calls to play is the user's choice for this sitting
-        # and is held here as well as on the engine, so a button pressed twice
-        # between two updates toggles rather than repeating itself.
-        self.installer = Installer()
+        # The voice decoder's installer. Handed in by a test, so the page's
+        # tests never depend on what this machine has downloaded.
+        self.installer = installer if installer is not None else Installer()
+        # Which calls to play is the user's choice, held here as well as on
+        # the engine, so a button pressed twice between two updates toggles
+        # rather than repeating itself. Play calls is remembered between
+        # sittings where the decoder is installed (Amendment 27) - and held
+        # here only, until Listen: handing it to the engine lifts the launch
+        # silence, and remembering a choice is not making it again.
         self._prefs = engine.trunk_follow
+        if (
+            not self._prefs.enabled
+            and self._remembered_play()
+            and self.installer.state.installed is not None
+        ):
+            self._prefs = replace(self._prefs, enabled=True)
         # True while the confirmation is open: the timer keeps firing under a
         # modal dialog, and must not open a second one.
         self._asking = False
@@ -277,6 +328,19 @@ class TrunkView(QWidget):
         # Until when Record calls shows what it was clicked to; see
         # `RECORD_ASKED_S`.
         self._record_asked_until = 0.0
+        # The control channels read before, newest first, and who each was.
+        self._recent: tuple[RecentSystem, ...] = recent_from_setting(
+            None if settings is None else settings.get("trunk_recent")
+        )
+        # Whether a session has been asked for in this sitting. Until then
+        # the page is its explanation; afterwards the lists stay, stopped or
+        # not, because what they hold is what was read.
+        self._started = False
+        # Whether the lists are showing rather than the explanation. Hold and
+        # Record calls wait for them: before a session there is nothing to
+        # hold or record, and Play calls and Set up voice are enough to read.
+        self._lists = False
+        self._side_by_side: bool | None = None
 
         self._build()
         self.set_level(level)
@@ -294,227 +358,68 @@ class TrunkView(QWidget):
         outer.setContentsMargins(20, 16, 20, 16)
         outer.setSpacing(10)
 
+        # A title and one line. The paragraph the page used to open with is
+        # its empty state now (`_intro`), read once rather than every visit.
+        header = QVBoxLayout()
+        header.setSpacing(2)
         heading = QLabel("Trunked radio")
-        heading.setObjectName("heading")
-        outer.addWidget(_section_row(heading, self._help(topic="trunked")))
-        subheading = QLabel(INTRO)
-        subheading.setObjectName("subheading")
-        subheading.setWordWrap(True)
-        subheading.setMaximumWidth(INTRO_WIDTH)
-        outer.addWidget(subheading)
+        set_role(heading, "title")
+        header.addWidget(_heading_row(heading, self._help(topic="trunked")))
+        self.subheading = QLabel(SUBTITLE)
+        set_role(self.subheading, "subtitle")
+        self.subheading.setWordWrap(True)
+        header.addWidget(self.subheading)
+        outer.addLayout(header)
 
-        # The two things a person does on this page, each in a box of its own
-        # with everything it says inside it: which system to read, and whether
-        # to play its calls. Side by side, so neither line of words runs the
-        # width of the screen.
-        boxes = QHBoxLayout()
-        boxes.setSpacing(12)
-        boxes.addWidget(self._build_control(), 1)
-        boxes.addWidget(self._build_voice(), 1)
+        outer.addLayout(self._build_system_bar())
+        # A line of its own across the page rather than beside the system's
+        # name, where a small window left it a few words before the "…".
+        self.status = ElidedLabel("")
+        self.status.setObjectName("status")
+        outer.addWidget(self.status)
+        outer.addWidget(self._build_calls_bar())
 
-        # -- the calls and the ledger, on the left ------------------------
-        talking = QWidget()
-        talking_layout = QVBoxLayout(talking)
-        talking_layout.setContentsMargins(0, 0, 0, 0)
-        talking_layout.setSpacing(6)
-        talking_layout.addWidget(
-            _section_row(_section("Talking now"), self._help(topic="talkgroups"))
-        )
-        self.call_area = QScrollArea()
-        self.call_area.setWidgetResizable(True)
-        self.call_area.viewport().setAutoFillBackground(True)
-        palette = self.call_area.viewport().palette()
-        palette.setColor(self.call_area.viewport().backgroundRole(), QColor(C.BG))
-        self.call_area.viewport().setPalette(palette)
-        holder = QWidget()
-        holder.setObjectName("callList")
-        self.call_layout = QVBoxLayout(holder)
-        self.call_layout.setContentsMargins(0, 0, 8, 0)
-        self.call_layout.setSpacing(6)
-        self.empty = QLabel(talking_placeholder(None, False))
-        self.empty.setObjectName("empty")
-        self.empty.setWordWrap(True)
-        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.call_layout.addWidget(self.empty)
-        self.call_layout.addStretch(1)
-        self.call_area.setWidget(holder)
-        talking_layout.addWidget(self.call_area, 1)
-
-        heard = QWidget()
-        heard_layout = QVBoxLayout(heard)
-        heard_layout.setContentsMargins(0, 0, 0, 0)
-        heard_layout.setSpacing(6)
-        heard_layout.addWidget(self._build_heard_heading())
-        self.heard = QTreeWidget()
-        self.heard.setColumnCount(len(HEARD_COLUMNS))
-        self.heard.setHeaderLabels(list(HEARD_COLUMNS))
-        self.heard.setAlternatingRowColors(True)
-        self.heard.setRootIsDecorated(False)
-        self.heard.setSelectionMode(QTreeWidget.SelectionMode.NoSelection)
-        header = self.heard.header()
-        fit = QHeaderView.ResizeMode.ResizeToContents
-        for column in range(len(HEARD_COLUMNS) - 1):
-            header.setSectionResizeMode(column, fit)
-        header.setSectionResizeMode(
-            len(HEARD_COLUMNS) - 1, QHeaderView.ResizeMode.Stretch
-        )
-        header.setSortIndicatorShown(True)
-        header.setSectionsClickable(True)
-        # Most recently heard first, the way Monitor's list leads with what
-        # is busy: the ledger is for "who was that a moment ago".
-        header.setSortIndicator(LAST_HEARD_COLUMN, Qt.SortOrder.AscendingOrder)
-        self.heard.setSortingEnabled(True)
-        # Naming in place: a double-click on a row, or the row's own menu.
-        self.heard.itemDoubleClicked.connect(self._heard_double_clicked)
-        self.heard.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.heard.customContextMenuRequested.connect(self._heard_menu)
-        heard_layout.addWidget(self.heard, 1)
-
-        left = QSplitter(Qt.Orientation.Vertical)
-        left.addWidget(talking)
-        left.addWidget(heard)
-        left.setChildrenCollapsible(False)
-        # Stated, for the reason the aircraft screen gives: an empty list
-        # hints at nothing and would open as a strip.
-        left.setSizes([600, 400])
-
-        # -- what the system says about itself, on the right --------------
-        self.details = QWidget()
-        self.details.setObjectName("details")
-        details = QVBoxLayout(self.details)
-        details.setContentsMargins(8, 0, 0, 0)
-        details.setSpacing(6)
-        # At the head of the column, level with the two boxes on the left,
-        # and drawn like them: it is a thing a person does on this page, and
-        # what follows it is the system's account of itself.
-        details.addWidget(self._build_recording())
-        details.addSpacing(6)
-        details.addWidget(
-            _section_row(
-                _section("Neighbouring sites"), self._help(topic="trunked-sites")
-            )
-        )
-        self.sites_intro = _detail()
-        details.addWidget(self.sites_intro)
-        self.sites_box = QWidget()
-        # A grid, so every Go there sits just after the widest name in one
-        # straight column, rather than at the far edge of a wide column with
-        # half a screen between each button and the site it goes to.
-        self.sites_layout = QGridLayout(self.sites_box)
-        self.sites_layout.setContentsMargins(0, 0, 0, 0)
-        self.sites_layout.setHorizontalSpacing(16)
-        self.sites_layout.setVerticalSpacing(4)
-        self.sites_layout.setColumnStretch(2, 1)
-        details.addWidget(self.sites_box)
-        self.no_sites = _detail()
-        self.no_sites.setText("None named yet.")
-        details.addWidget(self.no_sites)
-        details.addWidget(
-            _section_row(
-                _section("Standby control channels"),
-                self._help(topic="trunked-sites"),
-            )
-        )
-        self.standby = _detail()
-        self.standby.setToolTip(
-            "Spare frequencies this site can move its control channel to. If the "
-            "one being read goes quiet, this page tries these by itself."
-        )
-        details.addWidget(self.standby)
-        details.addWidget(
-            _section_row(_section("Patched talkgroups"), self._help(topic="talkgroups"))
-        )
-        self.patches = _detail()
-        details.addWidget(self.patches)
-        self.plan_heading = _section("Channel plans")
-        details.addWidget(self.plan_heading)
-        self.plans = _detail()
-        details.addWidget(self.plans)
-        self.log_heading = _section("Control messages")
-        details.addWidget(self.log_heading)
-        self.log = QPlainTextEdit()
-        self.log.setReadOnly(True)
-        self.log.setMaximumBlockCount(LOG_LINES)
-        self.log.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
-        mono = QFont("Consolas")
-        mono.setStyleHint(QFont.StyleHint.Monospace)
-        mono.setPointSize(9)
-        self.log.setFont(mono)
-        details.addWidget(self.log, 1)
-        self.details_spacer = QWidget()
-        details.addWidget(self.details_spacer, 1)
-        detail_area = QScrollArea()
-        detail_area.setWidgetResizable(True)
-        # Everything in the column wraps, and the log scrolls by itself, so a
-        # sideways scroll bar here would only ever scroll a few pixels of
-        # margin back and forth.
-        detail_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        detail_area.setWidget(self.details)
-        self.detail_area = detail_area
+        # The explanation until the first session; the calls and the side
+        # panel after it.
+        self.body = QStackedWidget()
+        intro_page = QWidget()
+        intro_row = QHBoxLayout(intro_page)
+        intro_row.setContentsMargins(0, 4, 0, 0)
+        # Centred between two stretches rather than by an alignment flag, for
+        # the reason Discover found: a box that aligns an item measures its
+        # wrapped text at the whole row's width.
+        intro_row.addStretch(1)
+        self.intro = self._build_intro()
+        intro_row.addWidget(self.intro, 0, Qt.AlignmentFlag.AlignTop)
+        intro_row.addStretch(1)
+        intro_page.installEventFilter(self)
+        self._intro_page = intro_page
+        # Scrolled rather than squeezed: with systems to read again it is
+        # taller than a 900 x 600 window has room for, and a layout out of
+        # room draws its buttons over one another.
+        intro_area = QScrollArea()
+        intro_area.setWidgetResizable(True)
+        intro_area.setFrameShape(QFrame.Shape.NoFrame)
+        intro_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._paint_viewport(intro_area)
+        intro_area.setWidget(intro_page)
+        self.body.addWidget(intro_area)
 
         self.split = QSplitter(Qt.Orientation.Horizontal)
-        # The boxes head the left column rather than the page, so they line
-        # up with the lists under them and the system's own account on the
-        # right gets the full height its neighbours need.
-        column = QWidget()
-        column_layout = QVBoxLayout(column)
-        column_layout.setContentsMargins(0, 0, 0, 0)
-        column_layout.setSpacing(10)
-        column_layout.addLayout(boxes)
-        column_layout.addWidget(left, 1)
-        self.split.addWidget(column)
-        self.split.addWidget(detail_area)
+        self.split.addWidget(self._build_calls())
+        self.split.addWidget(self._build_side())
         self.split.setChildrenCollapsible(False)
-        self.split.setSizes([640, 400])
-        outer.addWidget(self.split, 1)
+        # Once the handle is dragged the side panel is the user's width; until
+        # then it follows the window's.
+        self._side_dragged = False
+        self.split.splitterMoved.connect(self._side_moved)
+        self.body.addWidget(self.split)
+        outer.addWidget(self.body, 1)
 
-    def _build_heard_heading(self) -> QWidget:
-        """Heard, its question mark, and from Standard the list of names.
-
-        Import and Export are about a whole published list of the system,
-        which is a Standard thing to have gone looking for; naming one
-        talkgroup is at every level, on its card and on its row here.
-        """
-        row = QWidget()
-        layout = QHBoxLayout(row)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
-        layout.addWidget(_section("Heard"))
-        button = self._help(topic="talkgroups")
-        if button is not None:
-            layout.addWidget(button)
-        layout.addStretch(1)
-        self.names_note = QLabel("")
-        self.names_note.setObjectName("namesNote")
-        layout.addWidget(self.names_note)
-        layout.addSpacing(6)
-        self.import_names = QPushButton("Import names...")
-        self.import_names.setObjectName("minor")
-        self.import_names.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.import_names.clicked.connect(self._import_clicked)
-        layout.addWidget(self.import_names)
-        self.export_names = QPushButton("Export names...")
-        self.export_names.setObjectName("minor")
-        self.export_names.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.export_names.clicked.connect(self._export_clicked)
-        layout.addWidget(self.export_names)
-        return row
-
-    def _box(self, title: str, topic: str) -> tuple[QFrame, QVBoxLayout]:
-        """One of the boxes along the top: a heading with its question mark."""
-        box = QFrame()
-        box.setObjectName("box")
-        layout = QVBoxLayout(box)
-        layout.setContentsMargins(14, 10, 14, 12)
-        layout.setSpacing(8)
-        layout.addWidget(_section_row(_section(title), self._help(topic=topic)))
-        return box, layout
-
-    def _build_control(self) -> QFrame:
-        """Which system to read, who it turned out to be, and how well it reads."""
-        box, layout = self._box("Control channel", topic="control-channel")
+    def _build_system_bar(self) -> QHBoxLayout:
+        """Which control channel, the way back to one read before, and who it is."""
         row = QHBoxLayout()
-        row.setSpacing(10)
+        row.setSpacing(8)
         self.frequency = QDoubleSpinBox()
         self.frequency.setDecimals(5)
         self.frequency.setRange(MIN_CONTROL_HZ / 1e6, MAX_TUNE_HZ / 1e6)
@@ -524,15 +429,30 @@ class TrunkView(QWidget):
         self.frequency.setKeyboardTracking(False)
         self.frequency.setMinimumWidth(150)
         self.frequency.setValue(self._remembered_hz() / 1e6)
-        self.frequency.setToolTip(
+        self.frequency.setToolTip(hover_text(
             "The control channel of the system to read: the one frequency of a "
             "trunked system that transmits all the time."
-        )
+        ))
         self.frequency.lineEdit().returnPressed.connect(self._entered)
         panel.guard_wheel(self.frequency)
         row.addWidget(self.frequency)
+        # What a control channel is, beside the box that asks for one.
+        frequency_help = self._help(topic="control-channel")
+        if frequency_help is not None:
+            row.addWidget(frequency_help)
+
+        # Every control channel read before, by who it turned out to be. The
+        # menu is filled as it opens, so it reads at the level of the moment.
+        self.recent_button = QPushButton(f"{glyph('history')}  Recent  {glyph('down')}")
+        self.recent_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.recent_button.setToolTip("Read a control channel you have read before.")
+        self.recent_menu = QMenu(self.recent_button)
+        self.recent_menu.aboutToShow.connect(self._fill_recent_menu)
+        self.recent_button.setMenu(self.recent_menu)
+        row.addWidget(self.recent_button)
+
         self.listen_button = QPushButton("Listen")
-        self.listen_button.setObjectName("listen")
+        set_role(self.listen_button, "primary")
         self.listen_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.listen_button.clicked.connect(self._listen_clicked)
         row.addWidget(self.listen_button)
@@ -540,77 +460,123 @@ class TrunkView(QWidget):
         # hear, and then the frequency it came from is gone from the box. This
         # is the way back, for as long as there is somewhere to go back to.
         self.back_button = QPushButton("")
-        self.back_button.setObjectName("minor")
         self.back_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.back_button.clicked.connect(self._go_back)
         self.back_button.setVisible(False)
         row.addWidget(self.back_button)
-        row.addStretch(1)
-        layout.addLayout(row)
+        row.addSpacing(10)
 
-        self.system = QLabel("")
+        self.system = ElidedLabel("")
         self.system.setObjectName("system")
-        self.system.setWordWrap(True)
-        self.system.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.system.setVisible(False)
-        layout.addWidget(self.system)
-        self.status = QLabel("")
-        self.status.setObjectName("status")
-        self.status.setWordWrap(True)
-        self.status.setVisible(False)
-        layout.addWidget(self.status)
-        layout.addStretch(1)
-        return box
+        row.addWidget(self.system, 1)
+        return row
 
-    def _build_voice(self) -> QFrame:
-        """The voice: set up, play, what it is doing, and at Standard its upkeep."""
-        box, layout = self._box("Voice", topic="trunked-voice")
-        row = QHBoxLayout()
-        row.setSpacing(10)
-        self.setup_voice = QPushButton("Set up voice...")
-        self.setup_voice.setObjectName("voice")
+    def _build_calls_bar(self) -> QFrame:
+        """What plays: the voice, recording, the hold and the skips, and one line.
+
+        Buttons on the left and the hold on the right of one row, which
+        wraps under them on a window too narrow for both; then the line
+        saying what the voice is doing; then, only while there is something
+        to undo, what is skipped and what is being recorded.
+        """
+        bar = QFrame()
+        set_role(bar, "panel")
+        self.calls_bar = bar
+        layout = QVBoxLayout(bar)
+        layout.setContentsMargins(14, 10, 14, 10)
+        layout.setSpacing(6)
+
+        holder = QWidget()
+        row = FlowLayout(holder, spacing=8, push_last=True)
+        self.setup_voice = QPushButton(f"{glyph('download')}  Set up voice...")
         self.setup_voice.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setup_voice.setToolTip(
+        self.setup_voice.setToolTip(hover_text(
             "Fetch the voice decoder this page needs to play calls. It says what "
             "it will download, and asks, before fetching anything."
-        )
+        ))
         self.setup_voice.clicked.connect(self._setup_clicked)
         row.addWidget(self.setup_voice)
-        self.play_calls = QPushButton("Play calls")
-        self.play_calls.setObjectName("voice")
+        self.cancel_install = QPushButton("Cancel")
+        self.cancel_install.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.cancel_install.clicked.connect(lambda: self.installer.cancel())
+        row.addWidget(self.cancel_install)
+        # A toggle that looks like one - lit when on, its speaker crossed out
+        # when off - rather than a second accent button beside Listen, which
+        # made "the main thing to press" and "switched on" the same picture.
+        self.play_calls = QPushButton()
         self.play_calls.setCheckable(True)
         self.play_calls.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.play_calls.setToolTip(
+        self.play_calls.setToolTip(hover_text(
             "Follow each call that is in the clear and play it. The radio leaves "
-            "the control channel for the length of each one."
-        )
+            "the control channel for the length of each one, so a call that "
+            "starts meanwhile is listed when it comes back."
+        ))
         self.play_calls.clicked.connect(self._play_clicked)
         row.addWidget(self.play_calls)
-        self.cancel_install = QPushButton("Cancel")
-        self.cancel_install.setObjectName("minor")
-        self.cancel_install.clicked.connect(self.installer.cancel)
-        row.addWidget(self.cancel_install)
-        row.addStretch(1)
-        layout.addLayout(row)
+        self.record_button = QPushButton(f"{glyph('record')}  Record calls")
+        self.record_button.setCheckable(True)
+        self.record_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.record_button.clicked.connect(self._record_clicked)
+        row.addWidget(self.record_button)
+        self.record_options = self._build_record_options()
+        row.addWidget(self.record_options)
+        # How the calls are followed and why one may not play, at every level.
+        voice_help = self._help(topic="trunked-voice")
+        if voice_help is not None:
+            row.addWidget(voice_help)
+        # The hold in a slot that is always there: the row keeps its last item
+        # at the right, and with the hold hidden that was the question mark.
+        slot = QWidget()
+        slot_layout = QHBoxLayout(slot)
+        slot_layout.setContentsMargins(0, 0, 0, 0)
+        slot_layout.addWidget(self._build_hold())
+        row.addWidget(slot)
+        layout.addWidget(holder)
+
         self.voice_status = QLabel("")
-        self.voice_status.setObjectName("voiceStatus")
+        self.voice_status.setObjectName("callsLine")
         self.voice_status.setWordWrap(True)
         self.voice_status.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
         layout.addWidget(self.voice_status)
 
-        # The hold: typed in here by number, for one looked up in a published
-        # list of the system, and shown here lit however it was set - a card's
-        # Hold puts its number in the field - with Stop holding beside it. The
-        # buttons on a call's card go with the call, so without this a hold
-        # would outlive the only thing that could release it.
+        # What is skipped, beside the button that undoes it, and what is being
+        # recorded. The button leads its own sentence, so the two stay
+        # together however the words wrap.
+        self.extra_row = QWidget()
+        extra = QHBoxLayout(self.extra_row)
+        extra.setContentsMargins(0, 0, 0, 0)
+        extra.setSpacing(10)
+        self.stop_skipping = QPushButton("Stop skipping")
+        self.stop_skipping.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.stop_skipping.setToolTip("Play the talkgroups you skipped again.")
+        self.stop_skipping.clicked.connect(self._stop_skipping)
+        extra.addWidget(self.stop_skipping)
+        self.skipped_label = ElidedLabel("")
+        self.skipped_label.setObjectName("callsLine")
+        extra.addWidget(self.skipped_label, 1)
+        self.record_status = ElidedLabel("")
+        self.record_status.setObjectName("status")
+        extra.addWidget(self.record_status, 1)
+        self.extra_row.setVisible(False)
+        layout.addWidget(self.extra_row)
+        return bar
+
+    def _build_hold(self) -> QWidget:
+        """The hold: typed in by number, and shown lit however it was set.
+
+        For one looked up in a published list of the system. A card's Hold
+        puts its number in the field, with Stop holding beside it: the
+        buttons on a call's card go with the call, so without this a hold
+        would outlive the only thing that could release it.
+        """
         self.hold_row = QWidget()
         hold = QHBoxLayout(self.hold_row)
         hold.setContentsMargins(0, 0, 0, 0)
         hold.setSpacing(8)
         self.hold_caption = QLabel("Hold a talkgroup:")
-        self.hold_caption.setObjectName("voiceStatus")
+        self.hold_caption.setObjectName("callsLine")
         # As wide as the longer of its two wordings, so the field does not
         # shift sideways when a hold is set or let go.
         caption_font = QFont(self.hold_caption.font())
@@ -644,14 +610,11 @@ class TrunkView(QWidget):
         self.hold_entry.returnPressed.connect(self._hold_typed)
         hold.addWidget(self.hold_entry)
         self.hold_button = QPushButton("Hold")
-        self.hold_button.setObjectName("minor")
         self.hold_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.hold_button.setEnabled(False)
         self.hold_button.clicked.connect(self._hold_clicked)
         hold.addWidget(self.hold_button)
-        hold.addStretch(1)
         self.hold_row.setVisible(False)
-        layout.addWidget(self.hold_row)
         # The hold the field was last filled from, so it is filled once per
         # change of hold rather than over the user's typing five times a
         # second. A sentinel, because None is a hold too: no hold.
@@ -662,146 +625,373 @@ class TrunkView(QWidget):
         app = QApplication.instance()
         if app is not None:
             app.focusChanged.connect(self._focus_changed)
+        return self.hold_row
 
-        # What is skipped, for as long as it stands, beside the button that
-        # undoes it. The button leads its own sentence, so the two stay
-        # together however the words wrap.
-        self.stop_skipping = QPushButton("Stop skipping")
-        self.stop_skipping.setToolTip("Play the talkgroups you skipped again.")
-        self.stop_skipping.clicked.connect(self._stop_skipping)
-        self.skipped_row, self.skipped_label = self._choice_row(self.stop_skipping)
-        layout.addWidget(self.skipped_row)
-        layout.addStretch(1)
+    def _build_record_options(self) -> QPushButton:
+        """How calls are recorded and where, in a menu beside Record calls.
 
-        # The upkeep, kept to the foot of the box: which decoder, and the two
-        # buttons somebody needs once a month rather than once a call.
-        self.voice_footer = QWidget()
-        footer = QHBoxLayout(self.voice_footer)
-        footer.setContentsMargins(0, 4, 0, 0)
-        footer.setSpacing(8)
-        self.decoder = QLabel("")
-        self.decoder.setObjectName("status")
-        self.decoder.setWordWrap(True)
-        footer.addWidget(self.decoder, 1)
-        self.update_voice = QPushButton("Check for update")
-        self.update_voice.setObjectName("minor")
-        self.update_voice.setToolTip(
-            "Ask whether a newer voice decoder has been released."
-        )
-        self.update_voice.clicked.connect(self._update_clicked)
-        footer.addWidget(self.update_voice, 0, Qt.AlignmentFlag.AlignBottom)
-        self.remove_voice = QPushButton("Remove")
-        self.remove_voice.setObjectName("minor")
-        self.remove_voice.clicked.connect(self._remove_clicked)
-        footer.addWidget(self.remove_voice, 0, Qt.AlignmentFlag.AlignBottom)
-        self.voice_footer.setVisible(False)
-        layout.addWidget(self.voice_footer)
-        return box
-
-    def _build_recording(self) -> QFrame:
-        """Recording calls: the basic half of the listening screen's Recording section.
-
-        Record, where the files go, which format, and when to stop - and
-        two things left out on purpose. How long one file may run: a file
-        here is one talkgroup's conversation, over long before any cap. And
-        the hang time, which is the follower's own reply window, so a reply
-        lands in the file of the call it answers. It is Standard's, like the
-        section it comes from, which is where the column it heads begins.
+        The basic half of the listening screen's Recording section, which
+        used to be a box heading the system's column: the format, when to
+        stop, and the folder. Two things are left out on purpose. How long
+        one file may run: a file here is one talkgroup's conversation, over
+        long before any cap. And the hang time, which is the follower's own
+        reply window, so a reply lands in the file of the call it answers.
         """
-        box, layout = self._box("Recording", topic="recording")
-        row = QHBoxLayout()
-        row.setSpacing(10)
-        self.record_button = QPushButton("Record calls")
-        self.record_button.setObjectName("voice")
-        self.record_button.setCheckable(True)
-        self.record_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.record_button.clicked.connect(self._record_clicked)
-        row.addWidget(self.record_button)
-        self.record_folder = QPushButton("Open recording folder")
-        self.record_folder.setObjectName("minor")
-        self.record_folder.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.record_folder.setToolTip(
+        button = QPushButton(glyph("down"))
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.setToolTip("How calls are recorded, and the folder they go in.")
+        menu = QMenu(button)
+        self.format_menu = menu.addMenu("Save as")
+        self.format_group = self._choice_group(
+            self.format_menu, repro.FORMAT_CHOICES, "trunk_record_format"
+        )
+        self.limit_menu = menu.addMenu("Stop after")
+        self.limit_group = self._choice_group(
+            self.limit_menu, repro.SESSION_LIMIT_CHOICES, "trunk_record_session_minutes"
+        )
+        menu.addSeparator()
+        self.open_folder_action = menu.addAction(
+            f"{glyph('folder')}  Open recording folder", self._open_recording_folder
+        )
+        self.open_folder_action.setToolTip(hover_text(
             "Show the recordings and their notes in a folder window. They are "
             "listed on the Recordings screen too, which can take the silence "
             "between calls out."
-        )
-        self.record_folder.clicked.connect(self._open_recording_folder)
-        row.addWidget(self.record_folder)
-        row.addStretch(1)
-        layout.addLayout(row)
+        ))
+        button.setMenu(menu)
+        self._show_record_choices()
+        return button
 
-        options = QGridLayout()
-        options.setContentsMargins(0, 0, 0, 0)
-        options.setHorizontalSpacing(10)
-        options.setVerticalSpacing(6)
-        self.record_format = QComboBox()
-        for caption, value in repro.FORMAT_CHOICES:
-            self.record_format.addItem(caption, value)
-        self.record_format.setToolTip(
-            "Compressed files are about a fifth the size. Raw files are exactly "
-            "what was played, which is what you want if you are going to measure "
-            "them."
-        )
-        self.record_limit = QComboBox()
-        for caption, minutes in repro.SESSION_LIMIT_CHOICES:
-            self.record_limit.addItem(caption, minutes)
-        self.record_limit.setToolTip(
-            "How long to go on recording before switching itself off."
-        )
-        for line, (caption, combo, key) in enumerate(
-            (
-                ("Save as", self.record_format, "trunk_record_format"),
-                ("Stop after", self.record_limit, "trunk_record_session_minutes"),
-            )
-        ):
-            self._remember_choice(combo, key)
-            combo.activated.connect(self._record_settings_changed)
-            # The column scrolls, and a drop-down the wheel was only passing
-            # over must not change.
-            panel.guard_wheel(combo)
-            label = QLabel(caption)
-            label.setObjectName("voiceStatus")
-            options.addWidget(label, line, 0)
-            options.addWidget(combo, line, 1)
-        options.setColumnStretch(2, 1)
-        layout.addLayout(options)
+    def _choice_group(self, menu: QMenu, choices, key: str) -> QActionGroup:
+        """One of the record menu's lists: one ticked, the remembered one if any."""
+        group = QActionGroup(menu)
+        group.setExclusive(True)
+        for caption, value in choices:
+            action = menu.addAction(caption)
+            action.setCheckable(True)
+            action.setData(value)
+            group.addAction(action)
+        actions = group.actions()
+        chosen = self._remembered_choice(actions, key)
+        (chosen or actions[0]).setChecked(True)
+        group.triggered.connect(self._record_settings_changed)
+        return group
 
-        self.record_status = QLabel("")
-        self.record_status.setObjectName("voiceStatus")
-        self.record_status.setWordWrap(True)
-        self.record_status.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
-        )
-        layout.addWidget(self.record_status)
-        return box
-
-    def _remember_choice(self, combo: QComboBox, key: str) -> None:
-        """Open a drop-down on what was chosen last time, if it still offers that."""
+    def _remembered_choice(self, actions, key: str):
+        """The action for what was chosen last time, if it is still offered."""
         if self.settings is None:
-            return
+            return None
         value = self.settings.get(key)
-        index = combo.findData(value)
-        if index < 0 and isinstance(value, str) and value.isdigit():
-            index = combo.findData(int(value))
-        if index >= 0:
-            combo.setCurrentIndex(index)
+        for action in actions:
+            data = action.data()
+            if data == value or (
+                isinstance(value, str) and value.isdigit() and data == int(value)
+            ):
+                return action
+        return None
+
+    def _show_record_choices(self) -> None:
+        """Each list's heading says what is chosen, so the menu answers at a glance."""
+        for menu, group, caption in (
+            (self.format_menu, self.format_group, "Save as"),
+            (self.limit_menu, self.limit_group, "Stop after"),
+        ):
+            chosen = group.checkedAction()
+            menu.setTitle(f"{caption}: {chosen.text()}" if chosen else caption)
+
+    def _build_intro(self) -> QFrame:
+        """What the page is for, shown where the calls will be.
+
+        What its heading used to say on every visit, said once before the
+        first session: what trunking is, where a control channel is found,
+        and that the station goes quiet. And the systems read before, as
+        buttons, so a second visit is one press.
+        """
+        intro = QFrame()
+        set_role(intro, "panel")
+        layout = QVBoxLayout(intro)
+        layout.setContentsMargins(24, 20, 24, 22)
+        layout.setSpacing(10)
+        title = QLabel(INTRO_TITLE)
+        set_role(title, "heading")
+        layout.addWidget(title)
+        self.intro_body: list[QLabel] = []
+        for _ in intro_paragraphs(Level.SIMPLE):
+            body = QLabel("")
+            set_role(body, "body")
+            body.setWordWrap(True)
+            layout.addWidget(body)
+            self.intro_body.append(body)
+        self.intro_recent = QWidget()
+        recent = QVBoxLayout(self.intro_recent)
+        recent.setContentsMargins(0, 6, 0, 0)
+        recent.setSpacing(6)
+        recent.addWidget(_eyebrow("Read again"))
+        self.intro_recent_layout = recent
+        layout.addWidget(self.intro_recent)
+        link = label_for("More about trunked radio", topic="trunked")
+        if isinstance(link, HelpLabel):
+            link.helpRequested.connect(self.helpRequested.emit)
+        layout.addWidget(link, 0, Qt.AlignmentFlag.AlignLeft)
+        return intro
+
+    def _build_calls(self) -> QWidget:
+        """Talking now: a card per call, in as many columns as the room allows."""
+        column = QWidget()
+        layout = QVBoxLayout(column)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        layout.addWidget(
+            _heading_row(_eyebrow("Talking now"), self._help(topic="talkgroups"))
+        )
+        self.call_area = QScrollArea()
+        self.call_area.setWidgetResizable(True)
+        self.call_area.setFrameShape(QFrame.Shape.NoFrame)
+        self.call_area.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self._paint_viewport(self.call_area)
+        holder = QWidget()
+        holder.setObjectName("callList")
+        self.call_layout = QVBoxLayout(holder)
+        self.call_layout.setContentsMargins(0, 0, 8, 0)
+        self.call_layout.setSpacing(6)
+        self.empty = QLabel(talking_placeholder(None, False))
+        set_role(self.empty, "empty")
+        self.empty.setWordWrap(True)
+        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.call_layout.addWidget(self.empty)
+        self.grid = CardGrid(card_min=CALL_CARD_MIN_PX)
+        self.call_layout.addWidget(self.grid)
+        self.call_layout.addStretch(1)
+        self.call_area.setWidget(holder)
+        layout.addWidget(self.call_area, 1)
+        return column
+
+    def _build_side(self) -> QTabWidget:
+        """Heard at every level; the system's account and its messages above."""
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+        self.tabs.setMinimumWidth(320)
+        self.tabs.addTab(self._build_heard(), "Heard")
+        self.tabs.addTab(self._build_system(), "System")
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMaximumBlockCount(LOG_LINES)
+        self.log.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        mono = QFont("Consolas")
+        mono.setStyleHint(QFont.StyleHint.Monospace)
+        mono.setPointSize(9)
+        self.log.setFont(mono)
+        messages = QWidget()
+        messages_layout = QVBoxLayout(messages)
+        messages_layout.setContentsMargins(0, 8, 0, 0)
+        messages_layout.addWidget(self.log)
+        self.tabs.addTab(messages, "Messages")
+        self.tabs.setCornerWidget(self._build_names_corner(), Qt.Corner.TopRightCorner)
+        self.tabs.currentChanged.connect(self._tab_changed)
+        self.tabs.setTabToolTip(
+            TAB_HEARD, "Every talkgroup heard since Listen was pressed."
+        )
+        self.tabs.setTabToolTip(
+            TAB_SYSTEM,
+            hover_text(
+                "What the system says about itself: the sites around this one, "
+                "the spare control channels and the talkgroups joined together."
+            ),
+        )
+        self.tabs.setTabToolTip(
+            TAB_MESSAGES,
+            hover_text(
+                "Every control message as it arrives, for checking this app's "
+                "reading of the system."
+            ),
+        )
+        return self.tabs
+
+    def _build_names_corner(self) -> QWidget:
+        """The Names menu and the question mark, in the tab bar beside Heard.
+
+        In the tab bar's corner rather than a row of their own, which cost a
+        row of the list on a short window. Shown only while Heard is.
+        """
+        corner = QWidget()
+        row = QHBoxLayout(corner)
+        row.setContentsMargins(0, 0, 0, 4)
+        row.setSpacing(6)
+        # Import and Export are about a whole published list of the system,
+        # which is a Standard thing to have gone looking for; naming one
+        # talkgroup is at every level, on its card and on its row here.
+        self.names_button = QPushButton(f"Names  {glyph('down')}")
+        self.names_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.names_button.setToolTip("Read this system's talkgroup names from a list.")
+        names_menu = QMenu(self.names_button)
+        self.import_names = names_menu.addAction(
+            "Import names...", self._import_clicked
+        )
+        self.export_names = names_menu.addAction(
+            "Export names...", self._export_clicked
+        )
+        self.names_button.setMenu(names_menu)
+        row.addWidget(self.names_button)
+        help_button = self._help(topic="talkgroups")
+        if help_button is not None:
+            row.addWidget(help_button)
+        self.names_corner = corner
+        return corner
+
+    def _build_heard(self) -> QWidget:
+        """The ledger, and under it how many of its talkgroups have names."""
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 8, 0, 0)
+        layout.setSpacing(6)
+        self.heard = QTreeWidget()
+        self.heard.setObjectName("heard")
+        self.heard.setColumnCount(len(HEARD_COLUMNS))
+        self.heard.setHeaderLabels(list(HEARD_COLUMNS))
+        for column, tip in enumerate(HEARD_TIPS):
+            self.heard.headerItem().setToolTip(column, hover_text(tip))
+        self.heard.setAlternatingRowColors(True)
+        self.heard.setRootIsDecorated(False)
+        self.heard.setSelectionMode(QTreeWidget.SelectionMode.NoSelection)
+        # The name takes what the numbers leave and ends in "…" when that is
+        # not enough. A sideways scroll bar on a ledger of six short columns
+        # was the fault step 1's pictures found.
+        self.heard.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.heard.setTextElideMode(Qt.TextElideMode.ElideRight)
+        header = self.heard.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for column in range(1, len(HEARD_COLUMNS)):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSortIndicatorShown(True)
+        header.setSectionsClickable(True)
+        # Most recently heard first, the way Monitor's list leads with what
+        # is busy: the ledger is for "who was that a moment ago".
+        header.setSortIndicator(LAST_HEARD_COLUMN, Qt.SortOrder.AscendingOrder)
+        self.heard.setSortingEnabled(True)
+        # Naming in place: a double-click on a row, or the row's own menu,
+        # which also holds and skips - the one list of talkgroups that are
+        # not talking right now.
+        self.heard.itemDoubleClicked.connect(self._heard_double_clicked)
+        self.heard.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.heard.customContextMenuRequested.connect(self._heard_menu)
+        layout.addWidget(self.heard, 1)
+        # Names are kept per system, which is the one thing about them the
+        # list cannot show, and how an import went.
+        self.names_note = ElidedLabel("")
+        self.names_note.setObjectName("namesNote")
+        layout.addWidget(self.names_note)
+        return page
+
+    def _build_system(self) -> QScrollArea:
+        """What the system says about itself, and the voice decoder's upkeep."""
+        self.details = QWidget()
+        self.details.setObjectName("details")
+        details = QVBoxLayout(self.details)
+        details.setContentsMargins(0, 10, 8, 0)
+        details.setSpacing(6)
+        details.addWidget(
+            _heading_row(
+                _eyebrow("Neighbouring sites"), self._help(topic="trunked-sites")
+            )
+        )
+        self.sites_intro = _detail()
+        details.addWidget(self.sites_intro)
+        self.sites_box = QWidget()
+        # A grid, so every Go there sits just after the widest name in one
+        # straight column, rather than at the far edge of a wide column with
+        # half a screen between each button and the site it goes to.
+        self.sites_layout = QGridLayout(self.sites_box)
+        self.sites_layout.setContentsMargins(0, 0, 0, 0)
+        self.sites_layout.setHorizontalSpacing(16)
+        self.sites_layout.setVerticalSpacing(4)
+        self.sites_layout.setColumnStretch(2, 1)
+        details.addWidget(self.sites_box)
+        self.no_sites = _detail()
+        self.no_sites.setText("None named yet.")
+        details.addWidget(self.no_sites)
+        details.addSpacing(6)
+        details.addWidget(
+            _heading_row(
+                _eyebrow("Standby control channels"),
+                self._help(topic="trunked-sites"),
+            )
+        )
+        self.standby = _detail()
+        self.standby.setText("None named yet.")
+        self.standby.setToolTip(hover_text(
+            "Spare frequencies this site can move its control channel to. If the "
+            "one being read goes quiet, this page tries these by itself."
+        ))
+        details.addWidget(self.standby)
+        details.addSpacing(6)
+        details.addWidget(
+            _heading_row(_eyebrow("Patched talkgroups"), self._help(topic="talkgroups"))
+        )
+        self.patches = _detail()
+        self.patches.setText("None at the moment.")
+        details.addWidget(self.patches)
+        self.plan_heading = _eyebrow("Channel plans")
+        details.addSpacing(6)
+        details.addWidget(self.plan_heading)
+        self.plans = _detail()
+        self.plans.setText("None heard yet.")
+        details.addWidget(self.plans)
+
+        # The upkeep a person needs once a month rather than once a call:
+        # which decoder, whether there is a newer one, and taking it away.
+        self.decoder_box = QWidget()
+        decoder = QVBoxLayout(self.decoder_box)
+        decoder.setContentsMargins(0, 12, 0, 0)
+        decoder.setSpacing(6)
+        decoder.addWidget(
+            _heading_row(_eyebrow("Voice decoder"), self._help(topic="trunked-voice"))
+        )
+        self.decoder = _detail()
+        decoder.addWidget(self.decoder)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        self.update_voice = QPushButton("Check for update")
+        self.update_voice.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.update_voice.setToolTip(hover_text(
+            "Ask whether a newer voice decoder has been released."
+        ))
+        self.update_voice.clicked.connect(self._update_clicked)
+        buttons.addWidget(self.update_voice)
+        self.remove_voice = QPushButton("Remove")
+        self.remove_voice.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.remove_voice.clicked.connect(self._remove_clicked)
+        buttons.addWidget(self.remove_voice)
+        buttons.addStretch(1)
+        decoder.addLayout(buttons)
+        self.decoder_box.setVisible(False)
+        details.addWidget(self.decoder_box)
+        details.addStretch(1)
+
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.Shape.NoFrame)
+        # Everything in the column wraps, so a sideways scroll bar here would
+        # only ever scroll a few pixels of margin back and forth.
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        area.setWidget(self.details)
+        self.detail_area = area
+        return area
 
     @staticmethod
-    def _choice_row(button: QPushButton) -> tuple[QWidget, QLabel]:
-        """A button that undoes a choice, and the sentence saying what it is."""
-        button.setObjectName("minor")
-        button.setCursor(Qt.CursorShape.PointingHandCursor)
-        row = QWidget()
-        layout = QHBoxLayout(row)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(10)
-        layout.addWidget(button, 0, Qt.AlignmentFlag.AlignTop)
-        label = QLabel("")
-        label.setObjectName("voiceStatus")
-        label.setWordWrap(True)
-        layout.addWidget(label, 1)
-        row.setVisible(False)
-        return row, label
+    def _paint_viewport(area: QScrollArea) -> None:
+        """The page's background behind a scroll area, by palette.
+
+        Never by stylesheet: one on a viewport drags every label under it
+        through the stylesheet style, and each starts painting a frame.
+        """
+        viewport = area.viewport()
+        viewport.setAutoFillBackground(True)
+        palette = viewport.palette()
+        palette.setColor(viewport.backgroundRole(), QColor(C.BG))
+        viewport.setPalette(palette)
 
     def _help(self, topic: str) -> HelpButton | None:
         """A question mark into the Learn tab, or nothing if there is no article."""
@@ -819,30 +1009,96 @@ class TrunkView(QWidget):
             hz = DEFAULT_CONTROL_HZ
         return min(max(hz, MIN_CONTROL_HZ), MAX_TUNE_HZ)
 
+    def _remembered_play(self) -> bool:
+        return bool(self.settings is not None and self.settings.get("trunk_play_calls"))
+
+    # -- layout ------------------------------------------------------------
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
+        if event.type() == QEvent.Type.Resize and watched is self._intro_page:
+            # A fixed width, never only a maximum: wrapping text in a centred
+            # box with just a maximum never settles its height (Amendment 27).
+            room = event.size().width()
+            self.intro.setFixedWidth(max(240, min(INTRO_MAX_PX, room)))
+        return super().eventFilter(watched, event)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt's name
+        super().resizeEvent(event)
+        self.subheading.setVisible(self.height() >= SHORT_PAGE_PX)
+        self._arrange()
+
+    def _side_moved(self, _pos: int, _index: int) -> None:
+        # Only a drag moves the handle: `setSizes` does not report itself.
+        if self._side_by_side:
+            self._side_dragged = True
+
+    def _tab_changed(self, index: int) -> None:
+        self.names_corner.setVisible(index == TAB_HEARD)
+
+    def _arrange(self) -> None:
+        """The side panel beside the calls on a wide page, under them on a narrow one.
+
+        Beside them it follows the window's width - a share, held between
+        what Heard's columns need and what they can use - until the handle
+        is dragged; after that it keeps the user's width and the calls take
+        the rest, which is what a splitter's stretch does by itself.
+        """
+        wide = self.width() >= SIDE_BY_SIDE_PX
+        turned = wide != self._side_by_side
+        if not turned and (not wide or self._side_dragged):
+            return
+        self._side_by_side = wide
+        if wide:
+            if turned:
+                self.split.setOrientation(Qt.Orientation.Horizontal)
+                self.split.setStretchFactor(0, 1)
+                self.split.setStretchFactor(1, 0)
+            margins = self.layout().contentsMargins()
+            room = max(self.width() - margins.left() - margins.right(), 1)
+            side = side_panel_px(self.width())
+            self.split.setSizes([room - side, side])
+        else:
+            self._side_dragged = False
+            self.split.setOrientation(Qt.Orientation.Vertical)
+            self.split.setStretchFactor(0, 1)
+            self.split.setStretchFactor(1, 1)
+            # Stated, for the reason the aircraft screen gives: a list with
+            # nothing in it yet hints at nothing and would open as a strip.
+            self.split.setSizes([int(share * 1000) for share in OPENING_SHARES])
+
+    @property
+    def side_by_side(self) -> bool:
+        """Whether the side panel is beside the calls rather than under them."""
+        return bool(self._side_by_side)
+
     # -- level -------------------------------------------------------------
 
     def set_level(self, level: Level) -> None:
         """What the system says about itself is Standard's; its workings, Expert's.
 
-        Simple is who is talking and who has been: the two lists on the
-        left. The neighbouring sites, the standby channels and the patches
-        are for somebody following a system around; the channel plans and
-        the raw messages are for somebody checking this app's reading of it.
+        Simple is who is talking and who has been. The neighbouring sites,
+        the standby channels and the patches are for somebody following a
+        system around; the channel plans and the raw messages are for
+        somebody checking this app's reading of it.
         """
         self.level = level
+        standard = level >= Level.STANDARD
+        expert = level >= Level.EXPERT
         for column, wanted in enumerate(HEARD_LEVELS):
             self.heard.setColumnHidden(column, level < wanted)
-        self.detail_area.setVisible(level >= Level.STANDARD)
-        for widget in (self.import_names, self.export_names):
-            widget.setVisible(level >= Level.STANDARD)
-        expert = level >= Level.EXPERT
-        for widget in (self.plan_heading, self.plans, self.log_heading, self.log):
+        self.tabs.setTabVisible(TAB_SYSTEM, standard)
+        self.tabs.setTabVisible(TAB_MESSAGES, expert)
+        if not self.tabs.isTabVisible(self.tabs.currentIndex()):
+            self.tabs.setCurrentIndex(TAB_HEARD)
+        self.names_button.setVisible(standard)
+        self._tab_changed(self.tabs.currentIndex())
+        for widget in (self.plan_heading, self.plans):
             widget.setVisible(expert)
-        # The log takes the column's spare height at Expert; below it the
-        # spacer does, so the rows above stay at the top.
-        self.details_spacer.setVisible(not expert)
         for card in self._cards.values():
             card.set_level(level)
+        for label, text in zip(self.intro_body, intro_paragraphs(level), strict=True):
+            label.setText(text)
+        self._show_recent()
         # Re-rendered now rather than at the next update: the session may be
         # stopped, and a level change that shows nothing until something
         # else happens reads as a broken control.
@@ -854,6 +1110,7 @@ class TrunkView(QWidget):
         # Somebody may have deleted the decoder's folder since last time.
         self.installer.refresh()
         self._timer.start()
+        self._render(self.engine.trunk_update())
 
     def stop(self) -> None:
         """Leaving the screen gives the radio back, as the aircraft screen does.
@@ -880,6 +1137,18 @@ class TrunkView(QWidget):
         """
         self.frequency.setValue(control_hz / 1e6)
         self._start(int(round(control_hz)))
+
+    def playing_name(self) -> str:
+        """The talkgroup a call is being played from, by its name; "" if none.
+
+        For the bar along the bottom, which says what the speakers are doing.
+        """
+        if not self.engine.receiving_trunk:
+            return ""
+        update = self.engine.trunk_update()
+        if update is None or update.following is None:
+            return ""
+        return talkgroup_name(update.following.talkgroup, self._names())
 
     def _listen_clicked(self) -> None:
         if self.engine.receiving_trunk:
@@ -910,17 +1179,23 @@ class TrunkView(QWidget):
             self.settings["trunk_control_hz"] = int(control_hz)
             self.settings.save()
         self._clear()
+        self._started = True
         # A frequency chosen any other way than Go there is somewhere the user
         # meant to be, and Back would only take them away from it.
         self._came_from = None
+        self._show_back()
         self.status.setText("Tuning to the control channel...")
-        self.status.setVisible(True)
+        # Listen is the person's choice, so this is where a Play calls left
+        # on last time is handed over - and lifts the launch silence.
+        if self.engine.trunk_follow != self._prefs:
+            self.engine.set_trunk_follow(self._prefs)
         if self._radio_busy():
             self._pending_hz = int(control_hz)
             self._render(self.engine.trunk_update())
             return
         self._pending_hz = None
         self.engine.start_trunk(control_hz)
+        self._render(self.engine.trunk_update())
 
     def _go_to_site(self, control_hz: int) -> None:
         """A neighbouring site's button: the same session, somewhere else.
@@ -957,11 +1232,11 @@ class TrunkView(QWidget):
             self.back_button.setVisible(False)
             return
         hz, name = self._came_from
-        self.back_button.setText(f"Back to {name}")
-        self.back_button.setToolTip(
+        self.back_button.setText(f"{glyph('back')}  Back to {name}")
+        self.back_button.setToolTip(hover_text(
             f"Read {mhz(hz)} again: the control channel you were reading before "
             "Go there."
-        )
+        ))
         self.back_button.setVisible(True)
 
     def _tick(self) -> None:
@@ -986,6 +1261,8 @@ class TrunkView(QWidget):
             status = status_text(update, receiving, self.level)
         self.status.setText(status)
         self.status.setVisible(bool(status))
+        self._lists = self._started or receiving or waiting is not None
+        self.body.setCurrentIndex(1 if self._lists else 0)
         self.empty.setText(talking_placeholder(update, receiving))
         if update is not None:
             self._key = key_of(update.state)
@@ -993,11 +1270,12 @@ class TrunkView(QWidget):
         self._render_voice(update, receiving)
         self._render_recording(receiving)
         if update is None:
+            self.system.setText("")
             return
+        if receiving:
+            self._remember_system(update)
         state = update.state
-        title = system_title(state, self.level)
-        self.system.setText(title)
-        self.system.setVisible(bool(title))
+        self.system.setText(system_title(state, self.level))
         self._show_calls(update, receiving)
         self._show_heard(state)
         if self.level >= Level.STANDARD:
@@ -1005,14 +1283,73 @@ class TrunkView(QWidget):
         if self.level >= Level.EXPERT:
             self._show_log(update)
 
+    # -- systems read before -----------------------------------------------
+
+    def _remember_system(self, update: TrunkUpdate) -> None:
+        """Put the system being read at the top of Recent, once it has said who it is.
+
+        Under the frequency that was asked for, which is the one somebody
+        would type again, even where the session has moved to a standby.
+        """
+        entry = recent_entry(update.requested_hz, update.state)
+        if entry is None or self._recent[:1] == (entry,):
+            return
+        self._recent = remember(self._recent, entry)
+        self._save_recent()
+
+    def _save_recent(self) -> None:
+        if self.settings is not None:
+            self.settings["trunk_recent"] = recent_to_setting(self._recent)
+            self.settings.save()
+        self._show_recent()
+
+    def _show_recent(self) -> None:
+        """The Recent button, and the explanation's buttons, from the list."""
+        self.recent_button.setVisible(bool(self._recent))
+        layout = self.intro_recent_layout
+        while layout.count() > 1:
+            child = layout.takeAt(1).widget()
+            if child is not None:
+                child.setParent(None)
+                child.deleteLater()
+        for entry in self._recent[:INTRO_RECENT]:
+            button = QPushButton(f"{glyph('history')}  {recent_text(entry, self.level)}")
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setToolTip(hover_text(f"Read {mhz(entry.hz)} again."))
+            button.clicked.connect(
+                lambda _checked=False, hz=entry.hz: self._choose_recent(hz)
+            )
+            layout.addWidget(button, 0, Qt.AlignmentFlag.AlignLeft)
+        self.intro_recent.setVisible(bool(self._recent))
+
+    def _fill_recent_menu(self) -> None:
+        menu = self.recent_menu
+        menu.clear()
+        for entry in self._recent:
+            menu.addAction(
+                recent_text(entry, self.level),
+                lambda hz=entry.hz: self._choose_recent(hz),
+            )
+        if self._recent:
+            menu.addSeparator()
+            menu.addAction("Forget these", self._forget_recent)
+
+    def _choose_recent(self, hz: int) -> None:
+        self.frequency.setValue(hz / 1e6)
+        self._start(int(hz))
+
+    def _forget_recent(self) -> None:
+        self._recent = ()
+        self._save_recent()
+
     # -- talking now -------------------------------------------------------
 
     def _show_calls(self, update: TrunkUpdate, receiving: bool) -> None:
-        """Update the cards in place; reorder only when the set changes.
+        """Update the cards in place; re-lay them only when the set changes.
 
         What is drawn is `CallLinger`'s answer: the calls in progress, and
         for a couple of seconds those that have just ended, dimmed. A new
-        call joins at the bottom and the rest stay where the eye left them,
+        call joins at the end and the rest stay where the eye left them,
         for the reason the aircraft list gives. With no session running
         nothing is in progress, so nothing is drawn: a card left over from
         a stopped session is a call claiming to be on the air.
@@ -1024,11 +1361,7 @@ class TrunkView(QWidget):
         installed = self.installer.state.installed is not None
         names = self._names()
         seen = {call.key for call, _ended in shown}
-        for key in [key for key in self._cards if key not in seen]:
-            card = self._cards.pop(key)
-            self.call_layout.removeWidget(card)
-            card.setParent(None)
-            card.deleteLater()
+        gone = [key for key in self._cards if key not in seen]
         for call, ended in shown:
             card = self._cards.get(call.key)
             if card is None:
@@ -1038,24 +1371,40 @@ class TrunkView(QWidget):
                 card.nameRequested.connect(self._name_talkgroup)
                 card.helpRequested.connect(self.helpRequested.emit)
                 self._cards[call.key] = card
-                self.call_layout.insertWidget(self.call_layout.count() - 1, card)
             card.set_nameable(self._key is not None)
             card.update_from(call, names=names, ended=ended)
             # An ended call is off the follower's list, so it has no word.
             why = None if ended else update.why_not(call)
             card.set_voice(why, installed, update.outcome, self._prefs)
         order = tuple(call.key for call, _ended in shown)
+        self._fit_cards()
         if order != self._order:
-            self.call_layout.insertWidget(0, self.empty)
-            for position, key in enumerate(order):
-                self.call_layout.insertWidget(position + 1, self._cards[key])
+            self.grid.set_cards([self._cards[key] for key in order])
         self._order = order
+        # Taken out of the grid first, so it never lays out a deleted card.
+        for key in gone:
+            card = self._cards.pop(key)
+            card.setParent(None)
+            card.deleteLater()
         self.empty.setVisible(not shown)
+
+    def _fit_cards(self) -> None:
+        """Columns no narrower than the widest card can be drawn.
+
+        `CALL_CARD_MIN_PX` is a Standard card; Expert's carries the channel
+        and the priority as well, and a grid of 460 px columns ran it off
+        the page under the side panel. Rounded up to a step, so a duration
+        ticking from 9 s to 10 s does not flip the column count.
+        """
+        need = max((card.minimumSizeHint().width() for card in self._cards.values()),
+                   default=0)
+        step = CARD_FIT_STEP_PX
+        self.grid.set_card_min(max(CALL_CARD_MIN_PX, -(-need // step) * step))
 
     def _drop_cards(self) -> None:
         """Take every call off Talking now, the lingering ones included."""
+        self.grid.set_cards([])
         for card in self._cards.values():
-            self.call_layout.removeWidget(card)
             card.setParent(None)
             card.deleteLater()
         self._cards.clear()
@@ -1074,7 +1423,8 @@ class TrunkView(QWidget):
         ):
             # The engine gave up on these very choices: untick the button, so
             # one press tries again. Asked by identity - an update published
-            # before the user's newest press echoes an older object.
+            # before the user's newest press echoes an older object. Not
+            # remembered as the user's choice: they did not make it.
             self._prefs = replace(self._prefs, enabled=False)
             self.engine.set_trunk_follow(self._prefs)
         state = self.installer.state
@@ -1082,23 +1432,24 @@ class TrunkView(QWidget):
         state = self.installer.state
         installed = state.installed is not None
         busy = state.busy
-        standard = self.level >= Level.STANDARD
         self.setup_voice.setVisible(not installed and not busy)
         self.cancel_install.setVisible(state.stage == "installing")
         self.play_calls.setVisible(installed and not busy)
         # Offered wherever Hold on a card is: a hold is about what plays.
-        self.hold_row.setVisible(installed and not busy)
+        self.hold_row.setVisible(installed and not busy and self._lists)
         if self.play_calls.isChecked() != self._prefs.enabled:
             self.play_calls.setChecked(self._prefs.enabled)
+        speaker = glyph("speaker" if self._prefs.enabled else "mute")
+        self.play_calls.setText(f"{speaker}  Play calls")
         # A running decoder holds its own files open, and Windows will not
         # delete a program that is running.
         self.remove_voice.setEnabled(not receiving)
-        self.remove_voice.setToolTip(
+        self.remove_voice.setToolTip(hover_text(
             "Stop reading the control channel first: the voice decoder cannot be "
             "removed while it is running."
             if receiving
             else "Delete the voice decoder from this computer."
-        )
+        ))
         if self._prefs.held != self._shown_held:
             self._shown_held = self._prefs.held
             if self._prefs.held is not None:
@@ -1106,10 +1457,15 @@ class TrunkView(QWidget):
         self._show_hold_entry()
         skipped = skipped_text(self._prefs, self._names())
         self.skipped_label.setText(skipped)
-        self.skipped_row.setVisible(installed and bool(skipped))
-        decoder = decoder_text(state, update.voice if update else None, self.level)
-        self.decoder.setText(decoder)
-        self.voice_footer.setVisible(standard and installed and not busy)
+        shown_skips = installed and bool(skipped)
+        self.stop_skipping.setVisible(shown_skips)
+        self.skipped_label.setVisible(shown_skips)
+        self.decoder.setText(
+            decoder_text(state, update.voice if update else None, self.level)
+        )
+        self.decoder_box.setVisible(
+            self.level >= Level.STANDARD and installed and not busy
+        )
         if time.monotonic() > self._note_until:
             self.voice_status.setText(
                 voice_text(
@@ -1121,6 +1477,12 @@ class TrunkView(QWidget):
                     prefs=self._prefs,
                 )
             )
+        self._show_extra_row()
+
+    def _show_extra_row(self) -> None:
+        self.extra_row.setVisible(
+            not self.skipped_label.isHidden() or not self.record_status.isHidden()
+        )
 
     def _note(self, text: str) -> None:
         """Say something the state does not carry, for long enough to be read."""
@@ -1225,19 +1587,19 @@ class TrunkView(QWidget):
         # Greyed until what is typed is a talkgroup, rather than a button that
         # is pressed and does nothing.
         self.hold_button.setEnabled(state.enabled)
-        self.hold_button.setToolTip(
+        self.hold_button.setToolTip(hover_text(
             "Play every talkgroup again, not only the held one."
             if state.stops
             else "Play only this talkgroup, whenever it talks, and switch Play "
             "calls on if it is off."
-        )
-        self.hold_entry.setToolTip(
+        ))
+        self.hold_entry.setToolTip(hover_text(
             held_text(self._prefs, self._names())
             if state.lit
             else "A talkgroup's number, to play its calls and nobody else's. "
             "Public listings of local radio systems give each talkgroup's number "
             "- on RadioReference it is the DEC column."
-        )
+        ))
         if self.hold_entry.property("held") != state.lit:
             self.hold_entry.setProperty("held", state.lit)
             # Qt re-reads a property selector only when told to.
@@ -1267,18 +1629,21 @@ class TrunkView(QWidget):
             self.hold_entry.setText(str(held))
 
     def _hold_typed(self) -> None:
-        """Hold a talkgroup by the number typed in, and play calls if they were off.
+        """Hold a talkgroup by the number typed in."""
+        talkgroup = typed_talkgroup(self.hold_entry.text())
+        if talkgroup is not None:
+            self._hold_number(talkgroup)
 
-        The number usually comes from a published list of the system, for a
-        talkgroup that is not talking yet. So it switches Play calls on: a
-        hold is a choice about what plays, and with nothing playing it would
-        be a button that did nothing. Return in the field always holds - it
-        never lets a hold go, so pressing it twice is still holding - and
+    def _hold_number(self, talkgroup: int) -> None:
+        """Hold a talkgroup that may not be talking, and play calls if they were off.
+
+        The number usually comes from a published list of the system, or
+        from Heard, for a talkgroup that is not talking right now. So it
+        switches Play calls on: a hold is a choice about what plays, and
+        with nothing playing it would be a button that did nothing. It
+        never lets a hold go, so pressing Return twice is still holding -
         the button lets go only when it says Stop holding.
         """
-        talkgroup = typed_talkgroup(self.hold_entry.text())
-        if talkgroup is None:
-            return
         self._note_until = 0.0
         self._set_prefs(
             replace(
@@ -1296,6 +1661,10 @@ class TrunkView(QWidget):
         self._set_prefs(replace(self._prefs, skipped=frozenset()))
 
     def _set_prefs(self, prefs: FollowPrefs) -> None:
+        if prefs.enabled != self._prefs.enabled and self.settings is not None:
+            # Remembered for the next sitting, whichever button changed it.
+            self.settings["trunk_play_calls"] = bool(prefs.enabled)
+            self.settings.save()
         self._prefs = prefs
         self.engine.set_trunk_follow(prefs)
         # Repainted now from what the cards already show, so the button the
@@ -1309,6 +1678,8 @@ class TrunkView(QWidget):
             if update is not None and not card.ended:
                 why = update.why_not(card._latest)
             card.set_voice(why, installed, update.outcome if update else None, prefs)
+        if update is not None:
+            self._show_heard(update.state)
 
     # -- recording calls ---------------------------------------------------
 
@@ -1319,40 +1690,56 @@ class TrunkView(QWidget):
         listening screen's recorder is: it stops itself at its limit, on a
         full disk, and when the session ends, and a button left pressed
         after that would be claiming a recording that is not happening.
+        Standard's, like the listening screen's Recording section, and only
+        beside a decoder that can play what it would record.
         """
         status = self.engine.trunk_recording
-        installed = self.installer.state.installed is not None
+        state = self.installer.state
+        installed = state.installed is not None
+        offered = (
+            self.level >= Level.STANDARD and installed and not state.busy and self._lists
+        )
+        self.record_button.setVisible(offered)
+        self.record_options.setVisible(offered)
         settled = time.monotonic() >= self._record_asked_until
         if settled and self.record_button.isChecked() != status.enabled:
             self.record_button.setChecked(status.enabled)
         blocked = record_blocked(installed, receiving)
         # A running recording can always be stopped.
         self.record_button.setEnabled(status.enabled or not blocked)
-        self.record_button.setToolTip(
+        self.record_button.setToolTip(hover_text(
             blocked
             if blocked and not status.enabled
             else "Save each call as it plays, one file per talkgroup's "
             "conversation, with notes beside it saying which talkgroup and radio, "
             "and when. Turns Play calls on if it is off. It stops when pressed "
             "again, at Stop, or on leaving this screen."
-        )
-        self.record_status.setText(
-            recording_text(status, receiving, installed, self._prefs)
-        )
+        ))
+        # Said only while there is something to say: what is being written,
+        # or why it stopped. What the button does is its tooltip.
+        line = ""
+        if status.enabled or status.message:
+            line = recording_text(status, receiving, installed, self._prefs)
+        self.record_status.setText(line.replace("\n", "   "))
+        self.record_status.setVisible(bool(line))
+        self._show_extra_row()
 
     def _record_settings(self) -> repro.ReproSettings:
-        """What the box says, as the recorder's settings."""
+        """What the menu says, as the recorder's settings."""
+        file_format = self.format_group.checkedAction().data()
+        minutes = self.limit_group.checkedAction().data()
         return repro.ReproSettings(
-            file_format=str(self.record_format.currentData()),
+            file_format=str(file_format),
             hang_s=CONVERSATION_S,
-            max_session_s=float(self.record_limit.currentData()) * 60.0,
+            max_session_s=float(minutes) * 60.0,
         )
 
     def _record_settings_changed(self, *_: object) -> None:
+        self._show_record_choices()
         if self.settings is not None:
             self.settings.update(
-                trunk_record_format=self.record_format.currentData(),
-                trunk_record_session_minutes=self.record_limit.currentData(),
+                trunk_record_format=self.format_group.checkedAction().data(),
+                trunk_record_session_minutes=self.limit_group.checkedAction().data(),
             )
             self.settings.save()
         self.engine.set_trunk_recording_settings(self._record_settings())
@@ -1402,27 +1789,22 @@ class TrunkView(QWidget):
         return self.talkgroups.names(self._key)
 
     def _render_names(self) -> None:
-        """The import and export buttons, the count, and the engine's copy."""
+        """The names menu, the count, and the engine's copy."""
         known = self._key is not None
         count = self.talkgroups.count(self._key)
         if time.monotonic() > self._names_note_until:
             self.names_note.setText(names_text(self._key, count))
-        self.names_note.setVisible(self.level >= Level.STANDARD)
-        for button in (self.import_names, self.export_names):
-            button.setEnabled(known)
-        self.import_names.setToolTip(
-            "Read the names of this system's talkgroups from a list: a "
-            "RadioReference talkgroup download, a trunk-recorder file, or a "
-            "spreadsheet of numbers and names saved as CSV."
+        self.import_names.setEnabled(known)
+        self.export_names.setEnabled(known and count > 0)
+        self.names_button.setToolTip(hover_text(
+            "Read this system's talkgroup names from a list - a RadioReference "
+            "talkgroup download, a trunk-recorder file, or a spreadsheet of "
+            "numbers and names saved as CSV - or save yours as one."
             if known
             else "Waiting for the system to say who it is: names are kept for "
             "each system, because the same number is a different talkgroup on "
             "the next one."
-        )
-        self.export_names.setEnabled(known and count > 0)
-        self.export_names.setToolTip(
-            "Save this system's names as a CSV file, to keep or to share."
-        )
+        ))
         sent = (self._key, self.talkgroups.revision)
         if sent != self._sent_names:
             self._sent_names = sent
@@ -1437,8 +1819,12 @@ class TrunkView(QWidget):
             lines.append(f"Talkgroup {talkgroup}: {entry.name}")
             if entry.detail:
                 lines.append(entry.detail)
+        if self._prefs.held == talkgroup:
+            lines.append("Held: only its calls are played.")
+        elif talkgroup in self._prefs.skipped:
+            lines.append("Skipped: its calls are not played.")
         if self._key is not None:
-            lines.append("Double-click to give it a name.")
+            lines.append("Double-click to give it a name; right-click for more.")
         return "\n".join(lines)
 
     def _ask_name(self, talkgroup: int, current: str) -> str | None:
@@ -1456,7 +1842,7 @@ class TrunkView(QWidget):
         return text if ok else None
 
     def _name_talkgroup(self, talkgroup: int) -> None:
-        """Name on a card, or a row of Heard: ask, keep, and show it at once."""
+        """The pencil on a card, or a row of Heard: ask, keep, and show it at once."""
         if self._key is None:
             return
         key = self._key
@@ -1485,21 +1871,58 @@ class TrunkView(QWidget):
         if talkgroup is not None:
             self._name_talkgroup(talkgroup)
 
+    def heard_actions(self, talkgroup: int) -> list[tuple[str, object]]:
+        """What a Heard row's menu offers, in order: (words, what it does).
+
+        Hold and Skip once there is a decoder to play with, as on a card -
+        Heard is the one list of talkgroups that are not talking right now,
+        so this is where one is held before it talks. Then the name.
+        """
+        actions: list[tuple[str, object]] = []
+        name = talkgroup_name(talkgroup, self._names())
+        if self.installer.state.installed is not None:
+            if self._prefs.held == talkgroup:
+                actions.append((f"Stop holding {name}", self._stop_holding))
+            else:
+                actions.append(
+                    (
+                        f"Hold {name}: play only its calls",
+                        lambda: self._hold_number(talkgroup),
+                    )
+                )
+            if talkgroup in self._prefs.skipped:
+                actions.append((f"Play {name} again", lambda: self._skip(talkgroup)))
+            else:
+                actions.append(
+                    (
+                        f"Skip {name}: never play its calls",
+                        lambda: self._skip(talkgroup),
+                    )
+                )
+        if self._key is not None:
+            actions.append(
+                (f"Name {name}...", lambda: self._name_talkgroup(talkgroup))
+            )
+            if self.talkgroups.get(self._key, talkgroup) is not None:
+                actions.append(
+                    (
+                        f"Forget the name, show Talkgroup {talkgroup}",
+                        lambda: self._forget_name(talkgroup),
+                    )
+                )
+        return actions
+
     def _heard_menu(self, position) -> None:
-        """A row's own menu: name it, or give it its number back."""
+        """A row's own menu: hold or skip it, name it, or give it its number back."""
         talkgroup = self._heard_talkgroup(self.heard.itemAt(position))
-        if talkgroup is None or self._key is None:
+        if talkgroup is None:
+            return
+        actions = self.heard_actions(talkgroup)
+        if not actions:
             return
         menu = QMenu(self)
-        menu.addAction(
-            f"Name {talkgroup_name(talkgroup, self._names())}...",
-            lambda: self._name_talkgroup(talkgroup),
-        )
-        if self.talkgroups.get(self._key, talkgroup) is not None:
-            menu.addAction(
-                f"Forget the name, show Talkgroup {talkgroup}",
-                lambda: self._forget_name(talkgroup),
-            )
+        for text, act in actions:
+            menu.addAction(text, act)
         menu.exec(self.heard.viewport().mapToGlobal(position))
 
     def _forget_name(self, talkgroup: int) -> None:
@@ -1605,12 +2028,24 @@ class TrunkView(QWidget):
             item.setData(column, SORT_ROLE, key)
         tip = self._heard_tip(group.talkgroup)
         if item.toolTip(0) != tip:
-            item.setToolTip(0, tip)
+            item.setToolTip(0, hover_text(tip))
         bold = item.font(0)
         if bold.bold() != group.in_call:
             bold.setBold(group.in_call)
             for column in range(len(HEARD_COLUMNS)):
                 item.setFont(column, bold)
+        # A held talkgroup's name in the accent, a skipped one's dimmed: the
+        # row says what its menu would undo.
+        if self._prefs.held == group.talkgroup:
+            mark = "held"
+        elif group.talkgroup in self._prefs.skipped:
+            mark = "skipped"
+        else:
+            mark = ""
+        if item.data(0, MARK_ROLE) != mark:
+            item.setData(0, MARK_ROLE, mark)
+            colour = {"held": C.ACCENT_TEXT, "skipped": C.TEXT_3}.get(mark, C.TEXT)
+            item.setForeground(0, QColor(colour))
 
     # -- the system's own account of itself --------------------------------
 
@@ -1648,14 +2083,17 @@ class TrunkView(QWidget):
         if key == self._sites:
             return
         self._sites = key
+        self._clear_sites()
+        for row, site in enumerate(state.neighbours):
+            self._add_site(row, site, state)
+        self.no_sites.setVisible(not state.neighbours)
+
+    def _clear_sites(self) -> None:
         while self.sites_layout.count():
             child = self.sites_layout.takeAt(0).widget()
             if child is not None:
                 child.setParent(None)
                 child.deleteLater()
-        for row, site in enumerate(state.neighbours):
-            self._add_site(row, site, state)
-        self.no_sites.setVisible(not state.neighbours)
 
     def _add_site(self, row: int, site: Site, state: P25State) -> None:
         label = _detail()
@@ -1667,11 +2105,11 @@ class TrunkView(QWidget):
         if site.control_hz:
             button = QPushButton("Go there")
             button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.setToolTip(
+            button.setToolTip(hover_text(
                 "Read this site's control channel instead. It carries the calls "
                 "of the radios in its own area, and one nearer to you may come "
                 "in better. Back, beside Stop, returns here."
-            )
+            ))
             hz = int(site.control_hz)
             button.clicked.connect(lambda _checked=False, hz=hz: self._go_to_site(hz))
             self.sites_layout.addWidget(button, row, 1)
@@ -1693,16 +2131,20 @@ class TrunkView(QWidget):
         self.heard.clear()
         self._items.clear()
         self._sites = ()
-        while self.sites_layout.count():
-            child = self.sites_layout.takeAt(0).widget()
-            if child is not None:
-                child.setParent(None)
-                child.deleteLater()
+        self._clear_sites()
         self.no_sites.setVisible(True)
+        self.standby.setText("None named yet.")
+        self.patches.setText("None at the moment.")
+        self.plans.setText("None heard yet.")
         self.log.clear()
         self._logged_until = -1.0
         self.system.setText("")
-        self.system.setVisible(False)
 
 
-__all__ = ["DEFAULT_CONTROL_HZ", "TrunkView"]
+__all__ = [
+    "DEFAULT_CONTROL_HZ",
+    "SIDE_BY_SIDE_PX",
+    "SIDE_PX",
+    "TrunkView",
+    "side_panel_px",
+]

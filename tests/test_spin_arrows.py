@@ -1,7 +1,7 @@
 """Tests that a spin box's up arrow is above its down arrow, on every page.
 
-The one test file that builds widgets, because the fault is in where Qt puts
-two buttons and nothing short of asking Qt can see it. Left to itself - with
+One of the few test files that build widgets, because the fault is in where Qt
+puts two buttons and nothing short of asking Qt can see it. Left to itself - with
 no stylesheet at all, or with one that styles the box - the Windows 11 style
 lays the arrows out side by side, up to the left of down, so a click in the
 top right corner of the box steps the wrong way or does nothing. The control

@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from bettersdr.core.bookmarks import Bookmark, BookmarkStore
 from bettersdr.core.history import DWELL_SECONDS, MAX_TICK_SECONDS, History
 
@@ -220,27 +222,29 @@ def test_a_file_from_a_later_version_loses_only_what_it_gained(tmp_path):
     assert entries[0].name == "KUOW"
 
 
-# -- favourites ------------------------------------------------------------
+# -- pins (once favourites) -------------------------------------------------
 
 
-def test_favourites_survive_a_csv_round_trip(tmp_path):
+def test_pins_survive_a_csv_round_trip(tmp_path):
     store = BookmarkStore(tmp_path / "bookmarks.json")
-    store.add(Bookmark("KUOW", KUOW, favourite=True))
+    store.add(Bookmark("KUOW", KUOW, pinned=True))
     store.add(Bookmark("KING", KING))
+    text = store.to_csv()
+    assert text.splitlines()[0].split(",")[5] == "pinned"
     reloaded = BookmarkStore(tmp_path / "other.json")
-    reloaded.from_csv(store.to_csv())
-    assert [e.name for e in reloaded.favourites] == ["KUOW"]
+    reloaded.from_csv(text)
+    assert [e.name for e in reloaded.pinned] == ["KUOW"]
 
 
-def test_toggling_a_favourite_replaces_the_entry(tmp_path):
+def test_pinning_replaces_the_entry(tmp_path):
     """`Bookmark` is frozen, so the store must not end up holding both."""
     store = BookmarkStore(tmp_path / "bookmarks.json")
     entry = store.add(Bookmark("KUOW", KUOW))
-    store.toggle_favourite(entry)
+    store.toggle_pinned(entry)
     assert len(store) == 1
-    assert store.favourites[0].name == "KUOW"
-    store.toggle_favourite(store.entries[0])
-    assert store.favourites == []
+    assert store.pinned[0].name == "KUOW"
+    store.toggle_pinned(store.entries[0])
+    assert store.pinned == []
 
 
 def test_an_old_bookmark_file_loads_without_the_field(tmp_path):
@@ -251,4 +255,48 @@ def test_an_old_bookmark_file_loads_without_the_field(tmp_path):
     )
     store = BookmarkStore.open(path)
     assert len(store) == 1
-    assert store.entries[0].favourite is False
+    assert store.entries[0].pinned is False
+
+
+def test_a_favourite_from_before_pins_is_a_pin(tmp_path):
+    """Pins replaced favourites (Amendment 28): a file written before then
+    says `favourite`, and what it starred is what is pinned now."""
+    path = tmp_path / "bookmarks.json"
+    path.write_text(
+        json.dumps(
+            [
+                {"name": "KUOW", "frequency_hz": KUOW, "favourite": True},
+                {"name": "KING", "frequency_hz": KING, "favourite": False},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    store = BookmarkStore.open(path)
+    assert [e.name for e in store.pinned] == ["KUOW"]
+    store.save()
+    written = json.loads(path.read_text(encoding="utf-8"))
+    assert all("pinned" in item and "favourite" not in item for item in written)
+
+
+def test_a_list_exported_before_pins_imports_its_favourites_as_pins(tmp_path):
+    store = BookmarkStore(tmp_path / "bookmarks.json")
+    taken = store.from_csv(
+        "name,frequency_hz,mode,bandwidth_hz,group,favourite,notes\n"
+        f"KUOW,{KUOW},wfm,200000,FM Radio,yes,\n"
+        f"KING,{KING},wfm,200000,FM Radio,,\n"
+    )
+    assert taken == 2
+    assert [e.name for e in store.pinned] == ["KUOW"]
+
+
+def test_an_edit_changes_only_what_it_names_and_regroups_the_list(tmp_path):
+    store = BookmarkStore(tmp_path / "bookmarks.json")
+    store.add(Bookmark("B", 160_000_000, group="Zulu"))
+    entry = store.add(Bookmark("A", 150_000_000, group="Zulu"))
+    updated = store.update(entry, name="Alpha", group="  Able ", notes="busy")
+    assert (updated.name, updated.group, updated.notes) == ("Alpha", "Able", "busy")
+    assert updated.frequency_hz == 150_000_000 and updated.mode == "wfm"
+    assert [e.group for e in store.entries] == ["Able", "Zulu"]
+    assert store.update(updated, group="").group == "General"
+    with pytest.raises(ValueError):
+        store.update(store.entries[0], frequency_hz=1)

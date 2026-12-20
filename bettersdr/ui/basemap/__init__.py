@@ -251,6 +251,21 @@ class Basemap:
         hit = (lons >= west) & (lons <= east) & (lats >= south) & (lats <= north)
         return [self.cities[index] for index in np.flatnonzero(hit)[:limit]]
 
+    def nearest_city(self, latitude: float, longitude: float) -> City | None:
+        """The place nearest a point, whatever its size, or `None` if none.
+
+        On the flat approximation the map itself draws with - longitude
+        squeezed by the cosine - which is right to well under a mile over
+        the distances a town is worth naming at.
+        """
+        if not self.cities:
+            return None
+        columns: np.ndarray = self._columns  # type: ignore[attr-defined]
+        squeeze = max(float(np.cos(np.radians(latitude))), 1e-6)
+        dx = (columns[:, 0] - longitude) * squeeze
+        dy = columns[:, 1] - latitude
+        return self.cities[int(np.argmin(dx * dx + dy * dy))]
+
 
 def _decode(payload: bytes) -> Basemap:
     grid, layer_count = struct.unpack_from("<dI", payload, 0)

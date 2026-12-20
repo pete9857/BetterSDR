@@ -114,7 +114,8 @@ FORMAT_WAV = "wav"
 FORMATS: tuple[str, ...] = (FORMAT_MP3, FORMAT_WAV)
 
 # How the choice is offered, wherever a recording can be started - the
-# listening screen's Recording section and the Trunked screen's Recording box.
+# listening screen's Recording section and the menu beside the Trunked screen's
+# Record calls.
 # Two entries and no more: the trade is size against fidelity, and everything
 # else - the bit rate, the band limit, the tags - is decided from that one
 # answer rather than offered as four more rows. Here rather than in either

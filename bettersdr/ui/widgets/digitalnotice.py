@@ -34,7 +34,7 @@ from ...core.plugins import Installer, InstallState
 from ...decode.dmrvoice import DmrStatus
 from ..learn import has
 from ..levels import Level
-from ..theme import qss
+from ..theme import hover_text, qss
 from .help import HelpButton
 from .trunkcard import install_progress, install_prompt
 
@@ -156,10 +156,10 @@ class DigitalNotice(QWidget):
         self.setup_button = QPushButton(SETUP)
         self.setup_button.setObjectName("noticeOpen")
         self.setup_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setup_button.setToolTip(
+        self.setup_button.setToolTip(hover_text(
             "Find the newest release of the voice decoder and say what it "
             "would download. Nothing is fetched until you agree."
-        )
+        ))
         self.setup_button.clicked.connect(self._setup_clicked)
         row.addWidget(self.setup_button)
         row.addStretch(1)

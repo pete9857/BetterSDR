@@ -87,9 +87,29 @@ def test_prose_is_folded_not_wrapped():
 # -- links -----------------------------------------------------------------
 
 
-def test_link_renders_as_the_target_title_by_default():
-    html = learn.to_html("See [[squelch]] for more.")
-    assert '<a href="squelch">Squelch</a>' in html
+def test_link_reads_as_the_target_title_set_into_the_sentence():
+    """A title is a heading; inside a sentence it read "the The spectrum"
+    and "the Squelch closes" in most of the articles."""
+    assert '<a href="squelch">squelch</a>' in learn.to_html("See [[squelch]] here.")
+    assert ">spectrum</a>" in learn.to_html("Look at the [[spectrum]] now.")
+    # An acronym keeps its capitals.
+    assert ">RF gain</a>" in learn.to_html("Turn the [[rf-gain]] down.")
+    assert ">IQ samples</a>" in learn.to_html("See [[iq]].")
+
+
+def test_a_link_that_starts_a_sentence_is_capitalised():
+    assert ">Squelch</a>" in learn.to_html("[[squelch]] mutes it.")
+    assert ">Voice detection</a>" in learn.to_html("It stops. [[voice-detection]] says.")
+    assert ">Squelch</a>" in learn.to_html("**Quiet.** [[squelch]] mutes it.")
+    assert ">squelch</a>" in learn.to_html("Then, [[squelch]] mutes it.")
+
+
+def test_link_words_leave_an_acronym_alone_and_drop_a_leading_article():
+    assert learn.link_words(learn.get("rf-gain")) == "RF gain"
+    assert learn.link_words(learn.get("spectrum")) == "spectrum"
+    assert learn.link_words(learn.get("control-channel")) == "control channel"
+    assert learn.link_words(learn.get("band")) == "band"
+    assert learn.link_words(learn.get("spectrum"), sentence_start=True) == "Spectrum"
 
 
 def test_link_can_override_the_words_shown():
@@ -117,6 +137,34 @@ def test_markup_in_the_prose_cannot_become_markup_in_the_output():
     assert "&amp;" in html
 
 
+def test_emphasis_is_drawn_not_printed():
+    """Eleven articles showed their asterisks before this was rendered."""
+    html = learn.to_html("**Naming a talkgroup.** Press *Hold a talkgroup* now.")
+    assert "<b>Naming a talkgroup.</b>" in html
+    assert "<i>Hold a talkgroup</i>" in html
+    assert "*" not in html
+    # A star that hugs nothing is arithmetic, not emphasis.
+    assert learn.to_html("5 * 3 is 15") == "5 * 3 is 15"
+
+
+def test_no_article_shows_markup_once_rendered():
+    """Every paragraph, as the page draws it, with its tags taken out."""
+    tag = re.compile(r"<[^>]+>")
+    for article in learn.articles():
+        for text in (*article.body, article.summary, article.where):
+            shown = tag.sub("", learn.to_html(text))
+            assert "*" not in shown, article.slug
+            assert "[[" not in shown and "]]" not in shown, article.slug
+        assert "*" not in learn.plain(article.summary), article.slug
+
+
+def test_plain_reads_like_the_rich_text_without_the_tags():
+    assert learn.plain("The [[spectrum]] and **the** [[wfm|wide FM]].") == (
+        "The spectrum and the wide FM."
+    )
+    assert learn.plain("[[squelch]] mutes.") == "Squelch mutes."
+
+
 def test_strip_links_leaves_readable_prose():
     assert learn.strip_links("A [[wfm|wide FM]] and a [[squelch]].") == (
         "A wide FM and a squelch."
@@ -137,6 +185,46 @@ def test_get_and_has_never_raise_on_an_unknown_slug():
     assert learn.get("not-a-topic") is None
     assert not learn.has("not-a-topic")
     assert learn.has("rf-gain")
+
+
+def test_reading_order_runs_on_across_the_headings():
+    """Next at the foot of the last article under one heading is the first
+    under the next: the order of the headings is a reading order too."""
+    categories = learn.load()
+    first, second = categories[0], categories[1]
+    before, after = learn.neighbours(first.articles[-1].slug)
+    assert before == first.articles[-2]
+    assert after == second.articles[0]
+    assert learn.neighbours(first.articles[0].slug)[0] is None
+    assert learn.neighbours(categories[-1].articles[-1].slug)[1] is None
+    assert learn.neighbours("not-a-topic") == (None, None)
+
+
+def test_an_articles_page_is_where_its_control_is():
+    assert learn.get("squelch").page == "Listen"
+    assert learn.get("monitor-mode").page == "Discover"
+    assert learn.get("talkgroups").page == "Trunked"
+    assert learn.get("adsb").page == "Aircraft"
+    assert learn.get("song-review").page == "Recordings"
+    # The volume is on the bar along every page: there is nowhere to go.
+    assert learn.get("volume").page == ""
+    # And an idea with no control has no page.
+    assert learn.get("radio-waves").page == ""
+    for article in learn.articles():
+        assert article.page in ("", *learn.PAGES), article.slug
+
+
+def test_the_listening_screens_controls_send_their_reader_to_listen():
+    """A topic only the listening screen names is about one of its controls,
+    so its article's Go to has to say Listen."""
+    elsewhere: set[str] = set()
+    for path in UI_DIR.rglob("*.py"):
+        if path.name != "listen_view.py":
+            elsewhere |= _topics_named_in(path)
+    for topic in _topics_named_in(UI_DIR / "listen_view.py") - elsewhere:
+        article = learn.get(topic)
+        if article.where:
+            assert article.page == "Listen", topic
 
 
 # -- searching -------------------------------------------------------------
@@ -173,6 +261,21 @@ def test_a_word_someone_met_elsewhere_finds_the_article():
     assert learn.search("SNR")[0].slug == "snr"
     assert learn.search("dBFS")[0].slug == "decibel"
     assert learn.search("aerial")[0].slug == "antenna"
+
+
+def test_keywords_are_searched_but_never_shown():
+    """"radioreference" finds the talkgroups article without being anything
+    a talkgroup is called, so it is not listed under "Also called"."""
+    talkgroups = learn.get("talkgroups")
+    assert "radioreference" in talkgroups.keywords
+    assert "radioreference" not in talkgroups.also
+    assert learn.search("radioreference")[0].slug == "talkgroups"
+    assert learn.search("import names")[0].slug == "talkgroups"
+
+
+def test_also_called_is_a_few_names_not_a_list_of_search_words():
+    for article in learn.articles():
+        assert len(article.also) <= 6, article.slug
 
 
 def test_two_words_narrow_rather_than_widen():

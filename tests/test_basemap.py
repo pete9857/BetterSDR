@@ -145,19 +145,27 @@ def test_a_corrupt_file_is_an_empty_basemap(tmp_path, monkeypatch):
 # -- the shipped data ------------------------------------------------------
 
 
-def test_the_shipped_basemap_has_all_three_layers():
+def test_the_shipped_basemap_has_all_four_layers():
     book = load()
     assert not book.empty
-    assert set(book.layers) == {"land", "lakes", "states"}
+    assert set(book.layers) == {"land", "lakes", "more_lakes", "states"}
     assert book.layer("land").points > 30_000
     assert book.layer("states").points > 5_000
+
+
+def test_lake_washington_is_water():
+    """The lake the world layer leaves out, and the one the user's map was
+    missing: without it Seattle and Bellevue are one piece of land."""
+    rings = load().layer("more_lakes").visible_rings(-122.30, 47.55, -122.22, 47.70)
+    assert rings
+    assert sum(len(ring) for ring, _ in rings) > 20
 
 
 def test_the_areas_are_closed_and_the_borders_are_not():
     """A fill needs rings. A ring that lost its last point is a wedge of
     ocean painted over the middle of the country."""
     book = load()
-    for name in ("land", "lakes"):
+    for name in ("land", "lakes", "more_lakes"):
         layer = book.layer(name)
         assert layer.closed
         assert len(layer.shore) == len(layer.lines)

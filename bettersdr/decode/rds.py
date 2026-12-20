@@ -38,11 +38,16 @@ up to five bits and most decoders do it, but a mis-corrected block puts
 plausible wrong text on the screen, which is worse than no text for the same
 reason the classifier says "Unknown signal". The identifier has to arrive
 twice running before it is believed, and the eight-character name is only
-published when all four of its pairs have arrived in order and unbroken.
+published when all four of its pairs have arrived in order and unbroken - and
+only called the station's name once it has stopped changing. RadioText is
+offered twice over: as it stands with whether it is whole yet, which is what
+the recorder's notes read, and as the last message that arrived whole, which
+is what a screen shows.
 """
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 from functools import cache
 
@@ -77,6 +82,19 @@ _TIMING_GAIN = 0.4
 _RATE_GAIN = 0.1
 # Never believe more than this much rate error, whatever the noise says.
 _RATE_LIMIT = 0.002
+
+# How many whole eight-character frames in a row have to say the same thing
+# before it is called the station's name, and how far back a different one
+# still counts against it. Stations here scroll song titles through the field
+# a word or two at a time, and send each word two or three times over -
+# KEXP's "The" came out as the station's name on 2026-12-18 under a rule of
+# two in a row. A frame takes about a second to arrive, so a fixed name is
+# believed after three or four seconds, inside the ten the listening history
+# waits before naming anything; a scrolling one never is, because a word
+# held long enough to pass is still sitting in the window beside the word
+# before it. Reasoned from that one station, not measured across many.
+NAME_REPEATS = 4
+NAME_WINDOW = 8
 # The same clock ratio moves the 57 kHz subcarrier by 5.6 Hz, which is 28
 # degrees of rotation across one DSP block, so the carrier tracker has to
 # follow a rate as well as a phase. These are its two loop gains, and the
@@ -508,8 +526,13 @@ class RdsState:
     text: str = ""
     # Whether the whole of that message has arrived, or it is still being
     # assembled. Anything reading the text as *data* - the song segmenter -
-    # must wait for this; a display showing it fill in need not.
+    # must wait for this.
     text_steady: bool = False
+    # The last message that arrived whole, kept on while the next one is
+    # being assembled. What a screen shows: `text` filling in read on screen
+    # as "Ma   ne Barn", four characters at a time with gaps where blocks
+    # were lost, and a new message blanked the old one the moment it began.
+    whole_text: str = ""
     pty: int | None = None
     pty_name: str = ""
     traffic_program: bool = False
@@ -527,11 +550,13 @@ class RdsState:
         A station sending a fixed name has said what it wants to be called.
         One scrolling a song title through the same field has not, and its
         callsign - which the identifier gives us and which never changes - is
-        the better answer there.
+        the better answer there. Where there is no callsign yet, nothing: a
+        frame of a scrolling field is a word of a song title, and it used to
+        be put on screen as the station's name.
         """
         if self.station_steady and self.station.strip():
             return self.station.strip()
-        return self.callsign or self.station.strip()
+        return self.callsign or ""
 
     @property
     def quality(self) -> float:
@@ -569,6 +594,9 @@ class RdsDecoder:
         self._name_have = 0
         self._name_next = 0
         self._name_steady = False
+        # The last few whole frames, newest last, for `NAME_REPEATS`.
+        self._name_frames: deque[bytes] = deque(maxlen=NAME_WINDOW)
+        self._whole = ""
         self._text = bytearray(b" " * 64)
         self._text_flag: bool | None = None
         # Which segments of the message on the air have arrived, as a bit
@@ -623,8 +651,11 @@ class RdsDecoder:
         if self._name_have == 0b1111:
             # American stations routinely scroll a song title through the name
             # field, so an eight-character frame is not necessarily a name.
-            # Two identical frames running is what tells the two apart.
-            self._name_steady = bytes(self._name_frame) == bytes(self._name)
+            # The same frame over and over, with nothing else in between for
+            # a while, is what tells the two apart - see `NAME_REPEATS`.
+            frames = self._name_frames
+            frames.append(bytes(self._name_frame))
+            self._name_steady = len(frames) >= NAME_REPEATS and len(set(frames)) == 1
             self._name[:] = self._name_frame
             self._name_have = 0
             self._name_next = -1
@@ -649,6 +680,7 @@ class RdsDecoder:
             self._text_span = 2
             if valid[3]:
                 self._note(segment, self._text_chars(segment * 2, d))
+                self._keep_whole()
             return
         self._text_span = 4
         changed = False
@@ -658,6 +690,29 @@ class RdsDecoder:
             changed = self._text_chars(segment * 4 + 2, d) or changed
         if valid[2] and valid[3]:
             self._note(segment, changed)
+            self._keep_whole()
+
+    def _keep_whole(self) -> None:
+        """Remember the message if all of it has now arrived.
+
+        Kept until the next one has arrived whole too, not cleared when it
+        starts: a screen showing the last whole message has something true to
+        say while the new one is being assembled, and blanking it there is
+        what made the line flicker between a title and a fragment of one.
+        """
+        if self._settled():
+            self._whole = self._message()
+
+    def _message(self) -> str:
+        """The buffer as text, ending at the carriage return if there is one.
+
+        Found in the bytes rather than the string: the decoder turns the
+        carriage return into a space, so by the time there is a string the end
+        of the message is gone.
+        """
+        text = "".join(_character(byte) for byte in self._text)
+        end = self._text.find(0x0D)
+        return (text if end < 0 else text[:end]).rstrip()
 
     def _text_chars(self, index: int, word: int) -> bool:
         """Write two characters. True where either was not already there."""
@@ -775,19 +830,16 @@ class RdsDecoder:
         return self._text_wrapped
 
     def snapshot(self, synced: bool, ok: int, bad: int) -> RdsState:
-        text = "".join(_character(byte) for byte in self._text)
         # A carriage return ends the message; everything after it is padding
-        # the station never meant anybody to read. Found in the bytes for the
-        # same reason as in `_settled`: the decoder has already turned it into
-        # a space by the time the string exists.
-        end = self._text.find(0x0D)
+        # the station never meant anybody to read.
         return RdsState(
             pi=self.pi,
             callsign=None if self.pi is None else callsign(self.pi),
             station="".join(_character(byte) for byte in self._name),
             station_steady=self._name_steady,
-            text=(text if end < 0 else text[:end]).rstrip(),
+            text=self._message(),
             text_steady=self._settled(),
+            whole_text=self._whole,
             pty=self.pty,
             pty_name="" if self.pty is None else PTY_NAMES[self.pty],
             traffic_program=self.traffic_program,

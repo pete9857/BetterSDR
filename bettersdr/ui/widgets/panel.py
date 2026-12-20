@@ -129,13 +129,18 @@ PANEL_WIDTH = 272
 # more room.
 MAX_PANEL_WIDTH = 520
 # How little a combo box may shrink to. Small enough that the sound-card list
-# cannot widen the panel, large enough that a mode name is still readable.
-MIN_FIELD_CHARS = 6
+# cannot widen the panel, large enough that "System default" and "First to
+# talk" read whole: at six characters the Output box said "System defa" at
+# every size (2026-12-18), because the column's one shared caption width was
+# set by its longest caption and the fields were left what remained.
+MIN_FIELD_CHARS = 14
 BACKGROUND = C.SURFACE
 # Where a wrapped control remembers the row it was put in. A Qt property
 # rather than an attribute, because the widget is a C++ object whose Python
 # wrapper is not guaranteed to be the same one twice.
 ROW_PROPERTY = "panelRow"
+# And where a labelled field remembers its caption, for the same reason.
+CAPTION_PROPERTY = "panelCaption"
 # The two other reasons a row can be off screen, kept beside the row for the
 # same reason: whichever of the three ran last must not be the one that wins.
 # `panelAllowed` is what the level and the fold between them permit;
@@ -241,8 +246,12 @@ def set_row_visible(widget: QWidget, shown: bool) -> None:
     30 Hz refresh says it has something to show.
     """
     row = _row_of(widget)
-    row.setProperty(WANTED_PROPERTY, bool(shown))
-    row.setVisible(bool(shown) and _flag(row, ALLOWED_PROPERTY))
+    # A labelled row is two widgets in the layout, and the caption has to go
+    # with its field or it is left reading "Slot to hear" over nothing.
+    caption = widget.property(CAPTION_PROPERTY)
+    for part in (row, caption) if isinstance(caption, QWidget) else (row,):
+        part.setProperty(WANTED_PROPERTY, bool(shown))
+        part.setVisible(bool(shown) and _flag(part, ALLOWED_PROPERTY))
     # And the heading follows, because emptying the last row of a section is
     # how a heading is left over a gap. Found by walking up rather than
     # declared at the call site: a view that forgot would leave a title with
@@ -472,6 +481,7 @@ class Section:
         self._layout.addRow(caption, fit_to_column(widget))
         self._rows.append((caption, at))
         self._rows.append((widget, at))
+        widget.setProperty(CAPTION_PROPERTY, caption)
         return widget
 
     def add_wide(
@@ -722,6 +732,14 @@ class ControlPanel(QScrollArea):
                 section.header.setProperty("firstSection", wanted)
                 section.header.style().unpolish(section.header)
                 section.header.style().polish(section.header)
+                # A repolish redraws the heading under its new rule but keeps
+                # the size it measured under the old one. A heading that had
+                # been first at Simple kept its 25 px at Standard, so its text
+                # sat on its own rule, and the one that took its place kept
+                # 44 (2026-12-18). A style change is what has it measure again.
+                QApplication.sendEvent(
+                    section.header, QEvent(QEvent.Type.StyleChange)
+                )
 
     # -- folding -----------------------------------------------------------
 

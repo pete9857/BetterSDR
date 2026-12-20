@@ -416,6 +416,25 @@ def test_a_frame_from_the_channel_it_left_does_not_count_for_the_new_one():
     assert hunt.step(20.0 + p25.ACQUIRE_S + 0.1, last_frame=10.0) == 851_000_000
 
 
+def test_back_from_a_call_the_hunt_says_it_is_regaining_not_lost():
+    """The moment after every call, before the frame sync is found again,
+    was reported on the Trunked page as the control channel lost."""
+    hunt = p25.ControlHunt(851_000_000)
+    hunt.learn(_named(851_000_000, [852_000_000]))
+    assert not hunt.regaining(10.0, last_frame=9.0)
+    hunt.returned(30.0)
+    # The last frame was heard before the radio went to the call.
+    assert hunt.regaining(30.5, last_frame=20.0)
+    assert hunt.step(30.5, last_frame=20.0) is None
+    # Heard again: regained.
+    assert not hunt.regaining(31.0, last_frame=30.8)
+    # Not heard within the patience an arrival gets: that is a loss, and
+    # the hunt moves on, after which there is nothing to be regaining.
+    assert not hunt.regaining(30.0 + p25.ACQUIRE_S + 0.1, last_frame=20.0)
+    assert hunt.step(30.0 + p25.ACQUIRE_S + 0.1, last_frame=20.0) == 852_000_000
+    assert not hunt.regaining(30.0 + p25.ACQUIRE_S + 0.2, last_frame=20.0)
+
+
 def test_the_hunt_comes_round_again_and_learns_each_name_once():
     hunt = p25.ControlHunt(851_000_000)
     hunt.learn(_named(851_000_000, [852_000_000, 853_000_000]))

@@ -16,14 +16,17 @@ there: Mode S is a 1 Mbit/s data burst and audio would only hiss.
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer
+from PySide6.QtCore import Signal as QtSignal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
+    QFrame,
     QHBoxLayout,
     QLabel,
     QPushButton,
     QScrollArea,
     QSplitter,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -31,19 +34,21 @@ from PySide6.QtWidgets import (
 from ..core.engine import Engine
 from ..decode.adsb import AdsbState, Aircraft
 from .levels import Level
-from .theme import C, qss
-from .widgets.aircraftcard import AircraftCard
-from .widgets.planemap import PlaneMap
+from .theme import C, set_role
+from .widgets.aircraftcard import AircraftCard, map_tip
+from .widgets.elided import ElidedLabel
+from .widgets.help import HelpLabel, label_for
+from .widgets.planemap import NO_POSITIONS, PlaneMap
 
 REFRESH_HZ = 5
 
 # How much of the screen the list gets when an aircraft is picked out on the
-# map. A splitter opens at the size hints of its panes, and a list of cards
-# hints at almost nothing until there are cards in it - so the pane that the
-# click is *about* was a 60 px strip showing the top of one row. A third is
-# enough for two aircraft and the beginning of a third, which is the answer
-# to "what does this one say" without taking the map away from under the dot
-# that was just clicked.
+# map and the list is under it. A splitter opens at the size hints of its
+# panes, and a list of cards hints at almost nothing until there are cards in
+# it - so the pane that the click is *about* was a 60 px strip showing the
+# top of one row. A third is enough for two aircraft and the beginning of a
+# third, which is the answer to "what does this one say" without taking the
+# map away from under the dot that was just clicked.
 #
 # A third of the *screen*, not of the splitter: the heading and the button
 # above it are a fifth of the window, so a third of what is left is a quarter
@@ -52,36 +57,48 @@ LIST_SHARE = 1.0 / 3.0
 # ...but never so much of the splitter that the map stops being a map. The
 # click that asked for this landed on it.
 MAX_LIST_SHARE = 0.6
-# What the screen opens at, before anybody has dragged the handle. The map is
-# the better of the two on arrival - it is the one that says whether the
-# aerial is working at all - but not by so much that the list should be a
-# strip.
+# What the screen opens at, map over list, before anybody has dragged the
+# handle. The map is the better of the two on arrival - it is the one that
+# says whether the aerial is working at all - but not by so much that the
+# list should be a strip.
 OPENING_SHARES = (0.6, 0.4)
+# From this width the list is a column beside the map rather than a pane
+# under it (the user's choice, 2026-12-18). Under it, a wide window made the
+# map a strip and stretched every card across 2,400 px with its button at the
+# far end; beside it, the map is nearly square and a card is read in one look.
+SIDE_BY_SIDE_PX = 1100
+# The column's width beside the map: a share of the page, held between what
+# a card needs and what it can use.
+LIST_COLUMN_SHARE = 0.3
+LIST_COLUMN_PX = (380, 480)
+# The explanation before the first listen is at most this wide, as Discover's.
+INTRO_MAX_PX = 760
 
-VIEW_STYLE = qss("""
-QWidget#aircraft { background: @bg; }
-QPushButton#receive {
-    background: @accent; color: @on-accent; border: 1px solid @accent;
-    padding: 7px 22px; font-weight: 600;
-}
-QPushButton#receive:hover { background: @accent-hover; border-color: @accent-hover; }
-QPushButton#receive:checked { background: @good-soft; color: @good; border-color: @good; }
-QWidget#planeList { background: @bg; }
-""")
+VIEW_STYLE = """
+QWidget#aircraft { background: transparent; }
+QWidget#planeList { background: transparent; }
+"""
 
 WAITING = (
     "Nothing heard yet. Aircraft are heard best with the aerial by a window "
     "or outdoors, with a view of the sky - indoors, in the middle of a "
     "building, there may be nothing to hear at all."
 )
-IDLE = (
-    "Press Listen for aircraft. Anything overhead shows up below as it is "
-    "heard."
-)
+LISTENING = "Listening on 1090 MHz. Nothing heard yet."
+STOPPED = "Press Listen for aircraft to hear them again."
+
+
+def list_column_px(page_width: int) -> int:
+    """How wide the list is beside the map on a page this wide."""
+    low, high = LIST_COLUMN_PX
+    return int(min(high, max(low, page_width * LIST_COLUMN_SHARE)))
 
 
 class AircraftView(QWidget):
     """Receive 1090 MHz and list the aircraft that are talking."""
+
+    # A Learn article asked for from the explanation's link.
+    helpRequested = QtSignal(str)
 
     def __init__(
         self,
@@ -98,6 +115,10 @@ class AircraftView(QWidget):
         # One selection shared by both panes: two would drift apart within
         # seconds and neither would be wrong on its own.
         self._selected: int | None = None
+        # Which way the split was last laid out, so a resize only restates
+        # the panes' sizes when it changes that, and a handle somebody
+        # dragged stays where they left it.
+        self._side_by_side: bool | None = None
 
         self._build()
         self.set_level(level)
@@ -115,46 +136,51 @@ class AircraftView(QWidget):
         outer.setContentsMargins(20, 16, 20, 16)
         outer.setSpacing(10)
 
+        # A title and one line. The paragraph the page used to open with is
+        # its empty state now (`_intro`), read once rather than over the map.
+        header = QVBoxLayout()
+        header.setSpacing(2)
         heading = QLabel("Aircraft overhead")
-        heading.setObjectName("heading")
-        outer.addWidget(heading)
-
+        set_role(heading, "title")
+        header.addWidget(heading)
         subheading = QLabel(
-            "Aircraft broadcast who they are, how high they are and where "
-            "they are, on 1090 MHz. They are drawn on the map as they report "
-            "a position, coloured by height. The radio listens there while "
-            "this screen is running, so the station you were tuned to goes "
-            "quiet until you stop."
+            "Who is flying over you, where and how high, as the aircraft "
+            "themselves report it."
         )
-        subheading.setObjectName("subheading")
+        set_role(subheading, "subtitle")
         subheading.setWordWrap(True)
-        outer.addWidget(subheading)
+        header.addWidget(subheading)
+        outer.addLayout(header)
 
         row = QHBoxLayout()
-        row.setSpacing(10)
+        row.setSpacing(14)
         self.receive_button = QPushButton("Listen for aircraft")
-        self.receive_button.setObjectName("receive")
+        set_role(self.receive_button, "primary")
         self.receive_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.receive_button.clicked.connect(self._receive_clicked)
         row.addWidget(self.receive_button)
-        row.addStretch(1)
+        # Beside the button rather than under it: it is what the button is
+        # doing. Cut short with "..." rather than widening the page.
+        self.status = ElidedLabel("")
+        self.status.setObjectName("status")
+        row.addWidget(self.status, 1)
         outer.addLayout(row)
 
-        self.status = QLabel("")
-        self.status.setObjectName("status")
-        outer.addWidget(self.status)
-
         self.map = PlaneMap()
-        self.map.setToolTip(
-            "Everything that has said where it is, drawn to fit. Click an "
-            "aircraft to find it in the list below. There is no street map "
-            "underneath because nothing here is downloaded - what is on "
-            "screen is what the aerial received."
+        # The pointer resting on an aircraft names it, with the facts its
+        # label has no room for; on open map it says how to move the map.
+        # Once this was one paragraph for the whole map, wherever it rested.
+        self.map.set_describer(
+            lambda plane: map_tip(plane, self.map.basemap)
         )
         self.map.selectionChanged.connect(self._map_selected)
 
         self.list_area = QScrollArea()
         self.list_area.setWidgetResizable(True)
+        self.list_area.setFrameShape(QFrame.Shape.NoFrame)
+        self.list_area.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
         self.list_area.viewport().setAutoFillBackground(True)
         palette = self.list_area.viewport().palette()
         palette.setColor(self.list_area.viewport().backgroundRole(), QColor(C.BG))
@@ -164,7 +190,7 @@ class AircraftView(QWidget):
         self.list_layout = QVBoxLayout(holder)
         self.list_layout.setContentsMargins(0, 0, 8, 0)
         self.list_layout.setSpacing(8)
-        self.empty = QLabel(IDLE)
+        self.empty = QLabel(WAITING)
         self.empty.setObjectName("empty")
         self.empty.setWordWrap(True)
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -179,15 +205,103 @@ class AircraftView(QWidget):
         self.split = QSplitter(Qt.Orientation.Vertical)
         self.split.addWidget(self.map)
         self.split.addWidget(self.list_area)
-        self.split.setStretchFactor(0, 3)
-        self.split.setStretchFactor(1, 2)
         self.split.setChildrenCollapsible(True)
-        # Stretch factors decide how *extra* room is shared out; the opening
-        # sizes come from the panes' own hints, and an empty list hints at
-        # nothing. Stated outright, or the screen opens with the list as a
-        # strip and stays that way until somebody finds the handle.
-        self.split.setSizes([int(share * 1000) for share in OPENING_SHARES])
-        outer.addWidget(self.split, 1)
+
+        # The explanation until the first listen; the map and the list after.
+        self.body = QStackedWidget()
+        intro_page = QWidget()
+        intro_row = QHBoxLayout(intro_page)
+        intro_row.setContentsMargins(0, 8, 0, 0)
+        # Centred between two stretches rather than by an alignment flag, for
+        # the reason Discover found: a box that aligns an item measures its
+        # wrapped text at the whole row's width.
+        intro_row.addStretch(1)
+        self.intro = self._intro()
+        intro_row.addWidget(self.intro, 0, Qt.AlignmentFlag.AlignTop)
+        intro_row.addStretch(1)
+        intro_page.installEventFilter(self)
+        self.body.addWidget(intro_page)
+        self.body.addWidget(self.split)
+        outer.addWidget(self.body, 1)
+
+    def _intro(self) -> QFrame:
+        """What the page is for, shown where the map will be.
+
+        What the heading used to say on every visit, said once before the
+        first listen: what the aircraft send, that the radio leaves the
+        station while this page listens, and where the aerial wants to be.
+        """
+        panel = QFrame()
+        set_role(panel, "panel")
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(24, 20, 24, 22)
+        layout.setSpacing(10)
+        title = QLabel("See the aircraft flying over you")
+        set_role(title, "heading")
+        layout.addWidget(title)
+        for text in (
+            "Airliners and most other aircraft broadcast who they are, where "
+            "they are and how high they are, twice a second, on 1090 MHz. "
+            "Press Listen for aircraft and each one appears on the map and in "
+            "the list as it is heard, coloured by its height.",
+            "While this page listens, the radio is tuned to 1090 MHz, so the "
+            "station you were playing goes quiet. It comes back when you "
+            "press Stop or leave the page.",
+            "Aircraft are heard best with the aerial by a window or outdoors, "
+            "with a view of the sky. Indoors, in the middle of a building, "
+            "there may be nothing to hear at all.",
+        ):
+            body = QLabel(text)
+            set_role(body, "body")
+            body.setWordWrap(True)
+            layout.addWidget(body)
+        link = label_for("More about how aircraft are heard", topic="adsb")
+        if isinstance(link, HelpLabel):
+            link.helpRequested.connect(self.helpRequested.emit)
+        layout.addWidget(link, 0, Qt.AlignmentFlag.AlignLeft)
+        return panel
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
+        if event.type() == QEvent.Type.Resize and watched is self.body.widget(0):
+            # A fixed width, never only a maximum: wrapping text in a centred
+            # box with just a maximum never settles its height (Amendment 27).
+            room = event.size().width()
+            self.intro.setFixedWidth(max(240, min(INTRO_MAX_PX, room)))
+        return super().eventFilter(watched, event)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt's name
+        super().resizeEvent(event)
+        self._arrange()
+
+    def _arrange(self) -> None:
+        """Map beside list on a wide page, map over list on a narrow one."""
+        wide = self.width() >= SIDE_BY_SIDE_PX
+        if wide == self._side_by_side:
+            return
+        self._side_by_side = wide
+        if wide:
+            self.split.setOrientation(Qt.Orientation.Horizontal)
+            self.split.setStretchFactor(0, 1)
+            self.split.setStretchFactor(1, 0)
+            margins = self.layout().contentsMargins()
+            room = max(self.width() - margins.left() - margins.right(), 1)
+            column = list_column_px(self.width())
+            self.split.setSizes([room - column, column])
+        else:
+            self.split.setOrientation(Qt.Orientation.Vertical)
+            self.split.setStretchFactor(0, 3)
+            self.split.setStretchFactor(1, 2)
+            # Stretch factors decide how *extra* room is shared out; the
+            # opening sizes come from the panes' own hints, and an empty list
+            # hints at nothing. Stated outright, or the screen opens with the
+            # list as a strip and stays that way until somebody finds the
+            # handle.
+            self.split.setSizes([int(share * 1000) for share in OPENING_SHARES])
+
+    @property
+    def side_by_side(self) -> bool:
+        """Whether the list is beside the map rather than under it."""
+        return bool(self._side_by_side)
 
     # -- level -------------------------------------------------------------
 
@@ -200,6 +314,7 @@ class AircraftView(QWidget):
 
     def start(self) -> None:
         self._timer.start()
+        self._show_state(self.engine.receiving_adsb)
 
     def stop(self) -> None:
         """Leaving the screen gives the radio back.
@@ -220,8 +335,17 @@ class AircraftView(QWidget):
             self.engine.stop_adsb()
             return
         self._clear()
-        self.status.setText("Tuning to 1090 MHz...")
         self.engine.start_adsb()
+        if self.engine.receiving_adsb:
+            self.status.setText("Tuning to 1090 MHz...")
+        else:
+            # Refused: another page has the radio. Said, rather than a button
+            # that was pressed and did nothing.
+            self.status.setText(
+                "The radio is busy on another page. Stop it there, then try "
+                "again."
+            )
+        self._show_state(self.engine.receiving_adsb)
 
     def _tick(self) -> None:
         # Driven by what the engine is actually doing rather than by what the
@@ -233,12 +357,29 @@ class AircraftView(QWidget):
             "Stop" if receiving else "Listen for aircraft"
         )
         state = self.engine.adsb_update()
-        if state is None:
-            return
-        self._show(state.aircraft)
-        self.map.show_aircraft(state.aircraft)
-        self.status.setText(self._summary(state, receiving))
-        self.empty.setText(WAITING if receiving else IDLE)
+        if state is not None:
+            self._show(state.aircraft)
+            self.map.show_aircraft(state.aircraft)
+            self.status.setText(self._summary(state, receiving))
+        self._show_state(receiving)
+
+    def _show_state(self, receiving: bool) -> None:
+        """The explanation, or the map and list, and what each says empty.
+
+        The explanation until there is something to show: before the first
+        listen, and after one that heard nothing. Once anything has been
+        heard it stays on screen after Stop, like a finished scan's list.
+        """
+        heard = bool(self._cards)
+        self.body.setCurrentIndex(1 if receiving or heard else 0)
+        if heard and self.map.plotted == 0:
+            self.map.set_empty_text(NO_POSITIONS)
+        else:
+            self.map.set_empty_text(LISTENING if receiving else STOPPED)
+        # One message, on the map, until there is a list to read; the list
+        # pane's own says only what the map cannot: where the aerial goes.
+        self.empty.setText(WAITING)
+        self.empty.setVisible(receiving and not heard)
 
     def _summary(self, state: AdsbState, receiving: bool) -> str:
         """One line of what the receiver is doing, in the user's terms.
@@ -307,7 +448,13 @@ class AircraftView(QWidget):
             return
         sizes = self.split.sizes()
         total = sum(sizes)
-        if len(sizes) == 2 and total > 0:
+        if self.side_by_side:
+            # Beside the map the list is always in view, unless somebody
+            # dragged it shut - in which case the click asks for it back.
+            if len(sizes) == 2 and sizes[1] == 0 and total > 0:
+                column = list_column_px(self.width())
+                self.split.setSizes([total - column, column])
+        elif len(sizes) == 2 and total > 0:
             wanted = min(
                 int(round(self.height() * LIST_SHARE)),
                 int(round(total * MAX_LIST_SHARE)),
@@ -347,7 +494,7 @@ class AircraftView(QWidget):
         for plane in aircraft:
             card = self._cards.get(plane.icao)
             if card is None:
-                card = AircraftCard(plane, level=self.level)
+                card = AircraftCard(plane, level=self.level, basemap=self.map.basemap)
                 card.chosen.connect(self._card_chosen)
                 card.set_picked(plane.icao == self._selected)
                 self._cards[plane.icao] = card
@@ -369,7 +516,6 @@ class AircraftView(QWidget):
             for position, icao in enumerate(order):
                 self.list_layout.insertWidget(position + 1, self._cards[icao])
         self._order = order
-        self.empty.setVisible(not aircraft)
 
     def _clear(self) -> None:
         for card in self._cards.values():
@@ -379,7 +525,6 @@ class AircraftView(QWidget):
         self._cards.clear()
         self._order = ()
         self._selected = None
-        self.empty.setVisible(True)
         self.map.clear()
 
 

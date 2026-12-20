@@ -68,7 +68,7 @@ from ...decode.hdradio import HdState
 from ...decode.rds import RdsState
 from ...dsp.stereo import BLEND_MONO_FLOOR
 from ..levels import Level
-from ..theme import qss
+from ..theme import hover_text, qss
 from .help import HelpLabel, label_for
 from .icons import glyph
 
@@ -430,7 +430,9 @@ def _from_rds(rds: RdsState, level: Level, badges: tuple[Badge, ...]) -> Station
         parts.append(rds.callsign)
     if level >= Level.STANDARD and rds.traffic_program and not rds.traffic_announcement:
         parts.append("Carries traffic news")
-    text = rds.text.strip()
+    # The last message that arrived whole, never the one being assembled:
+    # that read "Ma   ne Barn" on the panel and the now-playing bar alike.
+    text = rds.whole_text.strip()
     waiting = ""
     if not name and not text:
         waiting = (
@@ -646,7 +648,7 @@ class _Elided(QLabel):
         if text == self._full:
             return
         self._full = text
-        self.setToolTip(text.strip())
+        self.setToolTip(hover_text(text.strip()))
         self._paint()
 
     def resizeEvent(self, event) -> None:
@@ -868,7 +870,7 @@ class StationPanel(QFrame):
                 label.style().polish(label)
             if label.text() != badge.text:
                 label.setText(badge.text)
-            label.setToolTip(badge.tip)
+            label.setToolTip(hover_text(badge.tip))
             label.setVisible(True)
 
 

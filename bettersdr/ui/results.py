@@ -22,8 +22,10 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from typing import Protocol
 
-from ..scan.classifier import Signal
+from ..scan import bandplan
+from ..scan.classifier import Signal, is_classification
 
 # The orders offered, as (what the user reads, what is stored). Worded as an
 # answer to "what should be at the top", not as a column name.
@@ -177,6 +179,49 @@ def hidden_count(signals: Sequence[Signal], hidden: Iterable[str] = ()) -> int:
     return sum(1 for signal in signals if signal.label in excluded)
 
 
+class _Named(Protocol):
+    name: str
+
+
+class _Lookup(Protocol):
+    """A bookmark store or a listening history: both answer `find`."""
+
+    def find(self, frequency_hz: float) -> _Named | None: ...
+
+
+def known_name(
+    signal: Signal,
+    saved: _Lookup | None = None,
+    heard: _Lookup | None = None,
+) -> str:
+    """What this frequency is called, by whoever has named it. Blank if nobody.
+
+    Three namers, most particular first. The user, in the saved list, because
+    a name somebody typed is the one they will look for. The station, in the
+    listening history, because a name read off RDS or HD Radio the last time
+    it played is the name on the air. And the band plan, for the channels it
+    names - "Channel 19", "WX1" - which is what somebody on that channel calls
+    it. A card titled with none of them is titled with its frequency.
+
+    A saved name that is only a classification is not a name. "Save these to
+    my list" files every result under its label, and a list of fifty cards
+    all titled "FM Radio" is the fault the card's title exists to cure.
+    """
+    hz = signal.frequency_hz
+    if saved is not None:
+        entry = saved.find(hz)
+        name = entry.name.strip() if entry is not None else ""
+        if name and not is_classification(name):
+            return name
+    if heard is not None:
+        entry = heard.find(hz)
+        if entry is not None and entry.name.strip():
+            return entry.name.strip()
+    band = bandplan.find(hz)
+    channel = band.channel(hz) if band is not None else None
+    return channel.name if channel is not None else ""
+
+
 __all__ = [
     "DEFAULT_SORT",
     "MATCH_TOLERANCE_HZ",
@@ -184,6 +229,7 @@ __all__ = [
     "SORT_KEYS",
     "Kind",
     "hidden_count",
+    "known_name",
     "neighbour",
     "sort_signals",
     "summarise",

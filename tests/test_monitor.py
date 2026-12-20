@@ -556,3 +556,92 @@ def test_a_ledger_with_nothing_in_it_is_not_an_error():
     assert state.channels == ()
     assert state.busy == 0
     assert np.isfinite(state.elapsed_s)
+
+
+# -- held to saved channels (Amendment 28) -----------------------------------
+
+SAVED = (
+    mon.Watched(155_430_000.0, "nfm", 25_000.0),
+    mon.Watched(155_685_000.0, "am", 12_500.0),
+)
+
+
+def test_a_watch_keeps_only_what_sits_on_a_saved_channel():
+    found = [
+        signal(155_431_500),  # the first channel, read 1.5 kHz off
+        signal(155_500_000),  # between them: nobody asked
+        signal(155_686_000),  # the second
+    ]
+    kept = mon.on_channels(found, SAVED)
+    assert [s.frequency_hz for s in kept] == [155_430_000.0, 155_685_000.0]
+
+
+def test_a_watched_channel_is_heard_the_way_it_was_saved():
+    """Auditioned through the user's mode and width, never the classifier's:
+    that is what its card's Listen would do."""
+    (kept,) = mon.on_channels([signal(155_686_000)], SAVED)
+    assert kept.mode == "am"
+    assert kept.demod_bandwidth_hz == 12_500.0
+
+
+def test_two_readings_of_one_channel_are_one_sighting():
+    weak, strong = signal(155_428_000, snr_db=12.0), signal(155_431_000, snr_db=30.0)
+    (kept,) = mon.on_channels([weak, strong], SAVED)
+    assert kept.snr_db == strong.snr_db
+
+
+def test_a_channel_tolerance_is_half_the_channel_but_never_tighter_than_the_ledger():
+    assert mon.Watched(1e8, "nfm", 25_000.0).tolerance_hz == 12_500.0
+    assert mon.Watched(1e8, "usb", 2_800.0).tolerance_hz == mon.MATCH_TOLERANCE_HZ
+
+
+def test_a_monitor_held_to_channels_lists_only_them_and_counts_them():
+    watcher, _ = build(channels=SAVED)
+    for _ in range(3):
+        watcher.note_pass([signal(155_431_000), signal(157_000_000)])
+    state = watcher.snapshot()
+    assert [c.frequency_hz for c in state.channels] == [155_430_000.0]
+    assert state.channels[0].sightings == 3
+    assert state.watched == 2
+    assert watcher.signal_at(155_430_000.0).mode == "nfm"
+
+
+def test_a_band_monitor_is_not_held_to_anything():
+    watcher, _ = build()
+    watcher.note_pass([signal(157_000_000)])
+    assert watcher.snapshot().watched == 0
+    watcher.note_pass([signal(157_000_000)])
+    assert len(watcher.snapshot().channels) == 1
+
+
+def test_channels_close_together_share_one_look():
+    """Thirty marine channels are a tile or two, not thirty retunes."""
+    marine = [mon.Watched(156_000_000.0 + 25_000.0 * i, "nfm", 25_000.0)
+              for i in range(30)]
+    planned = mon.watch_ranges(marine, lambda _c: 2_400_000)
+    assert len(planned) == 1
+    low, high, rate = planned[0]
+    assert low <= 156_000_000 - 12_500 and high >= 156_725_000 + 12_500
+    assert rate == 2_400_000
+
+
+def test_channels_too_far_apart_for_one_window_are_looked_at_apart():
+    far = [mon.Watched(152_007_000.0, "nfm", 12_500.0),
+           mon.Watched(155_430_000.0, "nfm", 25_000.0),
+           mon.Watched(931_862_500.0, "nfm", 20_000.0)]
+    planned = mon.watch_ranges(far, lambda _c: 2_400_000)
+    assert len(planned) == 3
+    for (low, high, _rate), channel in zip(planned, far, strict=True):
+        assert low <= channel.frequency_hz <= high
+        # A channel on its own is a range only as wide as itself.
+        assert high - low == pytest.approx(2 * channel.tolerance_hz, abs=1)
+
+
+def test_channels_that_want_different_windows_never_share_one():
+    """The rule `bandplan.sweep_ranges` follows: one window for both is wrong
+    about one of them."""
+    near = [mon.Watched(1_700_000.0, "am", 10_000.0),
+            mon.Watched(1_750_000.0, "am", 10_000.0)]
+    rates = {1_700_000.0: 240_000, 1_750_000.0: 2_400_000}
+    planned = mon.watch_ranges(near, lambda c: rates[c.frequency_hz])
+    assert sorted(rate for *_span, rate in planned) == [240_000, 2_400_000]

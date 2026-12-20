@@ -26,27 +26,29 @@ waterfall's ring buffer. What is left in the widget is paint calls.
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from time import monotonic
 
 import numpy as np
 from pyqtgraph.functions import arrayToQPath
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtCore import Signal as QtSignal
 from PySide6.QtGui import (
     QColor,
     QFont,
     QFontMetricsF,
+    QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
     QPolygonF,
 )
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QPushButton, QToolTip, QWidget
 
 from ...decode.adsb import Aircraft
 from ..basemap import Basemap, load
-from ..theme import C
+from ..theme import C, hover_text
 
 # One nautical mile in degrees of latitude. A minute of arc, by definition,
 # which is why aviation uses it and why no conversion constant is needed in
@@ -71,17 +73,18 @@ _STEPS = (1.0, 2.0, 5.0)
 # a pixel there is nothing to see for the work; above two or three the coast
 # starts to look like a polygon.
 LAND_DETAIL_PX = 1.5
-# Water is the ground the whole map is painted on and land is one step up
-# from it: the two are told apart by a shade, not by a contrast, because
-# everything here is there to be recognised at a glance and then ignored.
-# Anything competing with the aircraft for attention is a worse map.
-WATER_COLOUR = "#0a121a"
-LAND_COLOUR = "#18222c"
-COAST_COLOUR = "#3d5468"
-LAKE_EDGE_COLOUR = "#31465a"
-BORDER_COLOUR = "#26323e"
-CITY_COLOUR = "#46586a"
-CITY_LABEL_COLOUR = "#6a8094"
+# Water is the ground the whole map is painted on and land is a step up from
+# it. Still quieter than the aircraft, because anything competing with them
+# for attention is a worse map - but a step that can be seen: one shade apart
+# (#0a121a against #18222c) was reported on hardware as land that could not
+# be told from water anywhere but along the coast (2026-12-18).
+WATER_COLOUR = "#060b11"
+LAND_COLOUR = "#1d2935"
+COAST_COLOUR = "#536f88"
+LAKE_EDGE_COLOUR = "#40596f"
+BORDER_COLOUR = "#3a4958"
+CITY_COLOUR = "#61768a"
+CITY_LABEL_COLOUR = "#8a9db0"
 # The dark outline that keeps an aircraft symbol legible against either.
 SYMBOL_EDGE_COLOUR = "#080d13"
 # The ring drawn round the aircraft the user has picked out, and the same
@@ -92,6 +95,10 @@ SELECTED_COLOUR = C.ACCENT
 # it is pointing at, so this is deliberately generous - but not so generous
 # that two aircraft in formation become one target.
 HIT_RADIUS_PX = 18.0
+
+# What the pointer resting on open map says. One line: an aircraft says far
+# more, and the rest of the map's story is in Learn.
+MAP_HINT = "Scroll to zoom, drag to move the map"
 # The graticule is drawn as a wash rather than a colour, so that one number
 # reads the same over water and over land.
 GRATICULE_COLOUR = QColor(255, 255, 255, 13)
@@ -108,6 +115,18 @@ BIG_CITY_POPULATION = 100_000
 # airway structure: everything a receiver on a rooftop actually sees.
 LOW_FT = 0.0
 HIGH_FT = 40_000.0
+# The key to those colours, top left: how wide, and what it says where.
+KEY_WIDTH_PX = 190.0
+KEY_LABELS = (("Ground", 0.0), ("20,000", 0.5), ("40,000 ft", 1.0))
+# The height of the row the longitude labels run along. Nothing else writes
+# there: a town's name over a longitude is two labels and neither readable.
+LABEL_STRIP_PX = 18.0
+# What the map says before it has anywhere to put an aircraft.
+NO_POSITIONS = (
+    "No positions yet. An aircraft has to send two halves of a position "
+    "before it can be placed, which takes a few seconds after it is first "
+    "heard."
+)
 
 
 def nice_number(value: float) -> float:
@@ -224,6 +243,258 @@ def fit(
     return Projection(centre_lat, centre_lon, min(scale, largest), width, height)
 
 
+# -- where the map looks ----------------------------------------------------
+#
+# The map used to be fitted to the aircraft afresh on every refresh, five
+# times a second, so every new position nudged the zoom and the centre and
+# the whole picture breathed. Reported on hardware as jarring (2026-12-18).
+# The frame is a standing decision now: it moves when an aircraft reaches
+# its edge, draws in only once everything has stayed well inside it for a
+# while, and glides when it does either. A person can also take it over,
+# with the wheel and a drag, and hand it back.
+
+# The least the map shows across when it chooses for itself, so one
+# aircraft is seen over a stretch of land somebody can recognise. 16 nautical
+# miles is a city and its suburbs: Seattle with Bellevue and Bainbridge.
+MIN_FRAME_NM = 16.0
+# Room left round the aircraft when a frame is chosen, as a share of their
+# spread on each side. It is what lets them fly on for a minute or two before
+# the frame has to move again.
+HEADROOM = 0.25
+# An aircraft this close to the edge of what is shown, as a share of it,
+# moves the frame. A little inside the edge, so its label still fits.
+EDGE_SHARE = 0.06
+# The frame draws in when the one it would choose is under this share of the
+# one it has...
+SHRINK_SHARE = 0.5
+# ...and has been for this long. At the edge of range aircraft come and go
+# in seconds, and a map that zoomed in each time one went would breathe again.
+SHRINK_AFTER_S = 30.0
+# How long a move takes on screen. Long enough to follow, short enough that
+# nobody waits for it.
+GLIDE_S = 0.6
+# One notch of the wheel.
+WHEEL_ZOOM = 1.25
+# How far a person can zoom, across the narrower side of the map.
+MIN_ZOOM_NM = 2.0
+MAX_ZOOM_NM = 900.0
+# How far the pointer moves before a press is a drag rather than a click.
+DRAG_PX = 4.0
+
+
+@dataclass(frozen=True)
+class Frame:
+    """A stretch of the world the map has to show, as latitude and longitude.
+
+    In degrees rather than in pixels, so it means the same thing after the
+    window is resized: the map widens it to the window's shape (`fitted`) and
+    never shows less of it.
+    """
+
+    south: float
+    west: float
+    north: float
+    east: float
+
+    @property
+    def centre(self) -> tuple[float, float]:
+        return (self.south + self.north) / 2.0, (self.west + self.east) / 2.0
+
+    @property
+    def squeeze(self) -> float:
+        return max(math.cos(math.radians(self.centre[0])), 1e-6)
+
+    @property
+    def tall(self) -> float:
+        """Degrees of latitude from bottom to top."""
+        return self.north - self.south
+
+    @property
+    def wide(self) -> float:
+        """Side to side, in degrees of latitude - the same units as `tall`."""
+        return (self.east - self.west) * self.squeeze
+
+    @property
+    def span_nm(self) -> float:
+        """The narrower side, in nautical miles."""
+        return min(self.tall, self.wide) * NM_PER_DEGREE
+
+    def fitted(self, width: float, height: float) -> Frame:
+        """The same frame widened to the window's shape: what is on screen."""
+        if width <= 0.0 or height <= 0.0:
+            return self
+        aspect = width / height
+        tall, wide = max(self.tall, 1e-9), max(self.wide, 1e-9)
+        if wide / tall < aspect:
+            wide = tall * aspect
+        else:
+            tall = wide / aspect
+        lat, lon = self.centre
+        half_lon = wide / self.squeeze / 2.0
+        return Frame(lat - tall / 2.0, lon - half_lon, lat + tall / 2.0, lon + half_lon)
+
+    def inset(self, share: float) -> Frame:
+        """Smaller by `share` of its size on every side."""
+        dlat = self.tall * share
+        dlon = (self.east - self.west) * share
+        return Frame(
+            self.south + dlat, self.west + dlon, self.north - dlat, self.east - dlon
+        )
+
+    def contains(self, lat: float, lon: float) -> bool:
+        return self.south <= lat <= self.north and self.west <= lon <= self.east
+
+    def toward(self, other: Frame, share: float) -> Frame:
+        """Part of the way to `other`: 0 is this frame and 1 is that one."""
+        return Frame(
+            self.south + (other.south - self.south) * share,
+            self.west + (other.west - self.west) * share,
+            self.north + (other.north - self.north) * share,
+            self.east + (other.east - self.east) * share,
+        )
+
+    def zoomed(self, factor: float, lat: float, lon: float) -> Frame:
+        """Larger by `factor` (smaller under 1), keeping `lat, lon` in place.
+
+        Keeping the point under the pointer where it is, which is how every
+        map zooms: whatever was being looked at stays under the pointer.
+        """
+        return Frame(
+            lat + (self.south - lat) * factor,
+            lon + (self.west - lon) * factor,
+            lat + (self.north - lat) * factor,
+            lon + (self.east - lon) * factor,
+        )
+
+    def moved(self, dlat: float, dlon: float) -> Frame:
+        return Frame(
+            self.south + dlat, self.west + dlon, self.north + dlat, self.east + dlon
+        )
+
+    def projection(self, width: float, height: float) -> Projection:
+        """Where every point of this frame lands on a window of that size."""
+        shown = self.fitted(width, height)
+        lat, lon = shown.centre
+        return Projection(lat, lon, height / max(shown.tall, 1e-12), width, height)
+
+
+def frame_around(
+    points: Sequence[tuple[float, float]],
+    min_span_nm: float = MIN_FRAME_NM,
+    headroom: float = HEADROOM,
+) -> Frame | None:
+    """The frame the map would choose for these aircraft, or `None`."""
+    if not points:
+        return None
+    lats = [lat for lat, _ in points]
+    lons = [lon for _, lon in points]
+    lat = (min(lats) + max(lats)) / 2.0
+    lon = (min(lons) + max(lons)) / 2.0
+    squeeze = max(math.cos(math.radians(lat)), 1e-6)
+    least = min_span_nm / NM_PER_DEGREE
+    tall = max((max(lats) - min(lats)) * (1.0 + 2.0 * headroom), least)
+    wide = max((max(lons) - min(lons)) * squeeze * (1.0 + 2.0 * headroom), least)
+    half_lon = wide / squeeze / 2.0
+    return Frame(lat - tall / 2.0, lon - half_lon, lat + tall / 2.0, lon + half_lon)
+
+
+def clamp_zoom(frame: Frame) -> Frame:
+    """The same frame, held between the closest and the widest a person may go."""
+    span = frame.span_nm
+    if span < MIN_ZOOM_NM:
+        lat, lon = frame.centre
+        return frame.zoomed(MIN_ZOOM_NM / max(span, 1e-9), lat, lon)
+    if span > MAX_ZOOM_NM:
+        lat, lon = frame.centre
+        return frame.zoomed(MAX_ZOOM_NM / span, lat, lon)
+    return frame
+
+
+def glide(share: float) -> float:
+    """Eased progress through a move: quick to start, gentle to land."""
+    share = min(1.0, max(0.0, share))
+    return 1.0 - (1.0 - share) ** 3
+
+
+class AutoFrame:
+    """Where the map looks, and when it is allowed to move.
+
+    Pure logic against a clock it is handed, like `scan/monitor.py`, because
+    both of its failures are about time and look fine in a single picture: a
+    frame that moves on every refresh, and one that never comes back in once
+    an aircraft has gone.
+
+    `following` is whether the map is choosing for itself. Once somebody has
+    zoomed or dragged it, it is theirs (`hold`) until they hand it back
+    (`follow`), and no aircraft moves it.
+    """
+
+    def __init__(
+        self,
+        min_span_nm: float = MIN_FRAME_NM,
+        shrink_after_s: float = SHRINK_AFTER_S,
+    ) -> None:
+        self.min_span_nm = min_span_nm
+        self.shrink_after_s = shrink_after_s
+        self.frame: Frame | None = None
+        self.following = True
+        self._tight_since: float | None = None
+
+    def update(
+        self,
+        points: Sequence[tuple[float, float]],
+        width: float,
+        height: float,
+        now: float,
+    ) -> bool:
+        """Look at where the aircraft are now. True when the frame moved."""
+        if not self.following or not points or width <= 0.0 or height <= 0.0:
+            self._tight_since = None
+            return False
+        wanted = frame_around(points, self.min_span_nm)
+        if self.frame is None:
+            self.frame = wanted
+            return True
+        shown = self.frame.fitted(width, height)
+        inner = shown.inset(EDGE_SHARE)
+        if not all(inner.contains(lat, lon) for lat, lon in points):
+            self.frame = wanted
+            self._tight_since = None
+            return True
+        # Both widened to the same window, so one side is the comparison.
+        if wanted.fitted(width, height).tall < shown.tall * SHRINK_SHARE:
+            if self._tight_since is None:
+                self._tight_since = now
+            elif now - self._tight_since >= self.shrink_after_s:
+                self.frame = wanted
+                self._tight_since = None
+                return True
+        else:
+            self._tight_since = None
+        return False
+
+    def hold(self, frame: Frame) -> None:
+        """Somebody has moved the map. It stays where they put it."""
+        self.frame = frame
+        self.following = False
+        self._tight_since = None
+
+    def follow(self, points: Sequence[tuple[float, float]]) -> bool:
+        """Hand the map back. True when that moved it."""
+        self.following = True
+        self._tight_since = None
+        wanted = frame_around(points, self.min_span_nm)
+        if wanted is None or wanted == self.frame:
+            return False
+        self.frame = wanted
+        return True
+
+    def reset(self) -> None:
+        self.frame = None
+        self.following = True
+        self._tight_since = None
+
+
 def altitude_colour(altitude_ft: float | None, on_ground: bool = False) -> QColor:
     """Low and warm to high and cool, with the ground its own colour.
 
@@ -315,6 +586,22 @@ def nearest_aircraft(
             nearest = distance
             best = plane.icao
     return best
+
+
+def _plane_tip(plane: Aircraft) -> str:
+    """What the pointer resting on an aircraft says, before anybody has said
+    otherwise: its label. The aircraft page gives the map a fuller one."""
+    detail = _plane_detail(plane)
+    return f"{plane.label}\n{detail}" if detail else plane.label
+
+
+def _plane_detail(plane: Aircraft) -> str:
+    """The second line of an aircraft's label on the map."""
+    if plane.on_ground:
+        return "on the ground"
+    if plane.altitude_ft is not None:
+        return f"{plane.altitude_ft:,} ft"
+    return ""
 
 
 def city_dot(population: int) -> float:
@@ -472,10 +759,36 @@ class PlaneMap(QWidget):
         # memory: what the map has drawn, not what the receiver knows.
         self._trails: dict[int, list[tuple[float, float]]] = {}
         self._projection: Projection | None = None
+        # Where the map means to look, and where it is looking on the way
+        # there: the two differ only while it glides.
+        self._auto = AutoFrame()
+        self._shown: Frame | None = None
+        self._glide_from: Frame | None = None
+        self._glide_started = 0.0
+        self._glide_timer = QTimer(self)
+        self._glide_timer.setInterval(16)
+        self._glide_timer.timeout.connect(self._glide_step)
+        # A press is a click until the pointer moves; then it is a drag.
+        self._press_at: QPointF | None = None
+        self._press_frame: Frame | None = None
+        self._dragging = False
+        self._empty_text = NO_POSITIONS
+        self._describe: Callable[[Aircraft], str] = _plane_tip
         # Loaded once and shared: the loader is cached, and a missing data
         # file gives an empty basemap rather than an error, so the map is
         # drawn either way.
         self.basemap: Basemap = load()
+
+        # Shown only once somebody has moved the map themselves, because
+        # until then it is already doing what this button asks.
+        self.follow_button = QPushButton("Show all aircraft", self)
+        self.follow_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.follow_button.setToolTip(hover_text(
+            "Go back to fitting the map round every aircraft heard, and "
+            "following them as they fly."
+        ))
+        self.follow_button.clicked.connect(self.follow)
+        self.follow_button.setVisible(False)
 
     # -- data --------------------------------------------------------------
 
@@ -491,15 +804,89 @@ class PlaneMap(QWidget):
         ):
             self._selected = None
             self.selectionChanged.emit(None)
+        if self._auto.update(
+            self._points(), float(self.width()), float(self.height()), monotonic()
+        ):
+            self._glide_to(self._auto.frame)
         self.update()
 
     def clear(self) -> None:
         self._aircraft = ()
         self._trails.clear()
         self._projection = None
+        self._auto.reset()
+        self._shown = None
+        self._glide_timer.stop()
+        self.follow_button.setVisible(False)
         if self._selected is not None:
             self._selected = None
             self.selectionChanged.emit(None)
+        self.update()
+
+    def set_empty_text(self, text: str) -> None:
+        """What the map says while it has nothing to draw."""
+        if text != self._empty_text:
+            self._empty_text = text
+            self.update()
+
+    def _points(self) -> list[tuple[float, float]]:
+        return [
+            (float(plane.latitude), float(plane.longitude))
+            for plane in self._aircraft
+            if plane.has_position
+        ]
+
+    # -- where it looks ----------------------------------------------------
+
+    @property
+    def following(self) -> bool:
+        """Whether the map is choosing where to look, rather than the user."""
+        return self._auto.following
+
+    @property
+    def frame(self) -> Frame | None:
+        """Where the map is looking now, mid-glide included."""
+        return self._shown
+
+    def follow(self) -> None:
+        """Hand the map back to the aircraft, after a zoom or a drag."""
+        if self._auto.follow(self._points()):
+            self._glide_to(self._auto.frame)
+        self.follow_button.setVisible(False)
+
+    def _hold(self, frame: Frame) -> None:
+        """Somebody moved the map: show this, at once, and keep it."""
+        frame = clamp_zoom(frame)
+        self._auto.hold(frame)
+        self._glide_timer.stop()
+        self._shown = frame
+        self._place_follow_button()
+        self.follow_button.setVisible(True)
+        self.update()
+
+    def _glide_to(self, frame: Frame | None) -> None:
+        if frame is None:
+            return
+        if self._shown is None or not self.isVisible():
+            # Nothing to glide from, or nobody to watch it: arrive.
+            self._shown = frame
+            self._glide_timer.stop()
+            return
+        self._glide_from = self._shown
+        self._glide_started = monotonic()
+        self._glide_timer.start()
+
+    def _glide_step(self) -> None:
+        target = self._auto.frame
+        if target is None or self._glide_from is None:
+            self._glide_timer.stop()
+            return
+        share = (monotonic() - self._glide_started) / GLIDE_S
+        if share >= 1.0:
+            self._shown = target
+            self._glide_timer.stop()
+        else:
+            self._shown = self._glide_from.toward(target, glide(share))
         self.update()
 
     # -- selection ---------------------------------------------------------
@@ -526,24 +913,82 @@ class PlaneMap(QWidget):
             return None
         return nearest_aircraft(self._projection, self._aircraft, x, y)
 
+    # -- what the pointer is resting on -------------------------------------
+
+    def set_describer(self, describe: Callable[[Aircraft], str]) -> None:
+        """How to describe an aircraft the pointer rests on.
+
+        Handed in rather than written here, because what a person wants to
+        know about an aircraft - its airline, the nearest town - is the card's
+        business, and the card's module already draws on this one.
+        """
+        self._describe = describe
+
+    def tip_at(self, x: float, y: float) -> tuple[str, QRect | None]:
+        """What to say with the pointer resting at `x, y`, and the area it
+        stays true over.
+
+        The aircraft under it, described; over open map, how to move the map,
+        in one line; nothing before there is a map, or in the middle of a
+        drag. The area is a small square round the aircraft or the pointer,
+        so the tip goes as soon as the pointer moves on.
+        """
+        if self._shown is None or self._projection is None or self._dragging:
+            return "", None
+        reach = int(HIT_RADIUS_PX)
+        icao = self._hit(x, y)
+        for plane in self._aircraft:
+            if plane.icao == icao and plane.has_position:
+                px, py = self._projection.to_pixel(
+                    float(plane.latitude), float(plane.longitude)
+                )
+                area = QRect(int(px) - reach, int(py) - reach, 2 * reach, 2 * reach)
+                return self._describe(plane), area
+        area = QRect(int(x) - reach, int(y) - reach, 2 * reach, 2 * reach)
+        return MAP_HINT, area
+
+    def event(self, event) -> bool:
+        if event.type() == QEvent.Type.ToolTip:
+            text, area = self.tip_at(float(event.pos().x()), float(event.pos().y()))
+            if text:
+                QToolTip.showText(event.globalPos(), hover_text(text), self, area)
+            else:
+                # Taken, not ignored: an ignored tip goes to the page behind.
+                QToolTip.hideText()
+            return True
+        return super().event(event)
+
     # -- input -------------------------------------------------------------
 
     def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt's name
         if event.button() != Qt.MouseButton.LeftButton:
             super().mousePressEvent(event)
             return
-        position = event.position()
-        icao = self._hit(position.x(), position.y())
-        # A click on empty sky clears the selection. Somewhere to put a
-        # highlight down matters as much as somewhere to pick one up.
-        if icao != self._selected:
-            self._selected = icao
-            self.update()
-            self.selectionChanged.emit(icao)
+        self._press_at = event.position()
+        self._press_frame = (
+            None
+            if self._shown is None
+            else self._shown.fitted(float(self.width()), float(self.height()))
+        )
+        self._dragging = False
         event.accept()
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802 - Qt's name
         position = event.position()
+        if self._press_at is not None and self._press_frame is not None:
+            dx = position.x() - self._press_at.x()
+            dy = position.y() - self._press_at.y()
+            if self._dragging or math.hypot(dx, dy) > DRAG_PX:
+                self._dragging = True
+                self.setCursor(Qt.CursorShape.ClosedHandCursor)
+                scale = self.height() / max(self._press_frame.tall, 1e-12)
+                # Dragged the way the hand moves: the land follows the pointer.
+                self._hold(
+                    self._press_frame.moved(
+                        dy / scale, -dx / (scale * self._press_frame.squeeze)
+                    )
+                )
+                return
         over = self._hit(position.x(), position.y()) is not None
         self.setCursor(
             Qt.CursorShape.PointingHandCursor
@@ -551,6 +996,51 @@ class PlaneMap(QWidget):
             else Qt.CursorShape.ArrowCursor
         )
         super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt's name
+        if event.button() != Qt.MouseButton.LeftButton or self._press_at is None:
+            super().mouseReleaseEvent(event)
+            return
+        clicked = not self._dragging
+        at = self._press_at
+        self._press_at = None
+        self._press_frame = None
+        self._dragging = False
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+        if clicked:
+            icao = self._hit(at.x(), at.y())
+            # A click on empty sky clears the selection. Somewhere to put a
+            # highlight down matters as much as somewhere to pick one up.
+            if icao != self._selected:
+                self._selected = icao
+                self.update()
+                self.selectionChanged.emit(icao)
+        event.accept()
+
+    def wheelEvent(self, event) -> None:  # noqa: N802 - Qt's name
+        if self._projection is None or self._shown is None:
+            super().wheelEvent(event)
+            return
+        notches = event.angleDelta().y() / 120.0
+        if notches == 0.0:
+            event.ignore()
+            return
+        position = event.position()
+        lat, lon = self._projection.to_position(position.x(), position.y())
+        shown = self._shown.fitted(float(self.width()), float(self.height()))
+        self._hold(shown.zoomed(WHEEL_ZOOM ** -notches, lat, lon))
+        event.accept()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt's name
+        super().resizeEvent(event)
+        self._place_follow_button()
+
+    def _place_follow_button(self) -> None:
+        # Under the scale bar, at the right: the corner nothing else wants.
+        hint = self.follow_button.sizeHint()
+        self.follow_button.setGeometry(
+            self.width() - hint.width() - 12, 40, hint.width(), hint.height()
+        )
 
     @property
     def plotted(self) -> int:
@@ -564,21 +1054,40 @@ class PlaneMap(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.fillRect(self.rect(), QColor(WATER_COLOUR))
 
-        points = [
-            (float(plane.latitude), float(plane.longitude))
-            for plane in self._aircraft
-            if plane.has_position
-        ]
-        projection = fit(points, float(self.width()), float(self.height()))
-        self._projection = projection
-        if projection is None:
+        if self._shown is None:
+            self._projection = None
             self._paint_empty(painter)
             painter.end()
             return
+        projection = self._shown.projection(float(self.width()), float(self.height()))
+        self._projection = projection
 
         self._paint_land(painter, projection)
-        self._paint_graticule(painter, projection)
-        self._paint_cities(painter, projection)
+        key = self._key_rect()
+        # Where nothing else may write: the key, the scale bar and its
+        # button, and the row of longitude labels along the bottom.
+        reserved = [
+            key,
+            QRectF(projection.width - 260.0, 0.0, 260.0, 34.0),
+            QRectF(0.0, projection.height - LABEL_STRIP_PX, projection.width, 99.0),
+        ]
+        if self.follow_button.isVisible():
+            reserved.append(QRectF(self.follow_button.geometry()).adjusted(-4, -4, 4, 4))
+        self._paint_graticule(painter, projection, reserved)
+        # The aircraft and their labels are drawn last, over everything, so a
+        # town's name under one is two labels on top of each other: the town
+        # gives way.
+        metrics = QFontMetricsF(self._label_font())
+        planes: list[QRectF] = []
+        for plane in self._aircraft:
+            if plane.has_position:
+                x, y = projection.to_pixel(float(plane.latitude), float(plane.longitude))
+                planes.append(QRectF(x - 9.0, y - 9.0, 18.0, 18.0))
+                planes.append(self._label_box(projection, plane, metrics))
+        self._paint_cities(painter, projection, [*reserved, *planes])
+        # Under the aircraft rather than over them: one flying through the
+        # corner is still one somebody wants to see.
+        self._paint_key(painter, key)
         for plane in self._aircraft:
             if plane.has_position:
                 self._paint_trail(painter, projection, plane)
@@ -596,10 +1105,46 @@ class PlaneMap(QWidget):
         painter.drawText(
             self.rect().adjusted(24, 24, -24, -24),
             int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap),
-            "No positions yet. An aircraft has to send two halves of a "
-            "position before it can be placed, which takes a few seconds "
-            "after it is first heard.",
+            self._empty_text,
         )
+
+    def _key_rect(self) -> QRectF:
+        return QRectF(10.0, 10.0, KEY_WIDTH_PX, 40.0)
+
+    def _paint_key(self, painter: QPainter, rect: QRectF) -> None:
+        """What the colours mean, in the top left corner.
+
+        The aircraft are coloured by height, and a colour that has to be
+        guessed at is a colour that says nothing.
+        """
+        backing = QColor(WATER_COLOUR)
+        backing.setAlpha(200)
+        painter.setPen(QPen(QColor(BORDER_COLOUR), 1.0))
+        painter.setBrush(backing)
+        painter.drawRoundedRect(rect, 6.0, 6.0)
+
+        font = QFont(self.font())
+        font.setPointSizeF(8.0)
+        painter.setFont(font)
+        metrics = QFontMetricsF(font)
+        left = rect.left() + 10.0
+        right = rect.right() - 10.0
+        bar = QRectF(left, rect.top() + 9.0, right - left, 6.0)
+        gradient = QLinearGradient(bar.topLeft(), bar.topRight())
+        for stop in range(0, 11):
+            share = stop / 10.0
+            height_ft = LOW_FT + share * (HIGH_FT - LOW_FT)
+            gradient.setColorAt(share, altitude_colour(height_ft))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(gradient)
+        painter.drawRoundedRect(bar, 3.0, 3.0)
+
+        painter.setPen(QPen(QColor(C.TEXT_2)))
+        baseline = bar.bottom() + 4.0 + metrics.ascent()
+        for text, share in KEY_LABELS:
+            width = metrics.horizontalAdvance(text)
+            x = left + share * (right - left) - width * share
+            painter.drawText(QPointF(x, baseline), text)
 
     def _window(self, projection: Projection) -> tuple[float, float, float, float]:
         """West, south, east, north of what is on screen."""
@@ -620,9 +1165,14 @@ class PlaneMap(QWidget):
         # Land, then the lakes painted back out of it in the water colour, so
         # the Great Lakes are water rather than holes; then the shoreline
         # along the edge of each, then the state borders on top of both.
+        # `more_lakes` is Natural Earth's supplement for North America - Lake
+        # Washington and its like, which the world layer leaves out - and a
+        # layer of its own, because two copies of one lake in a single
+        # odd-even fill would cancel and leave it land.
         for name, fill, stroke, width in (
             ("land", LAND_COLOUR, COAST_COLOUR, 1.1),
             ("lakes", WATER_COLOUR, LAKE_EDGE_COLOUR, 0.9),
+            ("more_lakes", WATER_COLOUR, LAKE_EDGE_COLOUR, 0.9),
             ("states", None, BORDER_COLOUR, 1.0),
         ):
             arrays = land_arrays(self.basemap, name, window, level)
@@ -650,7 +1200,12 @@ class PlaneMap(QWidget):
                 arrayToQPath(x, y, connect=connect if shore is None else shore)
             )
 
-    def _paint_cities(self, painter: QPainter, projection: Projection) -> None:
+    def _paint_cities(
+        self,
+        painter: QPainter,
+        projection: Projection,
+        reserved: Sequence[QRectF] = (),
+    ) -> None:
         cities = self.basemap.visible_cities(
             *self._window(projection), limit=CITY_LIMIT
         )
@@ -661,8 +1216,9 @@ class PlaneMap(QWidget):
         painter.setFont(font)
         metrics = QFontMetricsF(font)
         # Largest first, so where two names collide the one that survives is
-        # the one more likely to mean something to somebody.
-        drawn: list[QRectF] = []
+        # the one more likely to mean something to somebody. The key, the
+        # scale and the longitude row are already taken.
+        drawn: list[QRectF] = list(reserved)
         named = 0
         for city in cities:
             x, y = projection.to_pixel(city.latitude, city.longitude)
@@ -674,7 +1230,10 @@ class PlaneMap(QWidget):
                 continue
             width = metrics.horizontalAdvance(city.name)
             box = QRectF(x + 5.0, y - 8.0, width, 11.0)
-            if any(box.intersects(other) for other in drawn):
+            # Not cut off by an edge either: "Du" is not a town, and nor is
+            # the bottom half of "Everett".
+            cut = box.right() > projection.width - 2.0 or box.top() < 2.0
+            if cut or any(box.intersects(other) for other in drawn):
                 continue
             drawn.append(box)
             named += 1
@@ -682,13 +1241,19 @@ class PlaneMap(QWidget):
             painter.setPen(QPen(QColor(CITY_LABEL_COLOUR)))
             painter.drawText(QPointF(x + 5.0, y + 3.0), city.name)
 
-    def _paint_graticule(self, painter: QPainter, projection: Projection) -> None:
+    def _paint_graticule(
+        self,
+        painter: QPainter,
+        projection: Projection,
+        reserved: Sequence[QRectF] = (),
+    ) -> None:
         step = graticule_step(projection)
         label_pen = QPen(QColor(GRATICULE_LABEL_COLOUR))
         line_pen = QPen(GRATICULE_COLOUR, 1)
         font = QFont(self.font())
         font.setPointSizeF(8.0)
         painter.setFont(font)
+        metrics = QFontMetricsF(font)
 
         top_lat, left_lon = projection.to_position(0.0, 0.0)
         bottom_lat, _ = projection.to_position(0.0, projection.height)
@@ -699,8 +1264,13 @@ class PlaneMap(QWidget):
             _, y = projection.to_pixel(line, projection.centre_lon)
             painter.setPen(line_pen)
             painter.drawLine(QPointF(0.0, y), QPointF(projection.width, y))
-            painter.setPen(label_pen)
-            painter.drawText(QPointF(6.0, y - 4.0), format_degrees(line, "lat"))
+            # Not where it would sit on the longitude row, nor under the key:
+            # 47.60 N written across 122.56 W is neither.
+            text = format_degrees(line, "lat")
+            box = QRectF(6.0, y - 15.0, metrics.horizontalAdvance(text), 12.0)
+            if not any(box.intersects(other) for other in reserved):
+                painter.setPen(label_pen)
+                painter.drawText(QPointF(6.0, y - 4.0), text)
             line += step
 
         line = math.ceil(left_lon / step) * step
@@ -714,7 +1284,7 @@ class PlaneMap(QWidget):
             painter.setPen(line_pen)
             painter.drawLine(QPointF(x, 0.0), QPointF(x, projection.height))
             text = format_degrees(line, "lon")
-            width = QFontMetricsF(font).horizontalAdvance(text) + 12.0
+            width = metrics.horizontalAdvance(text) + 12.0
             # The last one on the right is dropped rather than drawn off the
             # edge: half a longitude is not a smaller label, it is a wrong
             # one, and the line itself still says where the meridian is.
@@ -781,25 +1351,10 @@ class PlaneMap(QWidget):
             painter.drawPolygon(arrow)
         painter.restore()
 
-        font = QFont(self.font())
-        font.setPointSizeF(8.5)
+        font = self._label_font()
         painter.setFont(font)
-        metrics = QFontMetricsF(font)
-        detail = ""
-        if plane.on_ground:
-            detail = "on the ground"
-        elif plane.altitude_ft is not None:
-            detail = f"{plane.altitude_ft:,} ft"
-        # An aircraft near the right-hand edge gets its label on the other
-        # side of it. The margin `fit` leaves is for the symbol, not for
-        # however long a callsign happens to be.
-        widest = max(
-            metrics.horizontalAdvance(plane.label),
-            metrics.horizontalAdvance(detail),
-        )
-        left = x + 9.0
-        if left + widest > projection.width - 4.0:
-            left = x - 9.0 - widest
+        detail = _plane_detail(plane)
+        left = self._label_box(projection, plane, QFontMetricsF(font)).left()
         painter.setPen(
             QPen(QColor(SELECTED_COLOUR) if picked else QColor(C.TEXT))
         )
@@ -807,6 +1362,30 @@ class PlaneMap(QWidget):
         if detail:
             painter.setPen(QPen(QColor(C.TEXT_2)))
             painter.drawText(QPointF(left, y + 12.0), detail)
+
+    def _label_font(self) -> QFont:
+        font = QFont(self.font())
+        font.setPointSizeF(8.5)
+        return font
+
+    def _label_box(
+        self, projection: Projection, plane: Aircraft, metrics: QFontMetricsF
+    ) -> QRectF:
+        """Where an aircraft's two lines of label go.
+
+        An aircraft near the right-hand edge gets its label on the other
+        side of it. The room the frame leaves is for the symbol, not for
+        however long a callsign happens to be.
+        """
+        x, y = projection.to_pixel(float(plane.latitude), float(plane.longitude))
+        widest = max(
+            metrics.horizontalAdvance(plane.label),
+            metrics.horizontalAdvance(_plane_detail(plane)),
+        )
+        left = x + 9.0
+        if left + widest > projection.width - 4.0:
+            left = x - 9.0 - widest
+        return QRectF(left, y - 10.0, widest, 26.0)
 
     def _paint_scale(self, painter: QPainter, projection: Projection) -> None:
         distance, pixels = scale_bar(projection)
@@ -834,12 +1413,19 @@ class PlaneMap(QWidget):
 
 __all__ = [
     "HIT_RADIUS_PX",
+    "MAP_HINT",
+    "MIN_FRAME_NM",
     "MIN_SPAN_NM",
     "TRAIL_POINTS",
     "NM_PER_DEGREE",
+    "AutoFrame",
+    "Frame",
     "PlaneMap",
     "Projection",
     "altitude_colour",
+    "clamp_zoom",
+    "frame_around",
+    "glide",
     "city_dot",
     "distance_nm",
     "fit",

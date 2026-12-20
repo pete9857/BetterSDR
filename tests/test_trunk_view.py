@@ -150,6 +150,8 @@ def test_a_named_talkgroup_keeps_its_number_where_somebody_compares_lists():
     row = trunkcard.heard_row(group(3101), 40.0, names=names, number=True)
     assert row[0] == "Fire Dispatch (3101)"
     assert trunkcard.heard_row(group(3101), 40.0, names=names)[0] == "Fire Dispatch"
+    # Unnamed, it is the number under the column's own heading.
+    assert trunkcard.heard_row(group(205), 40.0, names=names)[0] == "205"
 
 
 def test_naming_says_where_names_come_from_and_how_to_undo_one():
@@ -306,7 +308,8 @@ def test_every_reason_the_follower_gives_has_its_own_words():
     }
     assert len(set(said.values())) == len(reasons)
     assert said[follow.WHY_PLAYING] == "Playing now."
-    assert "one at a time" in said[follow.WHY_BUSY]
+    # Said on every card but the playing one, so one short line.
+    assert said[follow.WHY_BUSY] == "Waiting: the radio plays one call at a time."
     assert "private" in said[follow.WHY_PRIVATE].lower()
 
 
@@ -641,7 +644,10 @@ def test_a_muted_radio_is_said_while_calls_play():
     on = follow.FollowPrefs(enabled=True)
     install = plugins.InstallState(installed=INSTALLED)
     said = trunkcard.voice_text(_update(prefs=on), True, install, muted=True)
-    assert "untick Mute on the Listen screen" in said
+    # The Mute box left the listening screen's column in the redesign; the
+    # bar's speaker is where the sound is turned back on, on every page.
+    assert "speaker at the bottom of the window" in said
+    assert "Listen screen" not in said
 
 
 def test_the_decoder_is_named_from_standard_and_its_workings_at_expert():
@@ -751,6 +757,35 @@ def test_a_lost_channel_says_what_happens_next():
     assert "has not named a standby" in alone
 
 
+def test_a_call_being_played_is_not_a_lost_control_channel():
+    """With the radio away on a call nothing is read, so two seconds in the
+    receiver stops calling itself locked - and the line said the control
+    channel had been lost while a call played normally. The hunt waits for
+    the call, so nothing had been."""
+    away = system(last_frame=30.0)
+    assert not away.locked
+    target = follow.Target(3101, 853_475_000, 1, True, 0x2000 | 395, 10.0)
+    playing = replace(
+        update(replace(away, secondary_hz=(852_881_250,))), following=target
+    )
+    for level in Level:
+        text = trunkcard.status_text(playing, True, level)
+        assert text == trunkcard.AWAY
+        assert "Lost" not in text
+    # Back from it, before the channel is heard again, is not lost either.
+    back = replace(update(replace(away, secondary_hz=(852_881_250,))), regaining=True)
+    text = trunkcard.status_text(back, True, Level.STANDARD)
+    assert text.startswith("Back from the call.") and "Lost" not in text
+    # Once heard it reads as ever, the flag or no.
+    assert trunkcard.status_text(
+        replace(update(system()), regaining=True), True, Level.SIMPLE
+    ).startswith("Reading the control channel")
+    # Stopped is still stopped, whatever was playing when it stopped.
+    stopped = trunkcard.status_text(replace(update(system()), following=target), False,
+                                    Level.SIMPLE)
+    assert stopped.startswith("Stopped.")
+
+
 def test_a_stopped_session_says_where_it_last_read():
     text = trunkcard.status_text(update(system()), False, Level.SIMPLE)
 
@@ -760,16 +795,25 @@ def test_a_stopped_session_says_where_it_last_read():
 
 
 def test_an_empty_call_list_says_why_it_is_empty():
-    assert trunkcard.talking_placeholder(None, False) == trunkcard.IDLE
+    """Before the first session the page is its explanation, so a list with
+    no session behind it has been stopped."""
+    assert trunkcard.talking_placeholder(None, False) == trunkcard.STOPPED
     assert trunkcard.talking_placeholder(update(P25State()), True) == trunkcard.WAITING
     assert trunkcard.talking_placeholder(update(system()), True) == trunkcard.QUIET
 
 
-def test_the_idle_advice_says_where_control_channels_are_found():
+def test_the_explanation_says_where_control_channels_are_found():
     # By the name of the chip that sweeps them, which the band plan carries,
-    # and the name of the button a recognised one carries.
-    assert "Trunked Radio" in trunkcard.IDLE
-    assert signalcard.OPEN_SYSTEM in trunkcard.IDLE
+    # and the name of the button a recognised one carries...
+    standard = " ".join(trunkcard.intro_paragraphs(Level.STANDARD))
+    assert "Trunked Radio" in standard
+    assert signalcard.OPEN_SYSTEM in standard
+    assert "RadioReference" in standard
+    # ...but only where the chip is: Discover offers it from Standard.
+    simple = " ".join(trunkcard.intro_paragraphs(Level.SIMPLE))
+    assert "RadioReference" in simple
+    assert "Trunked Radio" not in simple and signalcard.OPEN_SYSTEM not in simple
+    assert "goes quiet" in simple
 
 
 def test_waiting_for_the_radio_says_what_for_and_where_it_will_go():
@@ -781,6 +825,57 @@ def test_waiting_for_the_radio_says_what_for_and_where_it_will_go():
     assert "Monitor" in watch
     aircraft = trunkcard.waiting_text(854_487_500, scanning=False, monitoring=False)
     assert "Aircraft" in aircraft
+
+
+# -- systems read before ----------------------------------------------------------
+
+
+def test_a_system_is_remembered_once_it_has_said_who_it_is():
+    """A frequency that never read as a control channel is not offered back."""
+    assert trunkcard.recent_entry(854_487_500, P25State()) is None
+    entry = trunkcard.recent_entry(
+        854_487_500, system(vendor="Motorola", rfss=1, site=27)
+    )
+    assert entry == trunkcard.RecentSystem(854_487_500, "Motorola", "1F4", "1-27")
+    same = trunkcard.recent_entry(769_356_250, system(rfss=9, site=9, vendor=None))
+    assert same.site == "9" and same.vendor == ""
+
+
+def test_a_remembered_system_reads_at_the_level_it_is_read_at():
+    entry = trunkcard.RecentSystem(854_487_500, "Motorola", "3AB", "1-27")
+    assert trunkcard.recent_name(entry, Level.SIMPLE) == "Motorola system, site 1-27"
+    assert trunkcard.recent_name(entry, Level.STANDARD) == (
+        "Motorola system 3AB, site 1-27"
+    )
+    assert trunkcard.recent_text(entry, Level.SIMPLE).startswith("854.48750 MHz")
+    bare = trunkcard.RecentSystem(769_356_250)
+    assert trunkcard.recent_name(bare, Level.EXPERT) == "Trunked system"
+
+
+def test_reading_a_system_again_moves_it_to_the_top_and_the_list_is_kept_short():
+    one, two = trunkcard.RecentSystem(1), trunkcard.RecentSystem(2)
+    listed = trunkcard.remember((one, two), trunkcard.RecentSystem(2, "Motorola"))
+    assert [e.hz for e in listed] == [2, 1]
+    assert listed[0].vendor == "Motorola"
+    many: tuple = ()
+    for hz in range(1, 20):
+        many = trunkcard.remember(many, trunkcard.RecentSystem(hz))
+    assert len(many) == trunkcard.RECENT_LIMIT
+    assert many[0].hz == 19
+
+
+def test_the_remembered_list_survives_a_settings_file_somebody_edited():
+    entries = (
+        trunkcard.RecentSystem(854_487_500, "Motorola", "3AB", "1-27"),
+        trunkcard.RecentSystem(769_356_250),
+    )
+    stored = trunkcard.recent_to_setting(entries)
+    assert trunkcard.recent_from_setting(stored) == entries
+    junk = [{"hz": "x"}, "text", {"hz": -5}, {"vendor": "no frequency"},
+            {"hz": 769_356_250}, {"hz": 769_356_250, "vendor": "twice"}]
+    assert trunkcard.recent_from_setting(junk) == (trunkcard.RecentSystem(769_356_250),)
+    for nothing in (None, "", {}, 12):
+        assert trunkcard.recent_from_setting(nothing) == ()
 
 
 # -- what the system says about itself -------------------------------------------
@@ -880,7 +975,7 @@ def test_speech_is_what_the_grants_said():
     assert trunkcard.speech_text(group(encrypted_calls=2, clear_calls=0)) == "Encrypted"
     assert (
         trunkcard.speech_text(group(encrypted_calls=1, clear_calls=1))
-        == "Clear and encrypted"
+        == "Both"
     )
     assert trunkcard.speech_text(group(encrypted_calls=0, clear_calls=0)) == ""
 
@@ -911,4 +1006,5 @@ def test_a_beginner_sees_who_was_talking_and_how_much():
         if level <= Level.SIMPLE
     ]
 
-    assert shown == ["Talkgroup", "Last heard", "Calls"]
+    assert shown == ["Talkgroup", "When", "Calls"]
+    assert len(trunkcard.HEARD_TIPS) == len(trunkcard.HEARD_COLUMNS)

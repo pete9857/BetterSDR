@@ -34,7 +34,10 @@ the views name.
 "hiss" does not know the article is called "Noise blanker", and somebody who
 just read the word "capcode" on the pager panel needs to land on POCSAG. So
 every article carries the other names it goes by, and the body is searched as
-well as the title - ranked below it, but searched.
+well as the title - ranked below it, but searched. The names are shown under
+the title; the `keywords` beside them are only searched, because "import
+names" and "radioreference" find the talkgroups article without being
+anything a talkgroup is called.
 """
 
 from __future__ import annotations
@@ -54,6 +57,20 @@ DEFAULT_EDITION = "glossary"
 # a wiki link: it is the one cross-reference syntax a non-programmer editing
 # this file is likely to have met before.
 LINK = re.compile(r"\[\[([a-z0-9-]+)(?:\|([^\]]+))?\]\]")
+# `**bold**` and `*italic*`, the two pieces of Markdown somebody writing prose
+# reaches for without thinking - and did, in eleven articles, which then showed
+# their asterisks. A star must hug the words it marks, so "5 * 3" is left be.
+BOLD = re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*")
+ITALIC = re.compile(r"(?<![\w*])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![\w*])")
+# A title's own leading article, dropped when the title is read inside a
+# sentence: "the [[spectrum]]" is "the spectrum", never "the The spectrum".
+LEADING_ARTICLE = re.compile(r"^(?:the|a|an)\s+", re.IGNORECASE)
+# Where a sentence ends, so a link that starts the next one is capitalised.
+SENTENCE_END = (".", "?", "!")
+
+# The pages an article's control can be on, by the names the rail gives them.
+# Learn is not one: an article is already on it.
+PAGES = ("Discover", "Listen", "Bookmarks", "Aircraft", "Trunked", "Recordings")
 
 # How search results are ordered. A hit in the title beats a hit in the other
 # names it goes by, which beats the one-line summary, which beats the body -
@@ -84,6 +101,12 @@ class Article:
     also: tuple[str, ...] = ()
     see: tuple[str, ...] = ()
     category: str = ""
+    # Searched as the names are, never shown. A word somebody might type
+    # looking for this article that is not another name for its subject.
+    keywords: tuple[str, ...] = ()
+    # The page the control is on, by the rail's name for it, or "" where
+    # there is no one page to go to. The article offers to go there.
+    page: str = ""
     # Everything searchable, lowercased once at load. Search runs on every
     # keystroke and there are seventy-odd of these.
     haystack: tuple[str, str, str, str] = field(
@@ -113,9 +136,11 @@ def _prose(text: object) -> str:
 def _haystack(
     title: str, also: tuple[str, ...], summary: str, body: tuple[str, ...]
 ) -> tuple[str, str, str, str]:
+    """`also` here is the names and the keywords together: both are searched
+    alike, and only the names are shown."""
     return (
         title.lower(),
-        " ".join(also).lower(),
+        " | ".join(also).lower(),
         summary.lower(),
         # Link markup stripped, so searching for "sideband" does not match an
         # article merely because it links to [[ssb|sideband]] - the display
@@ -144,6 +169,7 @@ def load(edition: str = DEFAULT_EDITION) -> tuple[Category, ...]:
             title = _prose(item.get("title", ""))
             summary = _prose(item.get("summary", ""))
             also = tuple(_prose(name) for name in item.get("also", []))
+            keywords = tuple(_prose(word) for word in item.get("keywords", []))
             body = tuple(_prose(text) for text in item.get("body", []))
             articles.append(
                 Article(
@@ -155,7 +181,9 @@ def load(edition: str = DEFAULT_EDITION) -> tuple[Category, ...]:
                     also=also,
                     see=tuple(str(slug) for slug in item.get("see", [])),
                     category=name,
-                    haystack=_haystack(title, also, summary, body),
+                    keywords=keywords,
+                    page=_prose(item.get("page", "")),
+                    haystack=_haystack(title, (*also, *keywords), summary, body),
                 )
             )
         categories.append(Category(name=name, articles=tuple(articles)))
@@ -187,6 +215,25 @@ def get(slug: str, edition: str = DEFAULT_EDITION) -> Article | None:
     return _index(edition).get(slug)
 
 
+def neighbours(
+    slug: str, edition: str = DEFAULT_EDITION
+) -> tuple[Article | None, Article | None]:
+    """The articles before and after `slug` in reading order, or None at an end.
+
+    Reading order is file order, across the headings: the last article under
+    "Start here" leads on to the first under "Listening", because the order of
+    the headings is as much a claim about what to read next as the order
+    inside one.
+    """
+    order = articles(edition)
+    for position, article in enumerate(order):
+        if article.slug == slug:
+            before = order[position - 1] if position > 0 else None
+            after = order[position + 1] if position + 1 < len(order) else None
+            return before, after
+    return None, None
+
+
 def has(slug: str, edition: str = DEFAULT_EDITION) -> bool:
     """Whether anything explains `slug`.
 
@@ -201,8 +248,67 @@ def has(slug: str, edition: str = DEFAULT_EDITION) -> bool:
 
 
 def strip_links(text: str) -> str:
-    """`[[slug|words]]` -> `words`, for plain-text uses like search."""
+    """`[[slug|words]]` -> `words`, for plain-text uses like search.
+
+    A bare `[[slug]]` becomes the slug, because this runs while the file is
+    being read, before there are titles to look up. `plain` is the one for
+    anything shown.
+    """
     return LINK.sub(lambda m: m.group(2) or m.group(1), text)
+
+
+def strip_emphasis(text: str) -> str:
+    """`**words**` and `*words*` -> `words`."""
+    return ITALIC.sub(r"\1", BOLD.sub(r"\1", text))
+
+
+def link_words(article: Article, sentence_start: bool = False) -> str:
+    """What a bare `[[slug]]` reads as inside a sentence: the title, lowered.
+
+    A title is a heading - "The spectrum", "Squelch", "Channels" - and set
+    into prose it read "the The spectrum" and "the Squelch closes". So its own
+    leading article goes, and its first letter is lowered unless the first
+    word is an acronym ("RF gain", "IQ samples", "FM stereo"). A link that
+    starts a sentence is capitalised again. Where the title still does not
+    fit the sentence - a plural, a different word - the link carries its own
+    words, `[[channel|channel]]`.
+    """
+    words = LEADING_ARTICLE.sub("", article.title) or article.title
+    first = words.split(" ", 1)[0]
+    if not (len(first) > 1 and first[1].isupper()):
+        words = words[:1].lower() + words[1:]
+    if sentence_start:
+        words = words[:1].upper() + words[1:]
+    return words
+
+
+def _starts_sentence(before: str) -> bool:
+    """Whether text ending in `before` leaves the next word starting a sentence.
+
+    Emphasis markers are looked through - "**Naming.** [[x]]" starts one.
+    """
+    tail = before.rstrip().rstrip("*").rstrip()
+    return not tail or tail.endswith(SENTENCE_END)
+
+
+def plain(text: str, edition: str = DEFAULT_EDITION) -> str:
+    """Prose for a label that is not rich text: links as their words, no stars.
+
+    The same words `to_html` would show, so a summary on a card and the same
+    summary under an article's title read alike.
+    """
+    index = _index(edition)
+
+    def render(match: re.Match[str]) -> str:
+        slug, shown = match.group(1), match.group(2)
+        if shown:
+            return shown
+        article = index.get(slug)
+        if article is None:
+            return slug
+        return link_words(article, _starts_sentence(text[: match.start()]))
+
+    return strip_emphasis(LINK.sub(render, text))
 
 
 def to_html(text: str, edition: str = DEFAULT_EDITION) -> str:
@@ -216,24 +322,34 @@ def to_html(text: str, edition: str = DEFAULT_EDITION) -> str:
     anchor. That is the same bargain as `has()`: nothing in the app may look
     clickable and then do nothing. It also means a typo in the content file
     degrades to a slightly odd sentence rather than to a trap.
+
+    A bare `[[slug]]` reads as `link_words` - the title, as a sentence needs
+    it. `**bold**` and `*italic*` become `<b>` and `<i>`.
     """
     index = _index(edition)
-
-    def render(match: re.Match[str]) -> str:
-        slug, shown = match.group(1), match.group(2)
-        article = index.get(slug)
-        if article is None:
-            return html.escape(shown or slug)
-        label = html.escape(shown or article.title)
-        return f'<a href="{html.escape(slug)}">{label}</a>'
 
     # Escaped first, then the anchors put in, so an ampersand in the prose
     # cannot become markup and a `<` cannot eat the rest of the paragraph.
     escaped = html.escape(text)
+
+    def render(match: re.Match[str]) -> str:
+        slug, shown = match.group(1), match.group(2)
+        article = index.get(slug)
+        # `shown` is already escaped, with the rest of the paragraph.
+        if article is None:
+            return shown or slug
+        if shown:
+            label = shown
+        else:
+            start = _starts_sentence(escaped[: match.start()])
+            label = html.escape(link_words(article, start), quote=False)
+        return f'<a href="{html.escape(slug)}">{label}</a>'
+
     # Escaping turned the link markup's own characters into entities only if
     # they were special; the brackets and pipe survive it untouched, so the
-    # pattern still matches.
-    return LINK.sub(render, escaped)
+    # pattern still matches. The emphasis goes in last, around whole links.
+    linked = LINK.sub(render, escaped)
+    return ITALIC.sub(r"<i>\1</i>", BOLD.sub(r"<b>\1</b>", linked))
 
 
 # -- searching -------------------------------------------------------------
@@ -266,7 +382,7 @@ def _bonus(article: Article, query: str) -> int:
     judged against all of it.
     """
     title, _also, _summary, _body = article.haystack
-    names = [name.lower() for name in article.also]
+    names = [name.lower() for name in (*article.also, *article.keywords)]
     if article.slug == query or title == query or query in names:
         return BONUS_EXACT
     if title.startswith(query) or any(name.startswith(query) for name in names):
@@ -355,19 +471,34 @@ def check(edition: str = DEFAULT_EDITION) -> tuple[str, ...]:
                     problems.append(f"{where}: links to unknown topic {slug!r}")
                 elif slug == article.slug:
                     problems.append(f"{where}: links to itself")
+            if article.page and article.page not in PAGES:
+                problems.append(f"{where}: no page called {article.page!r}")
+            if article.page and not article.where:
+                # The button sits under "Where to find it", and says where to
+                # go without saying what to look for once there.
+                problems.append(f"{where}: a page but no where")
+            shown = {name.lower() for name in article.also}
+            for word in article.keywords:
+                if word.lower() in shown:
+                    problems.append(f"{where}: {word!r} is a name and a keyword")
     return tuple(problems)
 
 
 __all__ = [
     "DEFAULT_EDITION",
+    "PAGES",
     "Article",
     "Category",
     "articles",
     "check",
     "get",
     "has",
+    "link_words",
     "load",
+    "neighbours",
+    "plain",
     "search",
+    "strip_emphasis",
     "strip_links",
     "to_html",
 ]

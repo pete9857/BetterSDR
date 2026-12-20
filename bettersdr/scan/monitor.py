@@ -25,16 +25,25 @@ Pure logic, no Qt and no device: the engine tunes and demodulates, and hands
 the results back here. The state machine is testable against a clock that
 does not tick unless the test says so, which is the only way the release
 timer and the revisit policy can be checked at all.
+
+A session can also be held to a list of channels instead of a band: the saved
+channels on the Bookmarks page, the memory bank every scanner since the 1970s
+has had (Amendment 28). The sweep is then a few short looks, one per cluster
+of channels (`watch_ranges`), and what it finds is kept only where it sits on
+a listed channel and is heard through the mode and bandwidth that channel was
+saved with (`Watched`). Everything after that - the ledger, the auditions,
+Hold and Skip - is the same machine.
 """
 
 from __future__ import annotations
 
 import time
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .classifier import UNMODULATED, Signal
 from .detector import PERSISTENCE_TOLERANCE_HZ
+from .sweeper import usable_span
 from .voice import Verdict
 
 # What the radio is doing. Three states and no more: the whole design is that
@@ -81,6 +90,99 @@ MATCH_TOLERANCE_HZ = PERSISTENCE_TOLERANCE_HZ
 def _key(frequency_hz: float) -> int:
     """Which channel a reading belongs to. One key, one line on screen."""
     return int(round(frequency_hz / MATCH_TOLERANCE_HZ))
+
+
+@dataclass(frozen=True)
+class Watched:
+    """One channel a session is held to, and how it was saved to be heard.
+
+    The mode and bandwidth are the user's, not the classifier's: a channel
+    saved as narrow FM is auditioned and played as narrow FM, because that is
+    what its card's Listen would do and the app must not judge a channel
+    through a receiver it then does not offer.
+    """
+
+    frequency_hz: float
+    mode: str
+    bandwidth_hz: float
+
+    @property
+    def tolerance_hz(self) -> float:
+        """How far off a detection can sit and still be this channel.
+
+        Half the channel, so neighbours on a 12.5 kHz raster are not each
+        other, and never less than the ledger's own tolerance, because the
+        detector's centre wanders by a few kHz on a narrow signal.
+        """
+        return max(MATCH_TOLERANCE_HZ, float(self.bandwidth_hz) / 2.0)
+
+    def covers(self, frequency_hz: float) -> bool:
+        return abs(float(frequency_hz) - self.frequency_hz) <= self.tolerance_hz
+
+
+def on_channels(
+    signals: Iterable[Signal], channels: Sequence[Watched]
+) -> tuple[Signal, ...]:
+    """What a pass found that sits on a listed channel, as that channel.
+
+    Each detection is moved onto the channel it belongs to and given the
+    channel's saved mode and bandwidth; anything between the channels - the
+    rest of a tile the sweep had to look at - is dropped, because nobody
+    asked about it. Two detections on one channel are one sighting, the
+    stronger, or a busy channel would count twice in a pass.
+    """
+    best: dict[float, Signal] = {}
+    for signal in signals:
+        near = [c for c in channels if c.covers(signal.frequency_hz)]
+        if not near:
+            continue
+        channel = min(near, key=lambda c: abs(c.frequency_hz - signal.frequency_hz))
+        moved = replace(
+            signal,
+            frequency_hz=float(channel.frequency_hz),
+            mode=channel.mode,
+            demod_bandwidth_hz=float(channel.bandwidth_hz),
+        )
+        held = best.get(channel.frequency_hz)
+        if held is None or moved.snr_db > held.snr_db:
+            best[channel.frequency_hz] = moved
+    return tuple(best[hz] for hz in sorted(best))
+
+
+def watch_ranges(
+    channels: Sequence[Watched], rate_for: Callable[[Watched], int]
+) -> tuple[tuple[int, int, int], ...]:
+    """The stretches of dial a watch of these channels sweeps.
+
+    One look per cluster rather than per channel: channels that fit in one
+    tile of the window they will be measured through share it, so thirty
+    marine channels are two looks and not thirty. A cluster never mixes
+    windows - `rate_for` is the window a channel will actually get, with
+    the guard that keeps it clear of 0 Hz already applied, which is the same
+    rule `bandplan.sweep_ranges` follows and for the same reason. A channel
+    on its own is a range only as wide as itself, and the sweep centres its
+    tile on it.
+    """
+    by_rate: dict[int, list[Watched]] = {}
+    for channel in channels:
+        by_rate.setdefault(int(rate_for(channel)), []).append(channel)
+    planned: list[tuple[int, int, int]] = []
+    for rate, members in by_rate.items():
+        room = usable_span(float(rate))
+        low = high = 0.0
+        started = False
+        for channel in sorted(members, key=lambda c: c.frequency_hz):
+            edge_low = channel.frequency_hz - channel.tolerance_hz
+            edge_high = channel.frequency_hz + channel.tolerance_hz
+            if started and max(high, edge_high) - low <= room:
+                high = max(high, edge_high)
+                continue
+            if started:
+                planned.append((int(low), int(round(high)), rate))
+            low, high, started = edge_low, edge_high, True
+        if started:
+            planned.append((int(low), int(round(high)), rate))
+    return tuple(sorted(planned))
 
 
 def _rank(signal: Signal, contradicted: bool = False) -> tuple[float, ...]:
@@ -228,6 +330,9 @@ class MonitorState:
     elapsed_s: float
     channels: tuple[Activity, ...]
     band_name: str = ""
+    # How many channels the session is held to, or 0 for a band. What lets
+    # the screen say "2 of your 6 heard" rather than counting the dial.
+    watched: int = 0
 
     @property
     def holding(self) -> bool:
@@ -268,6 +373,7 @@ class Monitor:
         min_sightings: int = DEFAULT_MIN_SIGHTINGS,
         listen: bool = True,
         clock: Callable[[], float] = time.monotonic,
+        channels: Sequence[Watched] = (),
     ) -> None:
         self.low_hz = float(low_hz)
         self.high_hz = float(high_hz)
@@ -282,6 +388,9 @@ class Monitor:
         # stalls needs.
         self.listen = bool(listen)
         self._clock = clock
+        # The channels the session is held to, if it is held to any. Empty
+        # is a band, and everything the sweep finds in it counts.
+        self.channels: tuple[Watched, ...] = tuple(channels)
 
         self.phase = SWEEPING
         self.target_hz: float | None = None
@@ -304,6 +413,8 @@ class Monitor:
         """
         now = self._clock()
         self.passes += 1
+        if self.channels:
+            signals = on_channels(signals, self.channels)
         for channel in self._channels.values():
             channel.active = False
         for signal in signals:
@@ -572,6 +683,7 @@ class Monitor:
             elapsed_s=now - self._started,
             channels=channels,
             band_name=self.band_name,
+            watched=len(self.channels),
         )
 
 
@@ -638,6 +750,9 @@ __all__ = [
     "Activity",
     "Monitor",
     "MonitorState",
+    "Watched",
+    "on_channels",
     "sort_activities",
+    "watch_ranges",
     "with_voice",
 ]

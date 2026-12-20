@@ -164,6 +164,15 @@ DEFAULTS: dict[str, Any] = {
     # was running is not remembered, for the same reason Repro-Radio's is
     # not - taking the radio away on launch is a surprise.
     "trunk_control_hz": None,
+    # The control channels the trunked screen has read and who each turned
+    # out to be (`trunkcard.RecentSystem`), newest first, so going back to a
+    # system is one click from its Recent menu rather than a number to look
+    # up again (Amendment 27).
+    "trunk_recent": [],
+    # Whether Play calls was left on. Taken up only where the voice decoder
+    # is installed, and the speakers still wait for Listen on that screen:
+    # remembering a choice is not the same as acting on it at launch.
+    "trunk_play_calls": False,
     # How the Trunked screen records calls. Its own keys rather than the
     # listening screen's: that screen writes its choices back from its own
     # controls when the window closes, and would overwrite a choice made

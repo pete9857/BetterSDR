@@ -1062,6 +1062,110 @@ def test_a_second_end_of_scan_does_not_probe_again():
     assert len(engine.reader.commands) == after_first
 
 
+def _left_on_am_then_swept(low: float, high: float, **sweep) -> Engine:
+    """Listening to AM 1150 kHz through its 240 kHz window, then a sweep."""
+    engine = Engine()
+    engine.reader = FakeScanReader()
+    engine.center_hz = 1_150_000
+    engine.sample_rate = 240_000
+    engine.start_scan(low, high, **sweep)
+    _drain(engine)
+    return engine
+
+
+def _press_a_card(engine: Engine, hz: int, band_rate: int = 2_400_000) -> None:
+    """What `MainWindow._listen_to` and `ListenView.tune_to` ask of the engine,
+    all on the GUI thread, before the DSP thread has run the sweep's end."""
+    engine.stop_scan()
+    engine.tune(hz)
+    engine.set_sample_rate(band_rate)
+    engine.guard_window()
+
+
+def test_a_card_pressed_before_the_sweep_lets_go_gets_its_window_and_frequency():
+    """Reported on air (2026-12-18): AM 1150 kHz, then a scan of 2 m, then a
+    repeater's card pressed while the sweep was still running. The request
+    for 2.4 MS/s was a no-op against the sweep's own 2.4 MS/s, and the
+    sweep's end then put back the window and the frequency from before it:
+    240 kHz round the AM station, under a readout saying 146.96 MHz, and a
+    picture that would not zoom out."""
+    engine = _left_on_am_then_swept(144e6, 148e6)
+    assert engine.sample_rate == 2_400_000
+
+    _press_a_card(engine, 146_959_581)
+    _drain(engine)
+    assert engine.center_hz == 146_959_581
+    assert engine.sample_rate == 2_400_000
+    assert engine.reader.tuned[-1] == 146_959_581
+    assert engine._resume_rate is None
+
+
+def test_the_listening_screens_guard_does_not_ask_for_the_sweeps_window():
+    """At Expert a sweep crosses ranges with different windows. A card from
+    the FM half pressed while the sweep is on the AM half must come back at
+    2.4 MS/s, not at the 240 kHz the guard would have re-asserted."""
+    engine = Engine()
+    engine.reader = FakeScanReader()
+    engine.center_hz = 94_900_000
+    engine.start_scan(530e3, 1.7e6, sample_rate_hz=240_000)
+    _drain(engine)
+    assert engine.sample_rate == 240_000
+
+    _press_a_card(engine, 98_500_000)
+    _drain(engine)
+    assert engine.center_hz == 98_500_000
+    assert engine.sample_rate == 2_400_000
+
+
+def test_a_card_pressed_after_the_sweep_ended_is_still_an_ordinary_change():
+    engine = _left_on_am_then_swept(144e6, 148e6)
+    engine._end_scan()
+    _drain(engine)
+    assert engine.sample_rate == 240_000
+
+    engine.tune(146_959_581)
+    engine.set_sample_rate(2_400_000)
+    engine.guard_window()
+    assert engine.sample_rate == 2_400_000
+    assert engine.reader.sample_rates[-1] == 2_400_000
+
+
+def test_a_window_handed_back_is_checked_against_where_the_radio_went():
+    """The guard is skipped while the window is out, so a retune into the AM
+    band mid-sweep is narrowed as the window comes back instead. A 2.4 MHz
+    window at 600 kHz has the upconverter's oscillator in it."""
+    engine = Engine()
+    engine.reader = FakeScanReader()
+    engine.center_hz = 94_900_000
+    engine.start_scan(144e6, 148e6)
+    _drain(engine)
+
+    engine.stop_scan()
+    engine.tune(600_000)
+    engine.guard_window()
+    _drain(engine)
+    assert engine.sample_rate < 2_400_000
+
+
+def test_a_card_pressed_while_monitoring_gets_its_window_too():
+    """Leaving Discover stops a monitor session, and the card's request lands
+    before the DSP thread has handed the window back - the same hole."""
+    engine = Engine()
+    engine.reader = FakeScanReader()
+    engine.center_hz = 1_150_000
+    engine.sample_rate = 240_000
+    engine.start_monitor(144e6, 148e6)
+    _drain(engine)
+
+    engine.stop_monitor()
+    engine.tune(146_959_581)
+    engine.set_sample_rate(2_400_000)
+    engine.guard_window()
+    _drain(engine)
+    assert engine.sample_rate == 2_400_000
+    assert engine._monitor_resume_rate is None
+
+
 # -- aircraft ----------------------------------------------------------------
 #
 # Aircraft tracking is the first thing in the app that is a place the radio
@@ -2304,7 +2408,6 @@ def test_a_sweep_takes_the_window_back_before_recording_what_to_resume(hd):
     _drain(engine)
     assert engine._hd is None
     assert engine._resume_rate == 2_400_000
-    assert engine._resume_hz == 94_900_000
 
 
 def test_the_session_comes_back_after_a_sweep(hd):

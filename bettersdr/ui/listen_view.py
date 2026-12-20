@@ -21,7 +21,7 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Sequence
 
 import numpy as np
-from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtCore import QSize, Qt, QTimer, QUrl
 from PySide6.QtCore import Signal as QtSignal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
@@ -33,15 +33,18 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QSlider,
     QSpinBox,
     QSplitter,
+    QStyle,
+    QStyleOptionButton,
     QVBoxLayout,
     QWidget,
 )
 
 from ..audio import output, repro
-from ..core.bookmarks import Bookmark, BookmarkStore
+from ..core.bookmarks import Bookmark, BookmarkStore, format_hz, hd_label
 from ..core.calibrate import calibrate
 from ..core.device import DEFAULT_SAMPLE_RATE
 from ..core.engine import DisplayFrame, Engine
@@ -57,11 +60,12 @@ from ..dsp.psd import WINDOWS
 from ..scan import bandplan
 from ..scan.classifier import Signal
 from . import results
-from .freq_manager import FrequencyManager
 from .levels import Level
-from .theme import qss
+from .theme import hover_text, qss, set_role
 from .widgets import colormaps, panel, viewspan
+from .widgets.bookmarkpopup import BookmarkPopup
 from .widgets.digitalnotice import DigitalNotice
+from .widgets.elided import ClampedLabel
 from .widgets.frequency import FrequencyDisplay
 from .widgets.icons import glyph
 from .widgets.meter import SignalMeter
@@ -83,13 +87,22 @@ SLOW_TICK = REFRESH_HZ
 # a drop-down longer than this is a list to search rather than a shortcut.
 RECENT_SHOWN = 12
 
-# Both step buttons are this wide, whatever their label, so that the readout
-# between them stays centred in the window.
-STEP_BUTTON_WIDTH = 108
-# And the two tuning buttons inside them, for the same reason. Wide enough
-# for the longest step this app can offer - "- 200 kHz" - because a button
-# whose caption is the size of the step it takes has nothing else to say.
-NUDGE_BUTTON_WIDTH = 92
+# The two tuning buttons either side of the readout are this wide, whatever
+# their label, so the digits do not shift when the step changes from band to
+# band. Wide enough for the longest step this app offers - "- 12.5 kHz" is 88
+# px under the application sheet - because a button whose caption is the size
+# of the step it takes has nothing else to say.
+NUDGE_BUTTON_WIDTH = 90
+# How wide the signal meter is. It is one number and a bar, and given a share
+# of the row it was a thousand pixels of bar on a 2560 screen.
+METER_WIDTH = 260
+# The band's description is held to this many lines under its name, so a
+# long one on a small window cannot push the spectrum down the screen.
+BAND_INFO_LINES = 2
+# How wide the station panel may grow. Its badges sit at its right-hand end,
+# and given its share of a 2560 screen they were 1200 px from the name they
+# describe.
+STATION_WIDTH = 760
 # Steps offered where a band states no channel raster of its own. Every one
 # of them is a spacing somebody actually uses somewhere on the dial, and the
 # ladder is climbed until it reaches the channel being listened through: a
@@ -130,8 +143,8 @@ WINDOW_LABELS = {
 }
 DEEMPHASIS_CHOICES = (
     ("Automatic", "auto"),
-    ("75 microseconds (Americas)", 75.0),
-    ("50 microseconds (elsewhere)", 50.0),
+    ("75 µs (Americas)", 75.0),
+    ("50 µs (elsewhere)", 50.0),
     ("Off", None),
 )
 
@@ -141,6 +154,8 @@ QLabel#bandName { color: @text; font-size: 14px; font-weight: 600; }
 QLabel#bandInfo { color: @text-2; }
 QLabel#hdStatus { color: @text-2; }
 QPushButton#stepButton { padding: 7px 12px; }
+QPushButton#saveStar { padding: 7px 12px; }
+QPushButton#saveStar:checked:hover { background: @accent-line; }
 QSplitter::handle { background: @line; }
 QSplitter::handle:hover { background: @accent-soft; }
 """)
@@ -393,12 +408,157 @@ def _duration(seconds: float) -> str:
     return f"{secs}s"
 
 
+def walk_texts(word: str, arrow: str, before: bool) -> tuple[str, ...]:
+    """What a Discover step button can say, longest first.
+
+    "Previous found" rather than "Previous", because the readout has two
+    pairs of buttons either side of it and they move through different
+    things: these walk what Discover found, the inner pair walks the dial.
+    The word "found" is what tells them apart, so it is the last thing given
+    up, then the word itself, leaving the arrow on the narrowest window.
+    """
+    def label(text: str) -> str:
+        if not text:
+            return arrow
+        return f"{arrow}  {text}" if before else f"{text}  {arrow}"
+
+    return (label(f"{word} found"), label(word), label(""))
+
+
+def button_width(button: QPushButton, text: str) -> int:
+    """How wide `button` would ask to be to show `text`, as Qt works it out.
+
+    Asked of the style the way `QPushButton.sizeHint` asks it, so padding, a
+    border and the stylesheet's own rules all count, and a different text can
+    be measured without being shown.
+    """
+    button.ensurePolished()
+    option = QStyleOptionButton()
+    button.initStyleOption(option)
+    option.text = text
+    words = button.fontMetrics().size(Qt.TextFlag.TextShowMnemonic, text)
+    return (
+        button.style()
+        .sizeFromContents(
+            QStyle.ContentsType.CT_PushButton, option, words, button
+        )
+        .width()
+    )
+
+
+def bookmark_texts(saved: bool) -> tuple[str, ...]:
+    """What the bookmark button can say, longest first.
+
+    The star and the words, because the star alone was a symbol somebody
+    had to already know (2026-12-19). It gives up "frequency" first and
+    the words last, so the narrowest window keeps the star it had.
+    """
+    if saved:
+        star = glyph("star-filled")
+        return (f"{star}  Bookmarked", f"{star}  Bookmarked", star)
+    star = glyph("star")
+    return (f"{star}  Bookmark frequency", f"{star}  Bookmark", star)
+
+
+class _FitButton(QPushButton):
+    """A button that says as much as the row has room for.
+
+    It shows the longest wording that fits the width the row gives it.
+    `measure` holds the wordings it is sized by, one list per thing it can
+    say, longest first: Previous found and Next found are each measured on
+    the longer of the pair at each length, so they are always the same
+    width as each other and the readout between them stays where it is,
+    and the bookmark button on the longer of saved and not, so saving does
+    not move the digits. `floor` is the shortest wording it will be
+    squeezed to before the row has to find the room somewhere else.
+    """
+
+    def __init__(
+        self,
+        texts: Sequence[str],
+        measure: Sequence[Sequence[str]],
+        floor: int = -1,
+    ) -> None:
+        super().__init__(texts[0])
+        self._texts = tuple(texts)
+        self._measure = tuple(tuple(wordings) for wordings in measure)
+        self._floor = floor
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        # At most as wide as the longest wording, and willing to give that up
+        # down to the floor before the row overflows the window.
+        self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+
+    def set_texts(self, texts: Sequence[str]) -> None:
+        self._texts = tuple(texts)
+        self._fit()
+
+    def _widths(self) -> list[int]:
+        return [
+            max(button_width(self, text) for text in at_length)
+            for at_length in zip(*self._measure, strict=True)
+        ]
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt's name
+        hint = super().sizeHint()
+        return QSize(self._widths()[0], hint.height())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt's name
+        hint = super().minimumSizeHint()
+        return QSize(self._widths()[self._floor], hint.height())
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt's name
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self) -> None:
+        fits = [
+            text
+            for text, width in zip(self._texts, self._widths(), strict=True)
+            if width <= self.width()
+        ]
+        text = fits[0] if fits else self._texts[-1]
+        if text != self.text():
+            self.setText(text)
+
+
 def _button(text: str, checkable: bool = False) -> QPushButton:
     button = QPushButton(text)
     button.setObjectName("panelButton")
     button.setCheckable(checkable)
     button.setCursor(Qt.CursorShape.PointingHandCursor)
     return button
+
+
+class _RecordButton(QPushButton):
+    """A record button: red, with a record mark, and *Stop* while it records.
+
+    The user asked for it to be red and harder to miss (2026-12-19): in a
+    grey column the switch that starts an unattended session looked like
+    every other row. Checked is solid red and says how to stop, because a
+    pressed toggle reading "Record" is ambiguous about which way it goes.
+
+    The words follow the check state however it was set - a click, or the
+    view taking the button back up because the recorder stopped itself
+    with its signals blocked - which is why both hooks repaint it.
+    """
+
+    def __init__(self, idle: str, busy: str) -> None:
+        super().__init__()
+        self._idle = f"{glyph('record')}  {idle}"
+        self._busy = f"{glyph('stop-filled')}  {busy}"
+        self.setObjectName("recordButton")
+        self.setCheckable(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        set_role(self, "record")
+        self.toggled.connect(self._paint)
+        self._paint(False)
+
+    def checkStateSet(self) -> None:  # noqa: N802 - Qt's name
+        super().checkStateSet()
+        self._paint(self.isChecked())
+
+    def _paint(self, on: bool) -> None:
+        self.setText(self._busy if on else self._idle)
 
 
 class ListenView(QWidget):
@@ -433,6 +593,8 @@ class ListenView(QWidget):
         self.level = level
         self.settings = settings
         self.bookmarks = bookmarks if bookmarks is not None else BookmarkStore()
+        # The naming pop-up while it is open, so a test can reach it.
+        self.bookmark_popup: BookmarkPopup | None = None
         self.history = history if history is not None else History()
         self._frames = 0
         self._auto_ranged = False
@@ -456,7 +618,6 @@ class ListenView(QWidget):
         # from RDS, or the station name off the digital signal - so saving a
         # frequency can use it whichever decoder happened to find it.
         self._station_name = ""
-        self._manager: FrequencyManager | None = None
         # Whether the Mute box is ticked on the Recordings screen's behalf,
         # and whether it was ticked before that - so only what was taken is
         # given back.
@@ -544,33 +705,63 @@ class ListenView(QWidget):
         worth knowing, and they auto-repeat so the dial can be walked by
         holding one down.
 
-        Every button is a fixed width so the digits stay centred in the
-        window rather than shifting when one of them changes its label.
+        The dial buttons sit against the digits they move, and the Discover
+        pair out at the two edges, saying what they walk ("Previous found").
+        Side by side, the four were the same box four times over and nothing
+        said which pair did what (2026-12-18). Then the star, which saves the
+        frequency to Bookmarks.
+
+        The dial buttons are a fixed width and the Discover pair always the
+        same width as each other, so the digits stay put rather than shifting
+        when a label changes.
         """
         row = QHBoxLayout()
         row.setContentsMargins(10, 0, 10, 0)
-        row.setSpacing(8)
+        row.setSpacing(4)
 
-        self.previous_found = _button(f"{glyph('left')}  Previous")
+        back = walk_texts("Previous", glyph("left"), before=True)
+        ahead = walk_texts("Next", glyph("right"), before=False)
+        # Each measured on the longer wording of the two at every length,
+        # and never squeezed past the word: on the narrowest window it is
+        # the bookmark button's words that give way, down to its star.
+        self.previous_found = _FitButton(back, [back], floor=1)
         self.previous_found.setObjectName("stepButton")
-        self.previous_found.setFixedWidth(STEP_BUTTON_WIDTH)
         self.previous_found.clicked.connect(lambda: self._step_found(-1))
 
-        self.next_found = _button(f"Next  {glyph('right')}")
+        self.next_found = _FitButton(ahead, [back], floor=1)
         self.next_found.setObjectName("stepButton")
-        self.next_found.setFixedWidth(STEP_BUTTON_WIDTH)
         self.next_found.clicked.connect(lambda: self._step_found(1))
 
         self.tune_down = self._nudge_button(-1)
         self.tune_up = self._nudge_button(1)
 
         self.frequency = FrequencyDisplay(value_hz=self.engine.center_hz)
+        # As wide as its digits and no wider, so the dial buttons either side
+        # are against them rather than out at the edges of a stretched box.
+        self.frequency.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.frequency.valueChanged.connect(self._tune)
 
+        # Saving is the button beside the frequency it saves, wearing the
+        # star the Bookmarks page wears on the rail (Amendment 28). It was a
+        # row of its own in the column, three sections down from anything
+        # about the station, and before that this star marked a favourite -
+        # which is what a pin on the Bookmarks page is now. Then it was the
+        # star alone, which the user found too easy to miss (2026-12-19), so
+        # it says what it does. A pop-up names the bookmark as it is saved.
+        self.save_star = _FitButton(
+            bookmark_texts(False), [bookmark_texts(False), bookmark_texts(True)]
+        )
+        self.save_star.setObjectName("saveStar")
+        self.save_star.setCheckable(True)
+        self.save_star.clicked.connect(self._bookmark_clicked)
+
         row.addWidget(self.previous_found)
+        row.addStretch(1)
         row.addWidget(self.tune_down)
-        row.addWidget(self.frequency, 1)
+        row.addWidget(self.frequency)
         row.addWidget(self.tune_up)
+        row.addWidget(self.save_star)
+        row.addStretch(1)
         row.addWidget(self.next_found)
         return row
 
@@ -603,16 +794,22 @@ class ListenView(QWidget):
         """
         header = QHBoxLayout()
         header.setContentsMargins(10, 0, 10, 6)
+        header.setSpacing(12)
         self.meter = SignalMeter()
-        header.addWidget(self.meter, 3)
+        # A bar and one number, at a width that reads at every size rather
+        # than a share of the row that grows with the screen.
+        self.meter.setFixedWidth(METER_WIDTH)
+        header.addWidget(self.meter, 0, Qt.AlignmentFlag.AlignTop)
 
         band_box = QVBoxLayout()
         band_box.setSpacing(1)
         self.band_name = QLabel("--")
         self.band_name.setObjectName("bandName")
-        self.band_info = QLabel("")
+        # Two lines at most, the whole of it in the tooltip: a long
+        # description wrapped to three on a small window and pushed the
+        # spectrum down with it.
+        self.band_info = ClampedLabel(BAND_INFO_LINES)
         self.band_info.setObjectName("bandInfo")
-        self.band_info.setWordWrap(True)
         band_box.addWidget(self.band_name)
         band_box.addWidget(self.band_info)
         band_box.addStretch(1)
@@ -621,6 +818,7 @@ class ListenView(QWidget):
         self.station = StationPanel(self.level)
         self.station.helpRequested.connect(self.helpRequested.emit)
         self.station.setVisible(False)
+        self.station.setMaximumWidth(STATION_WIDTH)
         # Two lines tall and no taller, sitting on the same line as the band's
         # name beside it. Left to fill the row the card would be a box of empty
         # space with its writing pushed into the top corner, which is what it
@@ -670,7 +868,6 @@ class ListenView(QWidget):
         # that fills that list up on its own: the three sections about
         # frequencies as a collection, in the order somebody meets them.
         self._build_history_section()
-        self._build_bookmark_section()
         self._build_repro_section()
         self._build_display_section()
         self._build_processing_section()
@@ -759,7 +956,9 @@ class ListenView(QWidget):
         for info in demod.mode_table():
             self.mode.addItem(info.label, info.mode)
             self.mode.setItemData(
-                self.mode.count() - 1, info.description, Qt.ItemDataRole.ToolTipRole
+                self.mode.count() - 1,
+                hover_text(info.description),
+                Qt.ItemDataRole.ToolTipRole,
             )
         self.mode.setCurrentIndex(self.mode.findData(self.engine.mode))
         self.mode.currentIndexChanged.connect(self._mode_changed)
@@ -815,10 +1014,10 @@ class ListenView(QWidget):
 
         measure = _button("Measure gain for this band")
         measure.clicked.connect(self.engine.auto_gain)
-        measure.setToolTip(
-            "Finds the highest gain that does not overload the receiver. The "
-            "right setting is about 30 dB apart between the AM band and FM."
-        )
+        measure.setToolTip(hover_text(
+            "Find the highest gain that does not overload the receiver on "
+            "this band."
+        ))
         section.add_wide(measure, topic="rf-gain")
 
         self.filter_taps = QComboBox()
@@ -832,11 +1031,10 @@ class ListenView(QWidget):
         self.filter_taps.currentIndexChanged.connect(
             lambda: self.engine.set_filter_taps(self.filter_taps.currentData())
         )
-        self.filter_taps.setToolTip(
-            "How steeply the channel filter cuts off at its edges. Sharper "
-            "pushes a strong neighbour off a weak channel, at some cost in "
-            "processing."
-        )
+        self.filter_taps.setToolTip(hover_text(
+            "How sharply the channel's edges are cut. Sharper shuts out a "
+            "strong neighbour, at some cost in processing."
+        ))
         section.add(
             "Filter edge", self.filter_taps, Level.EXPERT, topic="filter-edge"
         )
@@ -855,12 +1053,10 @@ class ListenView(QWidget):
         self.sample_rate.currentIndexChanged.connect(
             lambda: self.engine.set_sample_rate(self.sample_rate.currentData())
         )
-        self.sample_rate.setToolTip(
-            "How wide a slice of the radio spectrum to look at. Narrower is "
-            "not only a display choice: below about 2 MHz on the dial a wide "
-            "window puts the receiver's own oscillator on screen and drowns "
-            "out the station."
-        )
+        self.sample_rate.setToolTip(hover_text(
+            "How much of the dial is captured at once. Below about 2 MHz a "
+            "wide window drowns the station in the receiver's own noise."
+        ))
         section.add("Window", self.sample_rate, Level.EXPERT, topic="sample-rate")
 
         self.tuner_agc = QCheckBox("Let the tuner set its own gain")
@@ -889,10 +1085,10 @@ class ListenView(QWidget):
         self.dc_removal = QCheckBox("Remove DC offset")
         self.iq_balance = QCheckBox("Correct IQ imbalance")
         self.swap_iq = QCheckBox("Swap I and Q")
-        self.iq_balance.setToolTip(
-            "Cancels the mirror image the receiver puts on the far side of "
-            "centre. Without it a strong station appears twice."
-        )
+        self.iq_balance.setToolTip(hover_text(
+            "Remove the mirror image of a strong station on the far side of "
+            "centre."
+        ))
         for box, attribute, topic in (
             (self.dc_removal, "dc_removal", "dc-removal"),
             (self.iq_balance, "iq_balance", "iq-imbalance"),
@@ -907,11 +1103,10 @@ class ListenView(QWidget):
         self.offset_tuning.valueChanged.connect(
             lambda khz: self.engine.set_offset_tuning(khz * 1000.0)
         )
-        self.offset_tuning.setToolTip(
-            "Parks the tuner to one side and shifts the signal back in "
-            "software, so the spike at the middle of the window lands "
-            "somewhere harmless instead of on top of what you are hearing."
-        )
+        self.offset_tuning.setToolTip(hover_text(
+            "Move the spike at the middle of the window off the station you "
+            "are hearing."
+        ))
         section.add(
             "Offset tuning", self.offset_tuning, Level.EXPERT, topic="offset-tuning"
         )
@@ -920,12 +1115,12 @@ class ListenView(QWidget):
         self.imbalance_readout.setWordWrap(True)
         section.add_wide(self.imbalance_readout, Level.EXPERT)
 
-        self.record_iq = _button("Record raw IQ", checkable=True)
+        self.record_iq = _RecordButton("Record raw IQ", "Stop recording IQ")
         self.record_iq.toggled.connect(self._record_iq_toggled)
-        self.record_iq.setToolTip(
+        self.record_iq.setToolTip(hover_text(
             "Everything the aerial received, for replaying later. Large: "
             "4.8 MB every second at the widest window."
-        )
+        ))
         section.add_wide(self.record_iq, Level.EXPERT, topic="iq-recording")
 
         self.recording_status = QLabel("")
@@ -945,21 +1140,18 @@ class ListenView(QWidget):
         section = self.panel.section("Additional broadcast options", Level.SIMPLE)
 
         self.hd = QCheckBox("HD Radio")
-        self.hd.setToolTip(
-            "Many FM stations also broadcast a digital copy of themselves, "
-            "and often one or two extra stations alongside it. It sounds "
-            "clearer and takes a few seconds to find. Stations that do not "
-            "carry it simply keep playing normally."
-        )
+        self.hd.setToolTip(hover_text(
+            "Play the station's digital signal: clearer, and often with extra "
+            "stations. It takes a few seconds to find."
+        ))
         self.hd.toggled.connect(self._hd_toggled)
         section.add_wide(self.hd, Level.SIMPLE, topic="hd-radio")
 
         self.hd_program = QComboBox()
-        self.hd_program.setToolTip(
-            "The extra stations this one carries. Switching takes the same "
-            "few seconds as turning HD Radio on, because the digital signal "
-            "has to be found again."
-        )
+        self.hd_program.setToolTip(hover_text(
+            "The extra stations this one carries. Switching takes a few "
+            "seconds."
+        ))
         self.hd_program.currentIndexChanged.connect(self._hd_program_changed)
         section.add_wide(self.hd_program, Level.SIMPLE, topic="hd-program")
 
@@ -971,64 +1163,56 @@ class ListenView(QWidget):
         self.stereo = QCheckBox("Stereo")
         self.stereo.setChecked(self.engine.stereo_enabled)
         self.stereo.toggled.connect(self.engine.set_stereo)
-        self.stereo.setToolTip(
-            "Broadcast FM carries the difference between the left and right "
-            "channels on a second, quieter signal. A weak station may only "
-            "manage the mono part of it, and the badge goes out when it does."
-        )
+        self.stereo.setToolTip(hover_text(
+            "Play broadcast FM in stereo. A weak station may only manage mono, "
+            "and the badge goes out when it does."
+        ))
         section.add_wide(self.stereo, Level.STANDARD, topic="stereo")
 
         self.stereo_blend = QCheckBox("Fade to mono on weak stations")
         self.stereo_blend.setChecked(self.engine.stereo_blend)
         self.stereo_blend.toggled.connect(self.engine.set_stereo_blend)
-        self.stereo_blend.setToolTip(
-            "The left-minus-right signal sits in the noisiest part of an FM "
-            "broadcast, so on a distant station stereo is mostly hiss. This "
-            "fades it out as the station weakens, which trades the stereo "
-            "effect for a quieter, steadier sound."
-        )
+        self.stereo_blend.setToolTip(hover_text(
+            "On a distant station stereo is mostly hiss. This fades to mono "
+            "as the station weakens."
+        ))
         section.add_wide(self.stereo_blend, Level.EXPERT, topic="stereo-blend")
 
         self.rds = QCheckBox("Read station names (RDS)")
         self.rds.setChecked(self.engine.rds_enabled)
         self.rds.toggled.connect(self.engine.set_rds)
-        self.rds.setToolTip(
-            "Broadcast FM stations send their name and what is playing on a "
-            "quiet subcarrier alongside the sound. It takes a few seconds to "
-            "arrive and a weak station may never manage it."
-        )
+        self.rds.setToolTip(hover_text(
+            "Show the station's name and what is playing, which it sends "
+            "alongside the sound. Takes a few seconds."
+        ))
         section.add_wide(self.rds, Level.STANDARD, topic="rds")
 
         self.pager = QCheckBox("Read pager messages (POCSAG and FLEX)")
         self.pager.setChecked(self.engine.pager_enabled)
         self.pager.toggled.connect(self.engine.set_pager)
-        self.pager.setToolTip(
-            "Pagers are still used by hospitals and factories, and they send "
-            "their messages as plain text. When a channel carries them, they "
-            "appear in a panel under the controls. Both of the systems in use "
-            "are read, and the panel says which one the channel is running."
-        )
+        self.pager.setToolTip(hover_text(
+            "Show the text messages pagers carry, in a panel under the "
+            "controls."
+        ))
         section.add_wide(self.pager, Level.STANDARD, topic="pager")
 
         self.digital_voice = QCheckBox("Play digital voice")
         self.digital_voice.setChecked(self.engine.digital_voice_enabled)
         self.digital_voice.toggled.connect(self.engine.set_digital_voice)
-        self.digital_voice.setToolTip(
-            "Much two-way radio is digital now, which on its own is a harsh "
-            "buzz. When a channel is one BetterSDR can read, the voice decoder "
-            "plays what is said instead. Untick this to hear the signal itself."
-        )
+        self.digital_voice.setToolTip(hover_text(
+            "On a digital channel BetterSDR can read, play what is said "
+            "instead of the buzz."
+        ))
         section.add_wide(self.digital_voice, Level.STANDARD, topic="digital-voice")
 
         self.dmr_slot = QComboBox()
-        self.dmr_slot.addItem("Whichever talks first", None)
-        self.dmr_slot.addItem("Slot 1 only", 0)
-        self.dmr_slot.addItem("Slot 2 only", 1)
-        self.dmr_slot.setToolTip(
-            "A digital channel can carry two conversations at once, one in each "
-            "slot. Only one is played at a time: the first to start, or the "
-            "one you pick here."
-        )
+        self.dmr_slot.addItem("First to talk", None)
+        self.dmr_slot.addItem("Slot 1", 0)
+        self.dmr_slot.addItem("Slot 2", 1)
+        self.dmr_slot.setToolTip(hover_text(
+            "A digital channel carries two conversations. Hear the first to "
+            "start, or pick one."
+        ))
         self.dmr_slot.currentIndexChanged.connect(self._dmr_slot_changed)
         section.add("Slot to hear", self.dmr_slot, Level.STANDARD, topic="dmr-slots")
 
@@ -1051,24 +1235,22 @@ class ListenView(QWidget):
         self.repro_clip_limit = QComboBox()
         for caption, minutes in _REPRO_CLIP_LIMITS:
             self.repro_clip_limit.addItem(caption, minutes)
-        self.repro_clip_limit.setToolTip(
-            "How long one file may get before the next one is started. A "
-            "single overnight file is one nothing will seek inside."
-        )
+        self.repro_clip_limit.setToolTip(hover_text(
+            "How long one file runs before the next is started."
+        ))
         self.repro_clip_limit.activated.connect(self._repro_settings_changed)
-        section.add(
-            "Maximum recording time",
-            self.repro_clip_limit,
-            topic="recording",
-        )
+        # "Maximum recording time" until 2026-12-18. It was the longest
+        # caption in the column, and the column has one caption width for
+        # every row, so it was what cut the Output box to "System defa".
+        section.add("New file every", self.repro_clip_limit, topic="recording")
 
         self.repro_session_limit = QComboBox()
         for caption, minutes in _REPRO_SESSION_LIMITS:
             self.repro_session_limit.addItem(caption, minutes)
-        self.repro_session_limit.setToolTip(
+        self.repro_session_limit.setToolTip(hover_text(
             "How long the whole session runs before the recorder switches "
             "itself off."
-        )
+        ))
         self.repro_session_limit.activated.connect(self._repro_settings_changed)
         section.add("Stop after", self.repro_session_limit, topic="recording")
 
@@ -1078,37 +1260,35 @@ class ListenView(QWidget):
         self.repro_hang.setDecimals(1)
         self.repro_hang.setSuffix(" s")
         self.repro_hang.setValue(repro.DEFAULT_HANG_S)
-        self.repro_hang.setToolTip(
-            "How long to keep recording after the signal stops, so a pause "
-            "in a conversation does not end up as two files."
-        )
+        self.repro_hang.setToolTip(hover_text(
+            "Keep recording this long after the signal stops, so a pause is "
+            "not two files."
+        ))
         self.repro_hang.valueChanged.connect(self._repro_settings_changed)
         section.add("Hang time", self.repro_hang, Level.EXPERT, topic="recording")
 
         self.repro_format = QComboBox()
         for caption, value in _REPRO_FORMATS:
             self.repro_format.addItem(caption, value)
-        self.repro_format.setToolTip(
-            "Compressed files are about a fifth the size, and a song cut out "
-            "of one later carries its name inside it. Raw files are exactly "
-            "what the radio produced, which is what you want if you are going "
-            "to measure them."
-        )
+        self.repro_format.setToolTip(hover_text(
+            "Compressed is a fifth the size, and songs cut from it keep their "
+            "names. Raw is exactly what the radio produced."
+        ))
         self.repro_format.activated.connect(self._repro_settings_changed)
         section.add("Save as", self.repro_format, topic="recording")
 
-        self.repro_button = _button("Record everything on this frequency", True)
+        self.repro_button = _RecordButton(
+            "Record everything on this frequency", "Stop recording"
+        )
         # What it does not do is said here, before it starts: a feature that
         # runs unattended states its limits up front. Songs used to be saved
         # as the session ran; now they are cut out of the finished recording,
         # and somebody who leaves this running overnight expecting a folder
         # of songs in the morning should have been told.
-        self.repro_button.setToolTip(
-            "Record this frequency until you stop it or it reaches its "
-            "limits, with notes beside each file saying what the station "
-            "said and when. Songs are cut out of a finished recording "
-            "afterwards, not while it runs."
-        )
+        self.repro_button.setToolTip(hover_text(
+            "Record until you stop it or it reaches the limits above. Songs "
+            "are cut out afterwards, on the Recordings page."
+        ))
         self.repro_button.toggled.connect(self._repro_toggled)
         section.add_wide(self.repro_button, topic="recording")
 
@@ -1116,9 +1296,9 @@ class ListenView(QWidget):
         # and goes with the session and a button that moves out from under the
         # pointer is worse than one a row higher.
         self.repro_open = _button("Open recording folder")
-        self.repro_open.setToolTip(
+        self.repro_open.setToolTip(hover_text(
             "Show the recordings and their notes, in a folder window."
-        )
+        ))
         self.repro_open.clicked.connect(self._open_repro_folder)
         section.add_wide(self.repro_open, topic="recording")
 
@@ -1128,12 +1308,11 @@ class ListenView(QWidget):
         # somebody the files and offering to work on them are different
         # requests. At every level, because it is a file operation and not
         # a radio control.
-        self.repro_work = _button("Extract songs or remove silence...")
-        self.repro_work.setToolTip(
-            "Go to the Recordings screen: pick recordings and cut the songs "
-            "out of them, or write them again without their silence and static. "
-            "The radio is muted while that screen is showing."
-        )
+        self.repro_work = _button("Play or edit recordings...")
+        self.repro_work.setToolTip(hover_text(
+            "Listen back, cut out songs, or take out the silence. The radio "
+            "is muted while that page is open."
+        ))
         self.repro_work.clicked.connect(self.recordingsRequested.emit)
         section.add_wide(self.repro_work, Level.SIMPLE, topic="recordings")
 
@@ -1141,28 +1320,6 @@ class ListenView(QWidget):
         self.repro_status.setWordWrap(True)
         section.add_wide(self.repro_status)
         panel.set_row_visible(self.repro_status, False)
-
-    def _build_bookmark_section(self) -> None:
-        section = self.panel.section("Saved frequencies", Level.STANDARD)
-        self.save_button = _button("Save this frequency")
-        self.save_button.clicked.connect(self._save_current)
-        section.add_wide(self.save_button, topic="bookmarks")
-
-        # A favourite implies a saved entry, so this saves first where there
-        # is nothing to star yet. Two presses to get a station onto the
-        # landing screen would be one too many for the thing that is supposed
-        # to be the shortcut.
-        self.favourite_button = _button("Add to my favourites")
-        self.favourite_button.setToolTip(
-            "Favourites appear on the Discover screen, so you can go straight "
-            "back to them without scanning."
-        )
-        self.favourite_button.clicked.connect(self._toggle_favourite)
-        section.add_wide(self.favourite_button, topic="favourites")
-
-        manage = _button("Open my list...")
-        manage.clicked.connect(self.open_frequency_manager)
-        section.add_wide(manage, topic="bookmarks")
 
     def _build_history_section(self) -> None:
         """Where the radio has been - at Simple too, where nothing else is.
@@ -1180,9 +1337,9 @@ class ListenView(QWidget):
         section.add_wide(self.back_button, topic="recently-played")
 
         self.recent_list = QComboBox()
-        self.recent_list.setToolTip(
+        self.recent_list.setToolTip(hover_text(
             "Everything you have listened to for more than a few seconds."
-        )
+        ))
         self.recent_list.activated.connect(self._recent_chosen)
         section.add_wide(self.recent_list, topic="recently-played")
         self._recent_shown: tuple[tuple[int, str], ...] = ()
@@ -1199,11 +1356,10 @@ class ListenView(QWidget):
         self.zoom = QSlider(Qt.Orientation.Horizontal)
         self.zoom.setRange(0, viewspan.SLIDER_STEPS)
         self.zoom.setValue(0)
-        self.zoom.setToolTip(
-            "Look at a narrower slice of what the radio is receiving. "
-            "You can also scroll the wheel over the spectrum to zoom, drag "
-            "sideways to move along it, and click to tune to what you see."
-        )
+        self.zoom.setToolTip(hover_text(
+            "Show a narrower slice of the spectrum. The wheel over it zooms "
+            "too, a drag moves along it and a click tunes."
+        ))
         self.zoom.valueChanged.connect(self._zoom_changed)
         section.add("Zoom", self.zoom, Level.SIMPLE, topic="zoom")
 
@@ -1272,17 +1428,16 @@ class ListenView(QWidget):
         self.deemphasis.currentIndexChanged.connect(
             lambda: self.engine.set_deemphasis(self.deemphasis.currentData())
         )
-        self.deemphasis.setToolTip(
-            "Broadcast FM boosts the treble before transmitting; this cuts it "
-            "back. Skipping it is why a home-made FM receiver sounds thin."
-        )
+        self.deemphasis.setToolTip(hover_text(
+            "Undo the treble boost FM stations add before transmitting."
+        ))
         section.add("De-emphasis", self.deemphasis, topic="deemphasis")
 
         self.noise_blanker = QCheckBox("Noise blanker")
-        self.noise_blanker.setToolTip(
-            "Clips short bursts - ignition noise, a thermostat, an electric "
-            "fence - before they reach the rest of the receiver."
-        )
+        self.noise_blanker.setToolTip(hover_text(
+            "Clip short bursts of noise: ignition, a thermostat, an electric "
+            "fence."
+        ))
         self.nb_threshold = _spin(1.5, 20.0, 4.0, "x", decimals=1, step=0.5)
         self.noise_blanker.toggled.connect(self._blanker_changed)
         self.nb_threshold.valueChanged.connect(self._blanker_changed)
@@ -1304,11 +1459,10 @@ class ListenView(QWidget):
         section.add("Depth", self.audio_nr_db, topic="audio-noise-reduction")
 
         self.filter_audio = QCheckBox("Filter the audio")
-        self.filter_audio.setToolTip(
-            "Trims everything outside the range speech lives in - the rumble "
-            "below 300 Hz and the hiss above 3 kHz - which is most of what "
-            "makes a weak signal tiring to listen to."
-        )
+        self.filter_audio.setToolTip(hover_text(
+            "Cut the rumble and hiss outside the range of speech, which makes "
+            "a weak signal easier to listen to."
+        ))
         self.filter_audio.toggled.connect(
             lambda on: self.engine.audio.set_audio_filter(on)
         )
@@ -1323,14 +1477,14 @@ class ListenView(QWidget):
         self.agc_slope = _spin(0.0, 10.0, 0.0, " dB")
         self.agc_hang = QCheckBox("Hold through pauses")
         self.agc_hang.setChecked(True)
-        self.agc_threshold.setToolTip(
+        self.agc_threshold.setToolTip(hover_text(
             "Below this the gain stops rising, so a silent channel is not "
             "amplified into a roar."
-        )
-        self.agc_slope.setToolTip(
+        ))
+        self.agc_slope.setToolTip(hover_text(
             "How many dB the output may rise for every 10 dB the input does. "
-            "Zero is perfectly flat; a little keeps some of the dynamics."
-        )
+            "Zero is flat."
+        ))
         for widget in (self.agc_threshold, self.agc_decay, self.agc_slope):
             widget.valueChanged.connect(self._agc_changed)
         self.agc_hang.toggled.connect(self._agc_changed)
@@ -1365,6 +1519,7 @@ class ListenView(QWidget):
         self._update_band_label(self.engine.center_hz)
         # The panel shows every row that belongs at the new level, including
         # the ones this view hides for having nothing to say.
+        self._refresh_broadcast_rows()
         self._refresh_recording()
         self._refresh_repro()
         frame = self.engine.latest()
@@ -1524,9 +1679,10 @@ class ListenView(QWidget):
         Unconditional, unlike the band defaults, because this one only ever
         narrows: a window reaching below 0 Hz shows the upconverter's
         oscillator rather than a station, and no user preference makes that
-        the right answer.
+        the right answer. The engine does it, because only the engine knows
+        whether the window it has is its own or one a sweep is borrowing.
         """
-        self.engine.set_sample_rate(self.engine.sample_rate)
+        self.engine.guard_window()
         self._sync_sample_rate()
 
     def _sync_sample_rate(self) -> None:
@@ -1550,17 +1706,33 @@ class ListenView(QWidget):
             int(round(signal.frequency_hz)), signal.mode, signal.demod_bandwidth_hz
         )
 
-    def tune_to(self, hz: int, mode: str | None, bandwidth_hz: float | None) -> None:
+    def tune_to(
+        self,
+        hz: int,
+        mode: str | None,
+        bandwidth_hz: float | None,
+        hd_program: int | None = None,
+    ) -> None:
         """Go to a frequency with a mode and bandwidth already decided.
 
         Shared by the discovery screen and the frequency manager, which both
         know more about where they are sending the radio than the band plan
         does - a saved marine channel should come back as the mode it was
         saved with, not as whatever the band it sits in usually carries.
+
+        A bookmark saved on HD Radio also brings back its programme, with
+        the switch turned on: HD2 is a station of its own, and arriving on
+        its analog neighbour would be the wrong station. None leaves the
+        switch as it was, which is what every bookmark from before did.
         """
         self.frequency.set_value(hz)
         self._forget_station()
         self.engine.tune(hz)
+        if hd_program is not None and self._hd_available:
+            # Straight after the tune, which sets HD1, and before the switch,
+            # so a session starts on the programme rather than on HD1 and
+            # then again, five seconds of acquisition later, on HD2.
+            self.engine.set_hd_program(hd_program)
         self.spectrum.reset_peak_hold()
         self._update_band_label(hz)
         band = bandplan.find(hz)
@@ -1582,6 +1754,8 @@ class ListenView(QWidget):
                 self.mode.setCurrentIndex(index)
         if bandwidth_hz is not None:
             self.bandwidth.setValue(bandwidth_hz / 1000.0)
+        if hd_program is not None:
+            self._recall_hd()
         self._sync_save_button()
         self._record_visit(hz)
         self._refresh_step_buttons()
@@ -1640,11 +1814,9 @@ class ListenView(QWidget):
             (self.tune_up, "+", "Up"),
         ):
             button.setText(f"{sign} {step}")
-            button.setToolTip(
-                f"{word} the dial by {step}, which is one channel here. "
-                "Hold it down to keep going. The digits themselves can be "
-                "clicked or scrolled for any other step."
-            )
+            button.setToolTip(hover_text(
+                f"{word} one channel, {step}. Hold it down to keep going."
+            ))
         for button, delta, word in (
             (self.previous_found, -1, "Previous"),
             (self.next_found, 1, "Next"),
@@ -1652,14 +1824,14 @@ class ListenView(QWidget):
             target = results.neighbour(self._results, self.frequency.value_hz, delta)
             button.setEnabled(target is not None)
             if target is None:
-                button.setToolTip(
+                button.setToolTip(hover_text(
                     "Scan a band on the Discover screen and these step "
                     "through what it found."
-                )
+                ))
             else:
-                button.setToolTip(
+                button.setToolTip(hover_text(
                     f"{word} of what Discover found: {target.headline}"
-                )
+                ))
 
     def _tune_from_display(self, hz: float) -> None:
         """Click-to-tune, snapped to the band's channel raster if it has one.
@@ -1682,6 +1854,24 @@ class ListenView(QWidget):
         self.bandwidth.blockSignals(True)
         self.bandwidth.setValue(default / 1000.0)
         self.bandwidth.blockSignals(False)
+        self._refresh_broadcast_rows()
+
+    def _refresh_broadcast_rows(self) -> None:
+        """Offer only the extras the channel being listened to can carry.
+
+        Decided by the mode, because that is what each decoder attaches to:
+        stereo and RDS ride on a broadcast FM channel and nothing else, and
+        the pager reader and the digital voice decoder on a two-way one. On
+        AM the column used to offer all five, each a switch that could only
+        ever do nothing - the argument HD Radio's switch was already hidden
+        on. The setting is kept while its row is out of sight, so ticking
+        RDS off on one station still has it off on the next.
+        """
+        mode = self.mode.currentData()
+        for widget in (self.stereo, self.stereo_blend, self.rds):
+            panel.set_row_visible(widget, mode == "wfm")
+        for widget in (self.pager, self.digital_voice, self.dmr_slot):
+            panel.set_row_visible(widget, mode == "nfm")
 
     def _set_bandwidth(self, hz: float) -> None:
         self.bandwidth.setValue(hz / 1000.0)
@@ -1808,11 +1998,41 @@ class ListenView(QWidget):
     def _hd_toggled(self, on: bool) -> None:
         self.engine.set_hd(on)
         self._refresh_hd(self.engine.latest())
+        self._sync_save_button()
 
     def _hd_program_changed(self) -> None:
         index = self.hd_program.currentData()
         if index is not None:
             self.engine.set_hd_program(int(index))
+            # HD2 is saved or not on its own account, not on HD1's.
+            self._sync_save_button()
+
+    def _recall_hd(self) -> None:
+        """Turn HD Radio on for a bookmark that was saved on it.
+
+        Through the switch, with its signal held, so the switch says so at
+        once and the engine is asked exactly once. Asked even when it is on
+        already, because asking again is the engine's retry: a station given
+        up on earlier this session is one the bookmark says carries HD.
+        """
+        if not self._hd_offered():
+            return
+        self.hd.blockSignals(True)
+        self.hd.setChecked(True)
+        self.hd.blockSignals(False)
+        self._hd_toggled(True)
+
+    def _hd_heard(self) -> int | None:
+        """The HD Radio programme being played - 0 is HD1 - or None for none.
+
+        What a bookmark saved now records. Only once the station has listed
+        its programmes, which it does only if it carries HD at all, so a
+        bookmark saved in the seconds before a station without HD gives up
+        does not promise a digital signal that was never there.
+        """
+        if not (self.engine.hd_enabled and self._hd_programs and self._hd_offered()):
+            return None
+        return int(self.engine.hd_program)
 
     def _forget_station(self) -> None:
         """Drop what the last station said about itself, before leaving it.
@@ -2217,14 +2437,16 @@ class ListenView(QWidget):
 
     # -- bookmarks ---------------------------------------------------------
 
-    def _save_current(self) -> None:
-        existing = self.bookmarks.find(self.engine.center_hz)
-        if existing is not None:
-            self.bookmarks.remove(existing)
-            self.bookmarks.save()
-            self._sync_save_button()
-            return
-        band = bandplan.find(self.engine.center_hz)
+    def _bookmark_defaults(
+        self, hz: float, program: int | None = None
+    ) -> tuple[str, str]:
+        """What a new bookmark here would be called, and the group it joins.
+
+        HD2 and after carry their number, because the station's name is the
+        main programme's: "KUOW HD2", not a second "KUOW". HD1 is the main
+        programme, so it is the station's name alone.
+        """
+        band = bandplan.find(hz)
         # A station that has told us who it is names the bookmark better than
         # the band plan can: "KUOW" against "FM Radio". The callsign comes
         # first because it is the part that will still be true tomorrow - the
@@ -2235,59 +2457,115 @@ class ListenView(QWidget):
         # And where the station has not said, a named channel beats the band
         # it sits in: "Channel 16" against "Marine VHF", which is the group
         # this is about to be filed under anyway.
-        channel = band.channel(self.engine.center_hz) if band else None
+        channel = band.channel(hz) if band else None
         default = channel.name if channel is not None else (band.name if band else "")
-        self.bookmarks.add(
-            Bookmark(
-                name=station or default,
-                frequency_hz=int(self.engine.center_hz),
-                mode=self.mode.currentData(),
-                bandwidth_hz=self.bandwidth.value() * 1000.0,
-                group=band.name if band else "General",
-            )
-        )
-        self.bookmarks.save()
-        self._sync_save_button()
-        if self._manager is not None:
-            self._manager.refresh()
+        name = station or default
+        if program and name:
+            name = f"{name} {hd_label(program)}"
+        return name, band.name if band else "General"
 
-    def _toggle_favourite(self) -> None:
-        """Star this frequency, saving it first if it is not saved yet."""
-        existing = self.bookmarks.find(self.engine.center_hz)
+    def _bookmark_clicked(self) -> None:
+        """Open the pop-up that names this frequency as it is saved.
+
+        On a frequency already saved the same pop-up renames it or takes it
+        out. The click has already toggled the button, so it is put back to
+        what the list says first: the pop-up saves, not the click.
+        """
+        self._sync_save_button()
+        hz = float(self.engine.center_hz)
+        program = self._hd_heard()
+        existing = self.bookmarks.find(hz, program=program or 0)
+        name, group = self._bookmark_defaults(hz, program)
+        fallback = name
+        if existing is not None:
+            name, group = existing.name, existing.group
+        where = format_hz(hz)
+        if program is not None:
+            # The programme is said, HD1 too, so it is plain that this
+            # bookmark will turn HD Radio on when it is recalled.
+            where = f"{where} {hd_label(program)}"
+        popup = BookmarkPopup(
+            self,
+            frequency=where,
+            name=name,
+            fallback=fallback,
+            group=group,
+            groups=self.bookmarks.groups,
+            show_group=self.level >= Level.STANDARD,
+            existing=existing is not None,
+        )
+        popup.saved.connect(lambda n, g: self._save_bookmark(hz, n, g, program))
+        popup.removed.connect(lambda: self._remove_bookmark(hz, program))
+        popup.finished.connect(lambda _result: self._bookmark_popup_closed(popup))
+        self.bookmark_popup = popup
+        popup.show_under(self.save_star)
+
+    def _bookmark_popup_closed(self, popup: BookmarkPopup) -> None:
+        # Only if it is still the open one: a pop-up's close can arrive
+        # after the next one has opened.
+        if self.bookmark_popup is popup:
+            self.bookmark_popup = None
+
+    def _save_bookmark(
+        self, hz: float, name: str, group: str, program: int | None = None
+    ) -> None:
+        """Save this frequency under `name`, or rename the one already saved.
+
+        What a new one saves is the mode and bandwidth being listened
+        through, and the HD Radio programme if one is playing, so recalling
+        it later hears it the same way. An existing one keeps how it was
+        saved, its pin and its notes: the pop-up only names it. The one
+        thing it learns is HD1, saved over a station first saved without
+        HD, because that is the same station and the user asked for HD to
+        be kept (2026-12-19).
+        """
+        existing = self.bookmarks.find(hz, program=program or 0)
         if existing is None:
-            self._save_current()
-            existing = self.bookmarks.find(self.engine.center_hz)
-            if existing is None:
-                return
-            self.bookmarks.set_favourite(existing, True)
+            self.bookmarks.add(
+                Bookmark(
+                    name=name,
+                    frequency_hz=int(hz),
+                    mode=self.mode.currentData(),
+                    bandwidth_hz=self.bandwidth.value() * 1000.0,
+                    group=group or "General",
+                    hd_program=program,
+                )
+            )
         else:
-            self.bookmarks.toggle_favourite(existing)
+            changes: dict = {"name": name, "group": group or existing.group}
+            if program is not None:
+                changes["hd_program"] = program
+            self.bookmarks.update(existing, **changes)
         self.bookmarks.save()
         self._sync_save_button()
-        if self._manager is not None:
-            self._manager.refresh()
+
+    def _remove_bookmark(self, hz: float, program: int | None = None) -> None:
+        existing = self.bookmarks.find(hz, program=program or 0)
+        if existing is not None:
+            self.bookmarks.remove(existing)
+            self.bookmarks.save()
+        self._sync_save_button()
 
     def _sync_save_button(self) -> None:
-        entry = self.bookmarks.find(self.engine.center_hz)
-        self.save_button.setText(
-            "Remove from my list" if entry is not None else "Save this frequency"
-        )
-        self.favourite_button.setText(
-            "Remove from my favourites"
-            if entry is not None and entry.favourite
-            else "Add to my favourites"
-        )
+        """Say whether this frequency is saved.
 
-    def open_frequency_manager(self) -> None:
-        if self._manager is None:
-            self._manager = FrequencyManager(self.bookmarks, self)
-            self._manager.tuneRequested.connect(self._tune_to_bookmark)
-        self._manager.refresh()
-        self._manager.show()
-        self._manager.raise_()
-
-    def _tune_to_bookmark(self, entry: Bookmark) -> None:
-        self.tune_to(entry.frequency_hz, entry.mode, entry.bandwidth_hz)
+        Also run once a second, because the list can change behind this
+        screen's back - the Bookmarks page, or a scan saved on Discover. On
+        HD2 it is HD2 that is asked about: a different station from HD1.
+        """
+        entry = self.bookmarks.find(
+            self.engine.center_hz, program=self._hd_heard() or 0
+        )
+        saved = entry is not None
+        self.save_star.setChecked(saved)
+        self.save_star.set_texts(bookmark_texts(saved))
+        if entry is None:
+            tip = "Save this frequency to Bookmarks, with a name you choose."
+        elif entry.name:
+            tip = f'In your Bookmarks as "{entry.name}". Click to rename it or remove it.'
+        else:
+            tip = "In your Bookmarks. Click to rename it or remove it."
+        self.save_star.setToolTip(hover_text(tip))
 
     def hold_mute(self, held: bool) -> None:
         """Mute the radio for the Recordings screen, and give it back after.
@@ -2389,6 +2667,10 @@ class ListenView(QWidget):
             # mode choice and the one the classifier just made.
             self._started = True
             self._apply_band_defaults(self.engine.center_hz, force=True)
+        # The band defaults can change the window without going through the
+        # drop-down, which then said 2.40 MS/s over a radio running at 240 kS/s
+        # on the AM band (2026-12-18).
+        self._sync_sample_rate()
         self._sync_gain()
         self._sync_save_button()
         # The Trunked screen may have set the voice decoder up, or taken it
@@ -2456,6 +2738,10 @@ class ListenView(QWidget):
             self._refresh_pager(frame)
             self._refresh_trunk(frame)
             self._refresh_digital(frame)
+            # Both can be changed from elsewhere: the window by the engine's
+            # own guard, the saved list by its window or by Discover.
+            self._sync_sample_rate()
+            self._sync_save_button()
             # After `_update_status`, which is where `_station_name` is set
             # from whichever decoder found it. A name read off the air is
             # what turns "94.9 MHz" in the recent list into "KUOW".

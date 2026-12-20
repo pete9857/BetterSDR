@@ -13,6 +13,8 @@ import numpy as np
 import pytest
 
 from bettersdr.decode.rds import (
+    NAME_REPEATS,
+    NAME_WINDOW,
     RdsDecoder,
     RdsReceiver,
     block_offset,
@@ -296,6 +298,59 @@ def test_a_station_that_keeps_its_name_still_uses_it():
     assert state.name == "SteadyFM"
 
 
+def _feed_name(
+    decoder, name: str, times: int = 1, pi: int | None = 0x54A8
+) -> None:
+    """Push whole 0A frames spelling an eight-character name, `times` over.
+
+    `pi=None` sends the identifier corrupt every time, so no callsign is ever
+    known - the state the panel is in for the first moments on a station.
+    """
+    padded = f"{name:<8.8s}"
+    for _ in range(times):
+        for segment in range(4):
+            b = (0 << 12) | (0 << 11) | (1 << 10) | (10 << 5) | segment
+            pair = padded[segment * 2 : segment * 2 + 2]
+            decoder.update(
+                (pi or 0, b, pi or 0, (ord(pair[0]) << 8) | ord(pair[1])),
+                (pi is not None, True, True, True),
+            )
+
+
+def test_a_word_of_a_scrolling_name_sent_twice_is_not_a_name():
+    """KEXP on 2026-12-18: the panel and the bar said the station was "The".
+
+    The station scrolls the song through the name field a word at a time and
+    sends each word more than once, so two identical frames in a row - the
+    old rule - called a word of the title the station's name. With no
+    callsign yet there is nothing to say, which the panel words as waiting.
+    """
+    decoder = RdsDecoder()
+    for word in ("The", "Barn", "The", "Owl"):
+        _feed_name(decoder, word, times=3, pi=None)
+        state = decoder.snapshot(True, 0, 0)
+        assert not state.station_steady
+        assert state.name == ""
+
+
+def test_a_fixed_name_is_believed_once_it_has_stopped_changing():
+    decoder = RdsDecoder()
+    _feed_name(decoder, "KUOW", times=NAME_REPEATS - 1)
+    assert decoder.snapshot(True, 0, 0).name == decoder.snapshot(True, 0, 0).callsign
+    _feed_name(decoder, "KUOW")
+    assert decoder.snapshot(True, 0, 0).name == "KUOW"
+
+
+def test_one_odd_frame_only_holds_the_name_back_for_a_while():
+    """A frame that changes once is not a station that scrolls for ever."""
+    decoder = RdsDecoder()
+    _feed_name(decoder, "KUOW", times=NAME_REPEATS)
+    _feed_name(decoder, "NPR News")
+    assert not decoder.snapshot(True, 0, 0).station_steady
+    _feed_name(decoder, "KUOW", times=NAME_WINDOW)
+    assert decoder.snapshot(True, 0, 0).name == "KUOW"
+
+
 # -- a message that has only half arrived ------------------------------------
 #
 # `RdsState.text` is the buffer as it stands, which is right for a display and
@@ -425,3 +480,35 @@ def test_a_message_that_ends_in_a_carriage_return_needs_no_padding():
     state = decoder.snapshot(True, 0, 0)
     assert state.text == "Rush - Tom Sawyer"
     assert state.text_steady
+
+
+def test_a_screen_is_given_the_last_whole_message_and_never_a_fragment():
+    """The panel and the bar showed "Ma   ne Barn" as it arrived (2026-12-18).
+
+    `whole_text` is nothing until a message has arrived whole, and then that
+    message until the next one has arrived whole too - not a blank while it
+    is being assembled, and not the new one four characters at a time.
+    """
+    decoder = RdsDecoder()
+    first = "96.5 Jack FM - The Real Slim Shady - Eminem"
+    _feed_text(decoder, first, range(4))
+    assert decoder.snapshot(True, 0, 0).whole_text == ""
+
+    _feed_text(decoder, first)
+    assert decoder.snapshot(True, 0, 0).whole_text == first
+
+    second = "Playing What We Want"
+    _feed_text(decoder, second, range(2))
+    state = decoder.snapshot(True, 0, 0)
+    assert state.text.startswith("Playing")
+    assert state.whole_text == first
+
+    _feed_text(decoder, second)
+    assert decoder.snapshot(True, 0, 0).whole_text == second
+
+
+def test_reset_forgets_the_whole_message_too():
+    decoder = RdsDecoder()
+    _feed_text(decoder, "Rush - Tom Sawyer\r", range(5))
+    decoder.reset()
+    assert decoder.snapshot(True, 0, 0).whole_text == ""

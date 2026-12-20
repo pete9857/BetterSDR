@@ -51,8 +51,9 @@ from ...decode.p25follow import FollowPrefs, Outcome
 from ...decode.p25voice import VoiceState
 from ..learn import has
 from ..levels import Level
-from ..theme import C, qss
+from ..theme import C, hover_text, qss, set_role
 from .aircraftcard import age_text
+from .elided import ElidedLabel, PhraseLabel
 from .icons import glyph
 
 Names = Mapping[int, str]
@@ -78,7 +79,11 @@ QFrame#callCard[ended="true"] { border-color: @line; background: @bg; }
 QFrame#callCard[ended="true"] QLabel#callTitle { color: @text-2; }
 QFrame#callCard[ended="true"] QLabel#callDetail { color: @text-3; }
 QPushButton#callButton { padding: 3px 10px; min-height: 0px; }
+QPushButton#callName { padding: 1px 5px; min-height: 0px; font-size: 13px; }
 """)
+# The narrowest a call's card is drawn: its icon, a named talkgroup with two
+# badges and the pencil, and Hold and Skip, with room between them.
+CALL_CARD_MIN_PX = 460
 
 # Each badge's colours. A badge is a fact the system stated - encryption and
 # emergency come from the grant's own service options - so it is drawn only
@@ -112,19 +117,47 @@ _BADGE_TIPS = {
     "PHASE II": "Two calls sharing one frequency. Click to read about the two kinds.",
 }
 
-IDLE = (
-    "Type in the control channel of a trunked system near you and press "
-    "Listen. Public listings of local radio systems mark each site's control "
-    "channels - RadioReference is the best known. From Standard upwards, the "
-    "Discover screen finds them too: scan its Trunked Radio band, and a "
-    "control channel it recognises has an Open system button that brings it "
-    "here."
-)
 QUIET = (
     "Nobody is talking right now. A call appears here the moment the system "
     "hands it a frequency."
 )
 WAITING = "Calls appear here once the control channel is being read."
+STOPPED = "Stopped. Press Listen to read the control channel again."
+# The status line while the radio is away playing a call: nothing is read off
+# the control channel until it comes back.
+AWAY = "Away on a call. Calls that start meanwhile are listed when it ends."
+
+# The page before its first session: what its heading used to say on every
+# visit, said once in the room the calls will take (Amendment 27).
+INTRO_TITLE = "Hear who is talking on public-service radio"
+_INTRO_WHAT = (
+    "Police, fire and ambulance radio is mostly trunked: each call is handed "
+    "whichever frequency is free, so there is no one channel to tune to. "
+    "Instead, every call is announced on the system's control channel. This "
+    "page reads it to show who is talking, and plays the calls once a voice "
+    "decoder is set up."
+)
+_INTRO_FIND = (
+    "Type the control channel of a system near you into the box above and "
+    "press Listen. Public listings of local radio systems give each site's "
+    "control channels - RadioReference is the best known."
+)
+# Only where the chip is: Discover offers Trunked Radio from Standard, and
+# advice about a control the level does not show is advice nobody can take.
+_INTRO_DISCOVER = (
+    " Or scan the Trunked Radio band on the Discover screen: a control channel "
+    "it recognises has an Open system button that brings it here."
+)
+_INTRO_QUIET = (
+    "While this page reads a system, the station you were listening to goes "
+    "quiet. It comes back when you press Stop or leave the page."
+)
+
+
+def intro_paragraphs(level: Level) -> tuple[str, ...]:
+    """What the page says before its first session, at this level."""
+    find = _INTRO_FIND + (_INTRO_DISCOVER if level >= Level.STANDARD else "")
+    return (_INTRO_WHAT, find, _INTRO_QUIET)
 
 # How long a call's card stays under Talking now once the call has left the
 # list. The decoder already keeps a call `p25.CALL_HOLD_S` past the last
@@ -247,23 +280,32 @@ def channel_text(channel: Channel, level: Level) -> str:
     return text
 
 
-def call_detail(call: Call, level: Level, ended: bool = False) -> str:
-    """The line under the title: who, where and for how long.
+DETAIL_SEPARATOR = "   ·   "
+
+
+def call_facts(call: Call, level: Level, ended: bool = False) -> tuple[str, ...]:
+    """The facts under the title: who, where and for how long.
 
     Simple is how long; the radio and the frequency are Standard's, because
     they are what somebody comparing the screen with a published list of the
     system reads first. A call that has `ended` is said in the past tense,
-    since its card stays for a moment afterwards.
+    since its card stays for a moment afterwards. Separate facts, so a
+    narrow card breaks the line between them and never inside one.
     """
     talking = f"{'talked' if ended else 'talking'} for {duration_text(call.duration)}"
     if level < Level.STANDARD:
-        return talking[:1].upper() + talking[1:]
+        return (talking[:1].upper() + talking[1:],)
     where = f"on {channel_text(call.channel, level)}"
     who = f"From radio {call.source} {where}" if call.source else f"On{where[2:]}"
     parts = [who, talking]
     if level >= Level.EXPERT and call.priority:
         parts.append(f"priority {call.priority}")
-    return "   ·   ".join(parts)
+    return tuple(parts)
+
+
+def call_detail(call: Call, level: Level, ended: bool = False) -> str:
+    """The facts under the title as one line."""
+    return DETAIL_SEPARATOR.join(call_facts(call, level, ended))
 
 
 ENCRYPTED_TEXT = "Encrypted: nobody without the key can hear this."
@@ -306,8 +348,8 @@ def silent_reason(
         return ENCRYPTED_TEXT
     if why == follow.WHY_OFF:
         if installed:
-            return "Press Play calls above to hear calls like this one."
-        return "Digital voice. Set up voice above to hear calls like this one."
+            return "Press Play calls to hear calls like this one."
+        return "Set up voice to hear calls like this one."
     if why == follow.WHY_SKIPPED:
         return "Skipped: you asked not to hear this talkgroup."
     if why == follow.WHY_HELD_OTHER:
@@ -315,7 +357,7 @@ def silent_reason(
             return "Not played while you are holding another talkgroup."
         return (
             f"Not played: you are holding {talkgroup_name(held, names)}. "
-            "Stop holding, in the Voice box, plays everybody again."
+            "Stop holding plays everybody again."
         )
     if why == follow.WHY_NO_PLAN:
         return "Waiting for the system to say which frequency this channel is."
@@ -325,7 +367,8 @@ def silent_reason(
             "needs before it can be played."
         )
     if why == follow.WHY_BUSY:
-        return "Waiting: the radio is playing another call, and it plays one at a time."
+        # Said on every card but the one playing, so kept to one short line.
+        return "Waiting: the radio plays one call at a time."
     if why == follow.WHY_TRIED:
         if outcome is not None and outcome.talkgroup == call.talkgroup:
             tried = _TRIED_TEXT.get(outcome.reason)
@@ -428,7 +471,7 @@ def typed_talkgroup(text: str) -> int | None:
 
 @dataclass(frozen=True)
 class HoldState:
-    """How the Voice box's talkgroup field and its button read right now."""
+    """How the calls row's talkgroup field and its button read right now."""
 
     caption: str
     button: str
@@ -484,6 +527,104 @@ def system_title(state: P25State, level: Level) -> str:
     return "   ·   ".join(parts)
 
 
+# How many control channels the page remembers having read. A county with
+# two systems and a few sites each, and room for the next county's.
+RECENT_LIMIT = 8
+
+
+@dataclass(frozen=True)
+class RecentSystem:
+    """A control channel read before, and who it turned out to be.
+
+    Kept as the facts rather than a finished sentence, so the label follows
+    the level it is read at: Simple is not shown the system's number.
+    """
+
+    hz: int
+    vendor: str = ""
+    system: str = ""
+    site: str = ""
+
+
+def recent_entry(hz: int, state: P25State) -> RecentSystem | None:
+    """What to remember about `hz`, once the system has said who it is.
+
+    Nothing until then: a frequency that never read as a control channel
+    is not one worth offering back.
+    """
+    if state.system_id is None:
+        return None
+    site = ""
+    if state.rfss is not None and state.site is not None:
+        site = site_number(state.rfss, state.site)
+    return RecentSystem(
+        int(hz), state.vendor or "", f"{state.system_id:03X}", site
+    )
+
+
+def recent_name(entry: RecentSystem, level: Level) -> str:
+    """Who a remembered control channel belongs to: `Motorola system 3AB, site 27`."""
+    name = f"{entry.vendor} system" if entry.vendor else "Trunked system"
+    if level >= Level.STANDARD and entry.system:
+        name += f" {entry.system}"
+    if entry.site:
+        name += f", site {entry.site}"
+    return name
+
+
+def recent_text(entry: RecentSystem, level: Level) -> str:
+    """One remembered control channel, for a menu or a button."""
+    return f"{mhz(entry.hz)}   ·   {recent_name(entry, level)}"
+
+
+def remember(
+    entries: Iterable[RecentSystem], entry: RecentSystem, limit: int = RECENT_LIMIT
+) -> tuple[RecentSystem, ...]:
+    """`entry` first, the rest after it in the order they were, at most `limit`.
+
+    One per frequency: reading a channel again moves it to the top and
+    takes what the system said this time.
+    """
+    rest = [old for old in entries if old.hz != entry.hz]
+    return (entry, *rest)[: max(0, limit)]
+
+
+def recent_from_setting(value: object) -> tuple[RecentSystem, ...]:
+    """The remembered channels out of the settings file, forgivingly.
+
+    The file is the user's and may have been edited, or written by another
+    version: anything that is not a frequency is passed over, never raised.
+    """
+    if not isinstance(value, list):
+        return ()
+    entries: list[RecentSystem] = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        try:
+            hz = int(item.get("hz"))
+        except (TypeError, ValueError):
+            continue
+        if hz <= 0 or any(entry.hz == hz for entry in entries):
+            continue
+        entries.append(
+            RecentSystem(
+                hz,
+                str(item.get("vendor") or ""),
+                str(item.get("system") or ""),
+                str(item.get("site") or ""),
+            )
+        )
+    return tuple(entries[:RECENT_LIMIT])
+
+
+def recent_to_setting(entries: Iterable[RecentSystem]) -> list[dict]:
+    return [
+        {"hz": e.hz, "vendor": e.vendor, "system": e.system, "site": e.site}
+        for e in entries
+    ]
+
+
 def waiting_text(control_hz: int, scanning: bool, monitoring: bool) -> str:
     """The status line while another screen still has the radio.
 
@@ -514,6 +655,16 @@ def status_text(update: TrunkUpdate | None, receiving: bool, level: Level) -> st
     where = mhz(update.listening_hz)
     if not receiving:
         return f"Stopped. Last read on {where}." if state.frames else ""
+    if update.following is not None:
+        # Asked first: with the radio away on a call nothing is read, so the
+        # receiver stops calling itself locked two seconds in, and the lines
+        # below would say the control channel had been lost. It has not -
+        # the hunt waits for the call too - and saying so told the first
+        # person to see it that something had broken. What is playing is the
+        # calls bar's line; this one says why the list has stopped moving.
+        return AWAY
+    if update.regaining and not state.locked:
+        return f"Back from the call. Finding the control channel on {where} again..."
     if state.locked:
         text = f"Reading the control channel on {where}"
         if update.listening_hz != update.requested_hz:
@@ -548,9 +699,13 @@ def status_text(update: TrunkUpdate | None, receiving: bool, level: Level) -> st
 
 
 def talking_placeholder(update: TrunkUpdate | None, receiving: bool) -> str:
-    """What the Talking now list says when it has no calls in it."""
+    """What the Talking now list says when it has no calls in it.
+
+    Before the first session the page shows its explanation instead of the
+    lists (`intro_paragraphs`), so not receiving here means stopped.
+    """
     if not receiving:
-        return IDLE
+        return STOPPED
     if update is not None and update.state.locked:
         return QUIET
     return WAITING
@@ -666,9 +821,9 @@ def voice_text(
         return install.message
     if install.installed is None:
         return (
-            "To hear the calls, BetterSDR needs a voice decoder: dsd-neo, a free "
-            "program by other people, which is not included. Set up voice says "
-            "what it will download and asks before fetching it."
+            "Calls are listed but cannot be heard without a voice decoder: "
+            "dsd-neo, a free program by other people, which is not included. "
+            "Set up voice says what it will download and asks first."
         )
     if install.stage == "done" and install.message:
         # Installed, and Windows would not run it.
@@ -678,15 +833,16 @@ def voice_text(
     if prefs is None:
         prefs = update.prefs if update is not None else FollowPrefs()
     if not prefs.enabled:
-        return (
-            "Press Play calls to hear the talkgroups as they talk. The radio "
-            "leaves the control channel for the length of each call, so a call "
-            "that starts meanwhile is not listed until it comes back."
-        )
+        # What following costs - the control channel unread for the length
+        # of each call - is the button's tooltip and the Learn article's.
+        return "Calls are listed but not played. Press Play calls to hear them."
     if not receiving:
         return "Calls play while a control channel is being read. Press Listen to start."
+    # The Mute box left the listening screen's column in the redesign; the
+    # bar along the bottom carries the speaker now, on every page.
     mute = (
-        " The sound is muted: untick Mute on the Listen screen to hear it."
+        " The sound is muted: press the speaker at the bottom of the window to "
+        "hear it."
         if muted
         else ""
     )
@@ -694,8 +850,7 @@ def voice_text(
     if target is not None:
         return (
             f"Playing {talkgroup_name(target.talkgroup, names)} on "
-            f"{mhz(target.frequency_hz)}. Calls that start meanwhile are listed "
-            f"when it ends.{mute}"
+            f"{mhz(target.frequency_hz)}.{mute}"
         )
     if prefs.held is not None:
         parts = [f"Waiting for {talkgroup_name(prefs.held, names)} to talk."]
@@ -960,7 +1115,19 @@ def import_text(taken: int, file_name: str) -> str:
 
 # -- the ledger -----------------------------------------------------------------
 
-HEARD_COLUMNS = ("Talkgroup", "Last heard", "Calls", "Talk time", "Speech", "Last radio")
+# Short headings, because a sortable column reserves room for its arrow
+# whether or not it is the one sorted on, and the ledger is a side panel: at
+# its narrowest the old ones left the name 86 px and scrolled sideways.
+HEARD_COLUMNS = ("Talkgroup", "When", "Calls", "Talk time", "Speech", "Radio")
+# What each heading means in full, for its tooltip.
+HEARD_TIPS = (
+    "The talkgroup, by the name you gave it or its number.",
+    "When it was last heard.",
+    "How many calls it has made since Listen was pressed.",
+    "How long it has talked in all, the call in progress included.",
+    "Whether its calls were in the clear, encrypted, or both.",
+    "The radio that talked on it last.",
+)
 # The level each column appears from. A beginner's question is who has been
 # talking and how much; the rest is for somebody comparing notes with a list.
 HEARD_LEVELS = (
@@ -976,7 +1143,7 @@ HEARD_LEVELS = (
 def speech_text(group: Talkgroup) -> str:
     """Whether a talkgroup has been heard in the clear, from its grants."""
     if group.encrypted_calls and group.clear_calls:
-        return "Clear and encrypted"
+        return "Both"
     if group.encrypted_calls:
         return "Encrypted"
     if group.clear_calls:
@@ -999,8 +1166,11 @@ def heard_row(
     named talkgroup's number beside its name, as `talkgroup_name` says.
     """
     last = "talking now" if group.in_call else age_text(max(0.0, now - group.last_heard))
+    # Under a column headed Talkgroup, an unnamed one is its number: the word
+    # again on every row is what pushed the names in a side panel off its end.
+    named = (names or {}).get(group.talkgroup)
     return (
-        talkgroup_name(group.talkgroup, names, number),
+        talkgroup_name(group.talkgroup, names, number) if named else str(group.talkgroup),
         last,
         str(group.calls),
         clock_text(group.seconds + live_s),
@@ -1040,7 +1210,7 @@ class _Badge(QLabel):
         # Clickable only where there is somewhere to go: nothing may look
         # clickable and then do nothing.
         self.topic = topic if topic and has(topic) else ""
-        self.setToolTip(_BADGE_TIPS.get(text, "") if self.topic else "")
+        self.setToolTip(hover_text(_BADGE_TIPS.get(text, "") if self.topic else ""))
         self.setCursor(
             Qt.CursorShape.PointingHandCursor
             if self.topic
@@ -1097,7 +1267,10 @@ class CallCard(QFrame):
         column.setSpacing(2)
         title_row = QHBoxLayout()
         title_row.setSpacing(6)
-        self.title = QLabel()
+        # Ends in "…" rather than widening the card: a name somebody gave a
+        # talkgroup can be as long as they like, and the grid's columns are
+        # only as wide as the widest card can be drawn.
+        self.title = ElidedLabel("")
         self.title.setObjectName("callTitle")
         title_row.addWidget(self.title)
         # Relabelled rather than rebuilt, as the station panel does it: three
@@ -1106,9 +1279,26 @@ class CallCard(QFrame):
         for badge in self.badges:
             badge.clicked.connect(self.helpRequested.emit)
             title_row.addWidget(badge)
+        # Naming is about the title, so it is beside the title: a pencil
+        # rather than a third button among Hold and Skip, which are about
+        # what plays. Drawn whether or not calls can be played - a talkgroup
+        # is worth a name whether or not it can be heard.
+        self.name_button = QPushButton(glyph("edit"))
+        self.name_button.setObjectName("callName")
+        set_role(self.name_button, "subtle")
+        self.name_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.name_button.setToolTip(hover_text(
+            "Give this talkgroup a name. The system only ever sends its number; "
+            "a published list of the system says what each one is."
+        ))
+        self.name_button.clicked.connect(self._name_clicked)
+        self.name_button.setVisible(False)
+        title_row.addWidget(self.name_button)
         title_row.addStretch(1)
         column.addLayout(title_row)
-        self.detail = QLabel()
+        # Wrapped between its facts on a narrow card: Expert's line of radio,
+        # channel and priority, on one label, ran the next card off the grid.
+        self.detail = PhraseLabel(DETAIL_SEPARATOR)
         self.detail.setObjectName("callDetail")
         column.addWidget(self.detail)
         self.reason = QLabel()
@@ -1117,38 +1307,25 @@ class CallCard(QFrame):
         column.addWidget(self.reason)
         outer.addLayout(column, 1)
 
-        # First of the three, and drawn whether or not calls can be played:
-        # a talkgroup is worth a name whether or not it can be heard.
-        self.name_button = QPushButton("Name...")
-        self.name_button.setObjectName("callButton")
-        self.name_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.name_button.setToolTip(
-            "Give this talkgroup a name. The system only ever sends its number; "
-            "a published list of the system says what each one is."
-        )
-        self.name_button.clicked.connect(self._name_clicked)
-        self.name_button.setVisible(False)
-        outer.addWidget(self.name_button, 0, Qt.AlignmentFlag.AlignVCenter)
-
         self.hold_button = QPushButton("Hold")
         self.hold_button.setObjectName("callButton")
         self.hold_button.setCheckable(True)
         self.hold_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.hold_button.setToolTip(
+        self.hold_button.setToolTip(hover_text(
             "Play only this talkgroup, and keep coming back to it whenever it "
-            "talks. Press again, or Stop holding in the Voice box once this call "
-            "has gone, to hear everybody."
-        )
+            "talks. Press again, or Stop holding beside Play calls once this "
+            "call has gone, to hear everybody."
+        ))
         self.hold_button.clicked.connect(self._hold_clicked)
         outer.addWidget(self.hold_button, 0, Qt.AlignmentFlag.AlignVCenter)
         self.skip_button = QPushButton("Skip")
         self.skip_button.setObjectName("callButton")
         self.skip_button.setCheckable(True)
         self.skip_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.skip_button.setToolTip(
+        self.skip_button.setToolTip(hover_text(
             "Never play this talkgroup while this screen is open. It stays on "
-            "the lists, and Stop skipping in the Voice box plays it again."
-        )
+            "the lists, and Stop skipping, under Play calls, plays it again."
+        ))
         self.skip_button.clicked.connect(self._skip_clicked)
         outer.addWidget(self.skip_button, 0, Qt.AlignmentFlag.AlignVCenter)
 
@@ -1190,7 +1367,7 @@ class CallCard(QFrame):
         self.title.setText(
             call_title(call, self._names, number=self.level >= Level.STANDARD)
         )
-        self.detail.setText(call_detail(call, self.level, self.ended))
+        self.detail.set_phrases(call_facts(call, self.level, self.ended))
         if self.ended:
             reason = ended_reason(call, self._outcome)
         else:
@@ -1285,18 +1462,34 @@ class CallCard(QFrame):
 
 
 __all__ = [
+    "DETAIL_SEPARATOR",
+    "AWAY",
     "BADGE_TOPICS",
+    "CALL_CARD_MIN_PX",
     "ENDED_TEXT",
     "HEARD_COLUMNS",
+    "HEARD_TIPS",
     "HEARD_LEVELS",
+    "INTRO_TITLE",
     "LINGER_S",
     "MAX_TALKGROUP",
+    "RECENT_LIMIT",
     "RECORD_IDLE",
+    "STOPPED",
     "CallCard",
     "CallLinger",
     "HoldState",
+    "RecentSystem",
+    "intro_paragraphs",
+    "recent_entry",
+    "recent_from_setting",
+    "recent_name",
+    "recent_text",
+    "recent_to_setting",
+    "remember",
     "call_badges",
     "call_detail",
+    "call_facts",
     "call_title",
     "channel_text",
     "choices_text",

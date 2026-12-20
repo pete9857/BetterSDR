@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
 from ...decode.p25 import P25State
 from ..learn import has
 from ..levels import Level
-from ..theme import qss
+from ..theme import hover_text, qss
 from .help import HelpButton
 from .trunkcard import system_title
 
@@ -139,11 +139,10 @@ class TrunkNotice(QWidget):
         self.open_button = QPushButton(OPEN)
         self.open_button.setObjectName("noticeOpen")
         self.open_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.open_button.setToolTip(
-            "Read this control channel on the Trunked screen, which lists who is "
-            "talking and can play the calls. What you were listening to here "
-            "goes quiet while it does."
-        )
+        self.open_button.setToolTip(hover_text(
+            "Open this system on the Trunked page, which shows who is talking "
+            "and can play the calls."
+        ))
         self.open_button.clicked.connect(self._open_clicked)
         row.addWidget(self.open_button)
         row.addStretch(1)

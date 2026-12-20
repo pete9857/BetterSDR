@@ -68,11 +68,13 @@ No Qt, no radio, no numpy on the hot path: a folder in, songs out.
 
 from __future__ import annotations
 
+import re
 import time
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from functools import cached_property
 from pathlib import Path
 
 from ..decode.songtag import SongTag, TextTracker, tagged
@@ -239,16 +241,24 @@ class Clip:
         except (KeyError, TypeError, ValueError):
             return None
 
-    @property
+    @cached_property
     def seconds(self) -> float:
-        """How long the clip is, from the notes.
+        """How long the clip is, from the notes - or the audio, where they
+        cannot say.
 
         The `end` line carries the recorder's final frame count, which is the
         file's exact length. A log a crash left open reaches only as far as
-        its last event, and the cutter clamps to the audio anyway.
+        its last event, and the cutter clamps to the audio anyway. A log
+        with no events at all reaches nowhere: the airband sessions of
+        2026-09-18 stopped at their first line, and were listed as empty
+        over three minutes of audio each. Those are measured from the file.
         """
         ended = self.log.ended
-        return float(ended.t) if ended is not None else self.log.seconds
+        if ended is not None:
+            return float(ended.t)
+        if self.log.seconds > 0 or self.audio is None:
+            return self.log.seconds
+        return cut.seconds_of(self.audio)
 
     @property
     def ended_reason(self) -> str:
@@ -1483,14 +1493,62 @@ def _station_of(session: Session) -> str:
     return named
 
 
+MISSING = "The audio for this recording is missing."
+RUNNING = "This recording is still running."
+EMPTY = "This recording is empty."
+# Said of a recording that can be played and not cut: the songs and the dead
+# air are both found from the readings in the notes, and these have none.
+NO_READINGS = (
+    "Its notes say nothing about what was heard in it, so it can be played "
+    "but not cut."
+)
+NO_NOTES = "This recording has no notes beside it, so it can be played but not cut."
+RAW_IQ = (
+    "This is a raw IQ capture - the radio's samples, not sound. SDR#, HDSDR "
+    "and GNU Radio can open it."
+)
+
+
+def has_readings(session: Session) -> bool:
+    """Whether the notes say anything about what the recording sounded like.
+
+    A reading a second, or the squelch moving: what both rules work from. A
+    gate with no level set (`open: null`) says nothing.
+    """
+    for event in session.events:
+        if event.kind == sessionlog.VERDICT:
+            return True
+        if event.kind == sessionlog.SQUELCH and event.get("open") is not None:
+            return True
+    return False
+
+
 def describe(session: Session) -> Row:
     problem = ""
     if not session.has_audio:
-        problem = "The audio for this recording is missing."
+        problem = MISSING
     elif _running(session.clips[-1].path):
-        problem = "This recording is still running."
+        problem = RUNNING
     elif session.seconds <= 0:
-        problem = "This recording is empty."
+        problem = EMPTY
+    elif not has_readings(session):
+        problem = NO_READINGS
+    if problem == NO_READINGS:
+        # Nothing to count transmissions or dead air with, and a share of
+        # 100% read off no readings would be the notes' silence passed off
+        # as the recording's.
+        return Row(
+            session,
+            tuple(clip.audio or clip.path for clip in session.clips),
+            session.center_hz,
+            session.started,
+            session.seconds,
+            _station_of(session),
+            0,
+            0,
+            0.0,
+            problem,
+        )
     dead_air = find_dead_air(session)
     return Row(
         session,
@@ -1506,13 +1564,66 @@ def describe(session: Session) -> Row:
     )
 
 
+# The two ways the app has named a recording. The listening screen's
+# recorder writes `BetterSDR_20260828_143000Z_98500000Hz_AF.wav` - UTC, the
+# frequency in hertz, AF for sound and IQ for samples - and the unattended
+# one writes `RR-98.500MHz-0831143012-0831143145.mp3`, in local time with no
+# year, which is what the Remove silence tab names its files too.
+_CAPTURE_NAME = re.compile(r"^BetterSDR_(\d{8}_\d{6})Z_(\d+)Hz_(AF|IQ)$")
+_CLIP_NAME = re.compile(r"^RR-(\d+(?:\.\d+)?)MHz-(\d{10})(?:-|$)")
+
+
+def is_iq(path: Path) -> bool:
+    return path.stem.endswith("_IQ")
+
+
+def name_facts(path: Path) -> tuple[float, datetime | None]:
+    """The frequency and the moment a recording began, read off its name.
+
+    For a file with no notes to say: a recording from before the notes
+    existed, an IQ capture, a re-cut. `(0.0, None)` for a name that is
+    neither of the app's. The clip names carry no year, so it is the one
+    the file was last written in - a step back a year where that would put
+    the recording after the file.
+    """
+    stem = path.stem
+    capture = _CAPTURE_NAME.match(stem)
+    if capture is not None:
+        try:
+            started = datetime.strptime(capture.group(1), "%Y%m%d_%H%M%S")
+        except ValueError:
+            return float(capture.group(2)), None
+        return float(capture.group(2)), started.replace(tzinfo=UTC)
+    clip = _CLIP_NAME.match(stem)
+    if clip is None:
+        return 0.0, None
+    center_hz = float(clip.group(1)) * 1e6
+    try:
+        written = datetime.fromtimestamp(path.stat().st_mtime).astimezone()
+    except OSError:
+        written = datetime.now().astimezone()
+    started = None
+    # The year goes in before the parse, not after: 29 February only parses
+    # in a leap year, and a name parsed without one is ambiguous to Python.
+    for year in (written.year, written.year - 1):
+        try:
+            started = datetime.strptime(
+                f"{year:04d}{clip.group(2)}", "%Y%m%d%H%M%S"
+            ).replace(tzinfo=written.tzinfo)
+        except ValueError:
+            continue
+        if started <= written + timedelta(days=1):
+            break
+    return center_hz, started
+
+
 def _orphan(path: Path) -> Row:
-    """A recording with no notes beside it."""
-    if path.stem.endswith("_IQ"):
-        problem = "This is a raw IQ capture, not audio."
-    else:
-        problem = "This recording has no notes beside it."
-    return Row(None, (path,), 0.0, None, 0.0, "", 0, 0, 0.0, problem)
+    """A recording with no notes beside it: listed, measured, and played,
+    but never cut - there is nothing to cut it by."""
+    center_hz, started = name_facts(path)
+    problem = RAW_IQ if is_iq(path) else NO_NOTES
+    seconds = cut.seconds_of(path)
+    return Row(None, (path,), center_hz, started, seconds, "", 0, 0, 0.0, problem)
 
 
 def listing(folder: str | Path) -> list[Row]:
@@ -1533,13 +1644,19 @@ def listing(folder: str | Path) -> list[Row]:
 __all__ = [
     "CONTIGUOUS_S",
     "DEFAULT_LAG_S",
+    "EMPTY",
     "GAP_S",
     "MAX_SONG_S",
     "MAX_SPEECH_SHARE",
     "MIN_MUSIC_SHARE",
     "MIN_SONG_S",
+    "MISSING",
     "MUSIC_HANG_S",
     "MUSIC_WINDOW_S",
+    "NO_NOTES",
+    "NO_READINGS",
+    "RAW_IQ",
+    "RUNNING",
     "TAG_GAP_S",
     "TALK_GAP_S",
     "TALK_SHARE",
@@ -1554,9 +1671,12 @@ __all__ = [
     "extract_songs",
     "find_songs",
     "hand_made",
+    "has_readings",
+    "is_iq",
     "judge",
     "listing",
     "moved",
+    "name_facts",
     "read_clip",
     "renamed",
     "save_songs",

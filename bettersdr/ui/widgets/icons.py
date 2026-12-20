@@ -52,6 +52,11 @@ GLYPHS = {
     "info": "\ue946",
     "star": "\ue734",
     "star-filled": "\ue735",
+    # Pinned to Discover, on the Bookmarks page (Amendment 28).
+    "pin": "\ue718",
+    "pin-filled": "\ue842",
+    "import": "\ue8b5",
+    "export": "\uede1",
     "search": "\ue721",
     "headphones": "\ue7f6",
     "tower": "\uec05",
@@ -62,6 +67,9 @@ GLYPHS = {
     "play": "\ue768",
     "pause": "\ue769",
     "stop": "\ue71a",
+    # Solid, for a record button that is recording: the outline one beside
+    # its words read as a tick box.
+    "stop-filled": "\uee95",
     "folder": "\ue838",
     "history": "\ue81c",
     "warning": "\ue7ba",
@@ -81,6 +89,16 @@ GLYPHS = {
     "chart": "\ue9d2",
     "waves": "\ue93e",
     "dot": "\ue91f",
+    # The player's: back ten seconds and forward thirty, the pair a podcast
+    # player offers and the only pair the font draws with the numbers in.
+    "back-10": "\ued3c",
+    "forward-30": "\ued3d",
+    "delete": "\ue74d",
+    "sort": "\ue8cb",
+    "cut": "\ue8c6",
+    # The player's strip, zoomed in to find where a song starts.
+    "zoom-in": "\ue8a3",
+    "zoom-out": "\ue71f",
 }
 
 

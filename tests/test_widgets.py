@@ -38,6 +38,7 @@ from bettersdr.ui.widgets import (
     colormaps,
     pagerlog,
     panel,
+    player,
     rangepicker,
     stationpanel,
 )
@@ -476,7 +477,7 @@ def test_an_aircraft_on_the_ground_says_so_instead_of_its_altitude():
 
 
 def test_speed_keeps_whichever_half_it_has():
-    assert aircraftcard.speed_text(451.2, 270.0) == "451 kt   heading west (270°)"
+    assert aircraftcard.speed_text(451.2, 270.0) == "451 kt   ·   heading west (270°)"
     assert aircraftcard.speed_text(None, 90.0) == "heading east (90°)"
     assert aircraftcard.speed_text(120.0, None) == "120 kt"
     assert aircraftcard.speed_text(None, None) == ""
@@ -525,7 +526,7 @@ def test_the_summary_drops_what_the_aircraft_has_not_said():
     assert aircraftcard.summary_line(_plane(altitude_ft=31_000)) == "31,000 ft"
     assert aircraftcard.summary_line(
         _plane(altitude_ft=31_000, ground_speed_kt=451.0, track_deg=270.0)
-    ) == "31,000 ft   ·   451 kt   heading west (270°)"
+    ) == "31,000 ft   ·   451 kt   ·   heading west (270°)"
 
 
 def test_the_provenance_line_grows_with_the_level():
@@ -1566,7 +1567,7 @@ def test_only_a_tagged_track_is_called_a_song():
     )
     assert not prose.song
     radiotext = stationpanel.station_info(
-        _rds(station="KEXP", station_steady=True, text="Wire - Ex Lion Tamer"),
+        _rds(station="KEXP", station_steady=True, whole_text="Wire - Ex Lion Tamer"),
         None,
         Level.SIMPLE,
     )
@@ -1678,7 +1679,7 @@ def test_the_station_is_one_line_and_what_it_is_playing_is_the_other():
             groups=40,
             blocks_ok=90,
             blocks_bad=10,
-            text="Morning Edition",
+            whole_text="Morning Edition",
         ),
         None,
         Level.EXPERT,
@@ -1756,8 +1757,9 @@ def _row(
 ):
     from bettersdr.audio.extract import Row
 
+    # A marine channel, where a recording is a run of transmissions.
     return Row(
-        None, (), 94.9e6, None, seconds, "", songs, transmissions, dead, problem
+        None, (), 156.8e6, None, seconds, "", songs, transmissions, dead, problem
     )
 
 
@@ -1793,6 +1795,14 @@ def test_a_recording_nobody_named_a_song_in_is_described_by_what_it_holds():
     assert "nothing was heard" in line
 
 
+def test_a_broadcast_is_its_length_and_not_one_transmission():
+    from bettersdr.audio.extract import Row
+
+    kiro = Row(None, (), 97.3e6, None, 25.0, "KIRO", 0, 1, 0.0, "")
+    line = recordings.describe_selection([kiro])
+    assert line == "1 recording selected, 0:25 in all, and none of it is dead air."
+
+
 def test_the_tab_follows_what_the_selection_holds():
     assert recordings.tab_for([]) == recordings.SILENCE_TAB
     assert recordings.tab_for([_row(600, transmissions=14)]) == recordings.SILENCE_TAB
@@ -1803,52 +1813,6 @@ def test_the_tab_follows_what_the_selection_holds():
         recordings.tab_for([_row(600, songs=2, problem="no notes")])
         == recordings.SILENCE_TAB
     )
-
-
-def test_the_list_sorts_on_the_measurement_and_not_on_the_words():
-    """`1:02:03` is longer than `4:05` and 162.55 MHz is above 94.9 MHz,
-    which a sort on the text gets wrong both times; and a recording with
-    no start time is the oldest rather than an error."""
-    from datetime import UTC, datetime
-
-    from bettersdr.audio.extract import Row
-
-    def row(hz, started, seconds, station="", problem=""):
-        return Row(None, (), hz, started, seconds, station, 0, 1, 0.0, problem)
-
-    earlier = datetime(2026, 9, 16, 9, 0, tzinfo=UTC)
-    later = datetime(2026, 9, 16, 21, 0, tzinfo=UTC)
-    long = row(94.9e6, earlier, 3723.0, "kuow")
-    short = row(162.55e6, later, 245.0, "NOAA")
-    orphan = row(0.0, None, 0.0, problem="No notes beside it.")
-    by = [recordings.sort_keys(r) for r in (long, short, orphan)]
-    frequency, when, length, station = (
-        [keys[column] for keys in by] for column in range(4)
-    )
-    assert frequency[0] < frequency[1] and frequency[2] == 0.0
-    assert when[0] < when[1] and when[2] < when[0]
-    assert length[0] > length[1] > length[2]
-    assert station == ["kuow", "noaa", ""]
-    assert len(recordings.sort_keys(long)) == len(recordings.COLUMNS)
-
-
-def test_a_row_is_named_by_the_file_it_is_in_the_folder():
-    """One clip is its name; a session the cap split is the first clip's
-    name and how many more there are, so it can be found in the folder."""
-    from pathlib import Path
-
-    from bettersdr.audio.extract import Row
-
-    def row(*names):
-        paths = tuple(Path("C:/r") / name for name in names)
-        return Row(None, paths, 94.9e6, None, 60.0, "", 0, 1, 0.0)
-
-    assert recordings.format_file(row()) == ""
-    assert recordings.format_file(row("RR-a.mp3")) == "RR-a.mp3"
-    assert recordings.format_file(row("RR-a.mp3", "RR-b.mp3", "RR-c.mp3")) == (
-        "RR-a.mp3  (+2 more)"
-    )
-    assert recordings.sort_keys(row("RR-B.mp3"))[recordings.FILE_COLUMN] == "rr-b"
 
 
 def test_the_silence_report_says_how_much_shorter_and_passes_on_the_rest():
@@ -1973,15 +1937,15 @@ def test_the_strip_runs_the_verdicts_together_rather_than_drawing_each_second():
         for at in range(120)
     ]
     verdicts = Verdicts(events)
-    runs = songreview.bands(verdicts, 120.0, 120, smooth_s=0.0)
+    runs = player.bands(verdicts, 120.0, 120, smooth_s=0.0)
     assert runs == [(0, 60, voice.MUSIC), (60, 60, voice.VOICE)]
     # Every column is accounted for at any width, so the strip has no gaps.
     for width in (1, 7, 300):
-        assert sum(span for _, span, _ in songreview.bands(verdicts, 120.0, width)) == (
+        assert sum(span for _, span, _ in player.bands(verdicts, 120.0, width)) == (
             width
         )
-    assert songreview.bands(verdicts, 120.0, 0) == []
-    assert songreview.bands(Verdicts([]), 120.0, 100) == []
+    assert player.bands(verdicts, 120.0, 0) == []
+    assert player.bands(Verdicts([]), 120.0, 100) == []
 
 
 def test_the_strip_smooths_the_flicker_without_moving_a_real_boundary():
@@ -2002,8 +1966,8 @@ def test_the_strip_smooths_the_flicker_without_moving_a_real_boundary():
         for at in range(240)
     ]
     verdicts = Verdicts(events)
-    raw = songreview.bands(verdicts, 240.0, 240, smooth_s=0.0)
-    smooth = songreview.bands(verdicts, 240.0, 240)
+    raw = player.bands(verdicts, 240.0, 240, smooth_s=0.0)
+    smooth = player.bands(verdicts, 240.0, 240)
     assert len(raw) > 80
     assert len(smooth) == 2
     (_, first, kind), (edge, _, after) = smooth

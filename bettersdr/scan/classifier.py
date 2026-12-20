@@ -24,7 +24,7 @@ import numpy as np
 
 from ..dsp import features
 from ..dsp.features import HdRadio
-from .bandplan import DEFAULT_REGION, Band, find
+from .bandplan import DEFAULT_REGION, Band, find, load
 from .detector import Detection
 
 if TYPE_CHECKING:
@@ -81,6 +81,14 @@ SHAPE_TRUSTED_SNR_DB = 15.0
 # better evidence - the monitor, which actually listens to the channel - has to
 # be able to tell that this is the reading it is contradicting.
 UNMODULATED = "Unmodulated carrier"
+
+# What a signal is called when nothing is allocated where it sits and only its
+# shape can be read - see `_shape_only`.
+UNKNOWN = "Unknown signal"
+DIGITAL_SIGNAL = "Digital signal"
+AM_SIGNAL = "AM signal"
+TWO_WAY = "Two-way radio"
+WIDEBAND_FM = "Wideband FM signal"
 
 # A trunked system's control channel, recognised by reading its frames rather
 # than inferred from where it is or what it looks like.
@@ -347,26 +355,26 @@ def _shape_only(
     if detection.snr_db < SHAPE_TRUSTED_SNR_DB:
         # No allocation to fall back on and too faint to read the shape, so
         # there is genuinely nothing to say beyond "something is here".
-        return ("Unknown signal", "question", "raw", max(width, 12_500.0),
+        return (UNKNOWN, "question", "raw", max(width, 12_500.0),
                 CONFIDENCE_UNKNOWN, "too faint to make anything of")
     if shape.has_carrier and width <= 1_500:
         return (UNMODULATED, "wave", "cw", 500.0, CONFIDENCE_SHAPE_ONLY,
                 "a bare tone with no modulation on it")
     if shape.looks_digital:
-        return ("Digital signal", "chip", "raw", max(width, 12_500.0),
+        return (DIGITAL_SIGNAL, "chip", "raw", max(width, 12_500.0),
                 CONFIDENCE_SHAPE_ONLY,
                 "power spread dead flat across its whole width with no "
                 "carrier, the way a digital transmission looks")
     if shape.has_carrier:
-        return ("AM signal", "wave", "am", max(width, 6_000.0),
+        return (AM_SIGNAL, "wave", "am", max(width, 6_000.0),
                 CONFIDENCE_SHAPE_ONLY, shape.phrase)
     if width <= 30_000:
-        return ("Two-way radio", "walkie", "nfm", 12_500.0, CONFIDENCE_SHAPE_ONLY,
+        return (TWO_WAY, "walkie", "nfm", 12_500.0, CONFIDENCE_SHAPE_ONLY,
                 "narrow and constant, the shape of a handheld radio")
     if width <= 300_000:
-        return ("Wideband FM signal", "music", "wfm", 200_000.0,
+        return (WIDEBAND_FM, "music", "wfm", 200_000.0,
                 CONFIDENCE_SHAPE_ONLY, shape.phrase)
-    return ("Unknown signal", "question", "raw", max(width, 12_500.0),
+    return (UNKNOWN, "question", "raw", max(width, 12_500.0),
             CONFIDENCE_UNKNOWN, "nothing here matches a shape we recognise")
 
 
@@ -616,18 +624,53 @@ def classify(
     )
 
 
+# Every label `classify` can give that is not a band's name.
+FIXED_LABELS = frozenset({
+    UNMODULATED,
+    CONTROL_CHANNEL,
+    DIGITAL_RADIO,
+    DIGITAL_CONTROL,
+    UNKNOWN,
+    DIGITAL_SIGNAL,
+    AM_SIGNAL,
+    TWO_WAY,
+    WIDEBAND_FM,
+})
+
+
+def is_classification(text: str, region: str = DEFAULT_REGION) -> bool:
+    """Whether `text` is what the classifier calls a signal, not a name for one.
+
+    A scan result saved to the list is saved under its label - "FM Radio",
+    "Two-way radio" - so a saved name is somebody's name for a station only
+    when it is none of these. Every band's name is one, because a band's name
+    is the label of everything found in it. Asked of the whole set rather
+    than of the signal's current label, because a channel saved as one thing
+    and classified as another today would otherwise wear both on one card.
+    """
+    text = text.strip()
+    return text in FIXED_LABELS or any(band.name == text for band in load(region))
+
+
 __all__ = [
+    "AM_SIGNAL",
     "CARRIER_FRACTION",
     "CONTROL_CHANNEL",
     "DIGITAL_CONTROL",
     "DIGITAL_FLATNESS",
     "DIGITAL_RADIO",
+    "DIGITAL_SIGNAL",
+    "FIXED_LABELS",
+    "TWO_WAY",
+    "UNKNOWN",
     "UNMODULATED",
+    "WIDEBAND_FM",
     "Shape",
     "Signal",
     "Strength",
     "classify",
     "format_bandwidth",
     "format_frequency",
+    "is_classification",
     "measure_shape",
 ]

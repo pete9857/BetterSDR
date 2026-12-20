@@ -48,7 +48,7 @@ from ...core.frontend import DEFAULT_SAMPLE_RATE, safe_sample_rate
 from ...scan import bandplan
 from ...scan.classifier import format_bandwidth, format_frequency
 from ...scan.sweeper import plan_steps
-from ..theme import qss
+from ..theme import hover_text, qss
 from .icons import glyph
 
 # How long one step of a sweep costs, end to end: retune, settle, dwell and
@@ -60,8 +60,18 @@ SECONDS_PER_STEP = 0.15
 
 # Tall enough to show several ranges without scrolling and short enough that
 # the list of what was found is still the biggest thing on the screen. The
-# list below it is the point of the screen; this is how you aim it.
+# list below it is the point of the screen; this is how you aim it. On a
+# short window it gives way: at 1280 x 720 the full height left room for one
+# row of results, so the page hands it a share of its own height instead,
+# never less than four ranges' worth.
 PICKER_HEIGHT_PX = 190
+PICKER_MIN_PX = 104
+PICKER_SHARE = 0.2
+
+
+def picker_height(page_height: int) -> int:
+    """How tall the list of ranges may be on a page this tall."""
+    return int(max(PICKER_MIN_PX, min(PICKER_HEIGHT_PX, page_height * PICKER_SHARE)))
 
 PICKER_STYLE = qss("""
 QWidget#rangePicker { background: @bg; }
@@ -195,6 +205,10 @@ class RangePicker(QWidget):
         self._build()
         self._refresh_summary()
 
+    def fit_page(self, page_height: int) -> None:
+        """Take the share of a page this tall that `picker_height` allows."""
+        self.area.setMaximumHeight(picker_height(page_height))
+
     # -- construction ------------------------------------------------------
 
     def _build(self) -> None:
@@ -225,7 +239,7 @@ class RangePicker(QWidget):
             # are not weighted the same. Both are listed, because the
             # difference is about what to expect, not about what is allowed.
             box.setProperty("band", "true" if segment.band is not None else "false")
-            box.setToolTip(segment.description or span_label(segment))
+            box.setToolTip(hover_text(segment.description or span_label(segment)))
             box.toggled.connect(self._toggled)
             column.addWidget(box)
             self._boxes[segment.key] = box
@@ -341,8 +355,10 @@ class RangePicker(QWidget):
 
 __all__ = [
     "PICKER_HEIGHT_PX",
+    "PICKER_MIN_PX",
     "SECONDS_PER_STEP",
     "RangePicker",
+    "picker_height",
     "duration_phrase",
     "effective_rate",
     "ranges_for",

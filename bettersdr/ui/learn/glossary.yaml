@@ -18,7 +18,18 @@
 #   also     optional - other things this is called. Searched, and shown under
 #            the title, because the whole problem is that the reader met the
 #            word somewhere else.
+#   keywords optional - words somebody might search for this by that are
+#            not another name for it ("import names", "radioreference").
+#            Searched like `also`, never shown.
+#   page     optional, with `where` - the page the control is on: Discover,
+#            Listen, Aircraft, Trunked or Recordings. The article offers a
+#            button that goes there.
 #   see      optional - slugs, offered at the foot of the article.
+#
+# Prose may use **bold** and *italic*. A bare [[slug]] reads as the target's
+# title set into the sentence - "the [[spectrum]]" is "the spectrum" - so
+# where the title is a different word or a plural, give the words:
+# [[channel|channel]].
 #
 # Category order is the order a beginner meets these things, not the alphabet.
 # Article order inside a category is the same.
@@ -54,7 +65,8 @@ categories:
         title: Frequency
         summary: >
           How fast a signal wobbles, and therefore which station it is.
-        also: [hertz, Hz, kHz, MHz, megahertz, kilohertz]
+        also: [hertz, Hz, kHz, MHz]
+        keywords: [megahertz, kilohertz]
         body:
           - >
             Frequency is counted in hertz - wobbles per second. A thousand of
@@ -189,6 +201,7 @@ categories:
         summary: >
           Which kind of modulation to undo - the single most important
           setting.
+        page: Listen
         where: The Sound and tuning section of the control column, from Standard
           upwards.
         body:
@@ -279,7 +292,8 @@ categories:
         summary: >
           A stripped-down AM that amateurs and long-distance stations use, and
           the reason some voices sound like ducks.
-        also: [USB, LSB, upper sideband, lower sideband, sideband]
+        also: [USB, LSB, upper sideband, lower sideband]
+        keywords: [sideband]
         body:
           - >
             An [[am|AM]] signal wastes most of its power on a carrier that
@@ -320,6 +334,7 @@ categories:
         summary: >
           How wide a slice of dial you listen to - too narrow muffles, too wide
           lets the neighbours in.
+        page: Listen
         where: The Sound and tuning section of the control column, from Standard
           upwards.
         body:
@@ -345,6 +360,7 @@ categories:
         title: Squelch
         summary: >
           Mutes the hiss between transmissions, so a quiet channel stays quiet.
+        page: Listen
         where: The Sound and tuning section of the control column, from Standard
           upwards.
         body:
@@ -390,6 +406,7 @@ categories:
         summary: >
           Undoes a deliberate treble boost that FM broadcasters apply before
           transmitting.
+        page: Listen
         where: The Processing section of the control column, at Expert.
         body:
           - >
@@ -413,8 +430,9 @@ categories:
         summary: >
           Two channels instead of one, decoded from a hidden extra signal
           alongside the audio.
+        page: Listen
         where: The Additional broadcast options section of the control column, from
-          Standard upwards.
+          Standard upwards, while the radio is on an FM broadcast station.
         body:
           - >
             A stereo FM broadcast sends the two channels added together, so
@@ -436,8 +454,9 @@ categories:
         summary: >
           Fades a weak station gently towards mono instead of leaving it
           hissing in stereo.
+        page: Listen
         where: The Additional broadcast options section of the control column, at
-          Expert.
+          Expert, while the radio is on an FM broadcast station.
         body:
           - >
             [[stereo|Stereo]] costs about 15 dB of noise. On a strong station
@@ -460,8 +479,9 @@ categories:
           The station name and song title an FM broadcaster sends alongside its
           audio.
         also: [Radio Data System, radiotext, station name]
+        page: Listen
         where: The Additional broadcast options section of the control column, from
-          Standard upwards.
+          Standard upwards, while the radio is on an FM broadcast station.
         body:
           - >
             Above the audio on a broadcast FM signal, too high to hear, sits a
@@ -573,6 +593,7 @@ categories:
         summary: >
           How finely the spectrum is divided - detail against responsiveness.
         also: [FFT size, bins]
+        page: Listen
         where: The Display section of the control column, at Expert.
         body:
           - >
@@ -596,6 +617,7 @@ categories:
           A shaping applied before each transform, to stop a strong signal
           smearing across the whole picture.
         also: [Hann, Blackman-Harris, flat top, taper]
+        page: Listen
         where: The Display section of the control column, at Expert.
         body:
           - >
@@ -621,6 +643,7 @@ categories:
         title: Smoothing
         summary: >
           Averages the spectrum over time so the trace stops jittering.
+        page: Listen
         where: The Display section of the control column, at Expert.
         body:
           - >
@@ -639,6 +662,7 @@ categories:
         summary: >
           Keeps the highest level seen at each frequency, drawn as a second
           faint line.
+        page: Listen
         where: The Display section of the control column, from Standard
           upwards.
         body:
@@ -658,6 +682,7 @@ categories:
         summary: >
           Which colours the waterfall uses for weak and strong.
         also: [colormap, palette]
+        page: Listen
         where: The Display section of the control column, from Standard
           upwards.
         body:
@@ -676,6 +701,7 @@ categories:
         summary: >
           Which range of strengths the colours are spread across.
         also: [contrast, range, floor, ceiling]
+        page: Listen
         where: The Display section of the control column, from Standard
           upwards.
         body:
@@ -698,6 +724,7 @@ categories:
         title: Waterfall speed
         summary: >
           How fast the waterfall scrolls.
+        page: Listen
         where: The Display section of the control column, at Expert.
         body:
           - >
@@ -712,6 +739,7 @@ categories:
         summary: >
           Magnifies part of the captured window - a display change only, with
           no effect on the radio.
+        page: Listen
         where: The Display section of the control column, at every level, or
           the scroll wheel on the spectrum.
         body:
@@ -733,6 +761,7 @@ categories:
         title: Split
         summary: >
           How the height is divided between the spectrum and the waterfall.
+        page: Listen
         where: The Display section of the control column, at Expert.
         body:
           - >
@@ -750,6 +779,7 @@ categories:
           How much the dongle amplifies before digitising - and the control
           most often set wrongly.
         also: [gain, tuner gain]
+        page: Listen
         where: The Additional tuning section of the control column, from Standard
           upwards.
         body:
@@ -779,6 +809,7 @@ categories:
         title: Tuner AGC
         summary: >
           Lets the dongle choose its own RF gain, moment to moment.
+        page: Listen
         where: The Additional tuning section of the control column, at Expert.
         body:
           - >
@@ -797,6 +828,7 @@ categories:
         summary: >
           A second automatic gain stage, after the digitiser rather than before
           it.
+        page: Listen
         where: The Additional tuning section of the control column, at Expert.
         body:
           - >
@@ -813,6 +845,7 @@ categories:
           How wide a slice of dial the dongle captures at once - a correctness
           setting, not a display preference.
         also: [sample rate, MS/s, capture width]
+        page: Listen
         where: The Additional tuning section of the control column, at Expert.
         body:
           - >
@@ -842,6 +875,7 @@ categories:
           Compensates for the dongle's clock being slightly off, so stations
           land where the dial says.
         also: [ppm, parts per million, calibration]
+        page: Listen
         where: The Additional tuning section of the control column, at Expert.
         body:
           - >
@@ -869,6 +903,7 @@ categories:
         summary: >
           Sends 4.5 volts up the antenna cable to power an amplifier at the far
           end.
+        page: Listen
         where: The Additional tuning section of the control column, at Expert.
         body:
           - >
@@ -889,6 +924,7 @@ categories:
         summary: >
           Parks the tuner slightly to one side, so its own dead spot is not on
           top of your station.
+        page: Listen
         where: The Additional tuning section of the control column, at Expert.
         body:
           - >
@@ -907,6 +943,7 @@ categories:
         title: DC removal
         summary: >
           Takes out the artificial spike at the middle of the window.
+        page: Listen
         where: The Additional tuning section of the control column, at Expert.
         body:
           - >
@@ -926,6 +963,7 @@ categories:
           Corrects a small manufacturing mismatch that makes faint mirror
           images of strong signals.
         also: [quadrature imbalance, image rejection]
+        page: Listen
         where: The Additional tuning section of the control column, at Expert.
         body:
           - >
@@ -945,6 +983,7 @@ categories:
         summary: >
           Flips the spectrum left to right - for recordings or hardware that
           arrive mirrored.
+        page: Listen
         where: The Additional tuning section of the control column, at Expert.
         body:
           - >
@@ -979,6 +1018,7 @@ categories:
         summary: >
           Which sound card or headphones the audio goes to.
         also: [output, speakers, sound card]
+        page: Listen
         where: The Sound and tuning section of the control column, from Standard
           upwards.
         body:
@@ -997,6 +1037,7 @@ categories:
           Rides the volume automatically, so a quiet station and a loud one
           arrive at the same level.
         also: [AGC]
+        page: Listen
         where: The Processing section of the control column, at Expert.
         body:
           - >
@@ -1017,6 +1058,7 @@ categories:
         title: AGC threshold
         summary: >
           The level above which the gain rider starts working.
+        page: Listen
         where: The Processing section of the control column, at Expert.
         body:
           - >
@@ -1034,6 +1076,7 @@ categories:
         title: AGC decay
         summary: >
           How quickly the gain rider turns back up after a loud passage.
+        page: Listen
         where: The Processing section of the control column, at Expert.
         body:
           - >
@@ -1047,6 +1090,7 @@ categories:
         title: AGC slope
         summary: >
           How hard the gain rider pushes back once it is working.
+        page: Listen
         where: The Processing section of the control column, at Expert.
         body:
           - >
@@ -1060,6 +1104,7 @@ categories:
         title: AGC hang
         summary: >
           Holds the gain steady through short gaps instead of reacting to them.
+        page: Listen
         where: The Processing section of the control column, at Expert.
         body:
           - >
@@ -1074,6 +1119,7 @@ categories:
         summary: >
           Removes sharp repetitive clicks - car ignitions, electric fences,
           some power supplies.
+        page: Listen
         where: The Processing section of the control column, at Expert.
         body:
           - >
@@ -1095,6 +1141,7 @@ categories:
         summary: >
           Reduces hiss before the signal is demodulated, where it can do most
           good.
+        page: Listen
         where: The Processing section of the control column, at Expert.
         body:
           - >
@@ -1113,6 +1160,7 @@ categories:
         title: Audio noise reduction
         summary: >
           Reduces hiss in the finished audio, after demodulation.
+        page: Listen
         where: The Processing section of the control column, at Expert.
         body:
           - >
@@ -1133,6 +1181,7 @@ categories:
         summary: >
           Trims the very low and very high ends of the audio, where there is
           more noise than programme.
+        page: Listen
         where: The Processing section of the control column, at Expert.
         body:
           - >
@@ -1145,6 +1194,7 @@ categories:
         title: Filter edge
         summary: >
           How sharply the channel filter cuts off at the edge of the bandwidth.
+        page: Listen
         where: The Additional tuning section of the control column, at Expert.
         body:
           - >
@@ -1165,6 +1215,7 @@ categories:
         summary: >
           Sweeping a whole band and listing everything transmitting in it.
         also: [sweep, scan, Discover]
+        page: Discover
         where: The Discover screen, at every level.
         body:
           - >
@@ -1189,6 +1240,7 @@ categories:
         summary: >
           How far above the noise something has to be before the app counts it
           as a signal.
+        page: Discover
         where: The Discover screen, from Standard upwards.
         body:
           - >
@@ -1276,11 +1328,12 @@ categories:
         summary: >
           Systems where a conversation is given whichever frequency is free at
           the time, so it never stays in one place.
-        also: [trunking, trunked, control channel, p25, dmr, smartnet, ltr,
+        also: [trunking]
+        keywords: [trunked, control channel, p25, dmr, smartnet, ltr,
           digital voice]
         body:
           - >
-            On an ordinary system each group of users has a [[channel]] of its
+            On an ordinary system each group of users has a [[channel|channel]] of its
             own and sits on it whether anybody is talking or not. A trunked
             system pools a handful of frequencies and shares them out instead:
             a computer at the tower hands a free one to each transmission as it
@@ -1344,13 +1397,16 @@ categories:
         summary: >
           The one frequency of a trunked system that never goes quiet,
           announcing every call as the system sets it up.
-        also: [control channel, control channels, cc, tsbk, trunking data,
-          open system, primary control channel, data channel]
-        where: The Control channel box at the top of the Trunked screen. The
-          Listen screen says when it is tuned to one, under the controls.
+        also: [CC, data channel, trunking data]
+        keywords: [control channel, control channels, tsbk, open system,
+          primary control channel]
+        page: Trunked
+        where: The frequency box at the top of the Trunked screen, with Recent
+          beside it for the ones read before. The Listen screen says when it is
+          tuned to one, under the controls.
         body:
           - >
-            A [[trunked]] system keeps one of its frequencies talking all the
+            A [[trunked|trunked]] system keeps one of its frequencies talking all the
             time. It is not speech. It is a stream of short messages that every
             radio on the system listens to whenever it is not in a call: who
             the system is, which [[trunked-sites|site]] this is and which sites
@@ -1365,14 +1421,17 @@ categories:
             breaks, with the calls flickering on and off beside it.
           - >
             The Trunked screen reads it rather than listening to it. Type its
-            frequency into the Control channel box and press Listen, or press
+            frequency into the box at the top and press Listen, or press
             **Open system** on a Discover card that has recognised one. Within
-            a few seconds the box names the system and the site and says what
-            share of the messages are arriving whole - 100% on a strong
-            signal. Much under 90% and calls will go missing from the list; a
+            a few seconds the screen names the system and the site beside the
+            box, and from Standard upwards the line under it says what share
+            of the messages are arriving whole - 100% on a strong signal. Much under 90% and calls will go missing from the list; a
             better aerial position, or a neighbouring site that is nearer, is
             the cure. Tuning to one on the Listen screen recognises it too, and
-            offers the same way to the Trunked screen.
+            offers the same way to the Trunked screen. Every control channel
+            that turned out to be a system is remembered by who it was:
+            **Recent**, beside the box, reads one again, and so do the buttons
+            the screen shows before you press Listen.
           - >
             Because it never stops, reading it costs the radio: it can only be
             read while the radio is parked on it, so the station you were
@@ -1387,15 +1446,18 @@ categories:
         summary: >
           On a trunked system a talkgroup takes the place of a channel: a group
           of radios that all hear each other, known to the system by a number.
-        also: [talkgroup, talk group, tg, tgid, radio id, unit id, private call,
-          patch, patched talkgroups, supergroup, emergency, affiliation,
+        also: [talk group, TG, TGID]
+        keywords: [talkgroup, radio id, unit id, private call, patch,
+          patched talkgroups, supergroup, emergency, affiliation,
           talkgroup names, alpha tag, import names, radioreference]
+        page: Trunked
         where: The Trunked screen. Every card under Talking now is one call on a
-          talkgroup, and Heard lists every talkgroup since Listen was pressed.
+          talkgroup, and the Heard tab beside them lists every talkgroup since
+          Listen was pressed.
         body:
           - >
-            On an ordinary radio system a fire crew has a [[channel]], and
-            everybody on it hears everybody else. A [[trunked]] system has no
+            On an ordinary radio system a fire crew has a [[channel|channel]], and
+            everybody on it hears everybody else. A [[trunked|trunked]] system has no
             channels to give out, so it gives out talkgroups instead. A
             talkgroup is a group of radios that hear each other - Fire
             Dispatch, Police District 3, the road crews - and turning the knob
@@ -1424,10 +1486,11 @@ categories:
             1010166"). The same number turning up again is the same person's
             radio, which is often enough to follow who is answering whom.
           - >
-            **Naming a talkgroup.** Press **Name** on a call's card, or
-            double-click a talkgroup in the Heard list, and type what it is
-            called. Leave the box empty to show the number again. From Standard
-            upwards **Import names** reads a whole list at once - a
+            **Naming a talkgroup.** Press the pencil beside a call's name, or
+            double-click a talkgroup in the Heard list (or right-click it), and
+            type what it is called. Leave the box empty to show the number
+            again. From Standard upwards **Names**, at the top of the Heard
+            tab, has **Import names**, which reads a whole list at once - a
             RadioReference talkgroup download, a trunk-recorder file, or a
             spreadsheet of numbers and names saved as CSV - and **Export
             names** saves yours. Names are kept for each system separately,
@@ -1457,9 +1520,10 @@ categories:
             talkgroup and keeps coming back to it, and **Skip** never plays it.
             Both are about the talkgroup, not the one call, so they outlast the
             card they were pressed on: Stop holding and Stop skipping, in the
-            Voice box, undo them. A talkgroup that is not talking can be held
-            too, by its number: type it beside *Hold a talkgroup* in the Voice
-            box, the way a published list of the system gives it.
+            row with Play calls, undo them. A talkgroup that is not talking can
+            be held too: right-click it in the Heard list, or type its number
+            beside *Hold a talkgroup*, the way a published list of the system
+            gives it.
         see: [trunked, control-channel, trunked-sites, trunked-voice,
           encrypted-calls, channel]
 
@@ -1469,15 +1533,17 @@ categories:
           A trunked system covers its area from several sites, each with its
           own towers and control channel - and the neighbours are those around
           yours.
-        also: [site, sites, neighbouring site, neighbouring sites,
-          neighboring site, neighbour, neighbor, adjacent site, go there, rfss,
-          zone, simulcast, roaming, standby control channel, secondary control
-          channel, linked system]
-        where: The Trunked screen, from Standard upwards, in the column on the
-          right. The Control channel box names the site you are reading.
+        also: [site, neighbouring site, adjacent site, RFSS]
+        keywords: [sites, neighbouring sites, neighboring site, neighbour,
+          neighbor, go there, zone, simulcast, roaming,
+          standby control channel, secondary control channel, linked system]
+        page: Trunked
+        where: The Trunked screen, from Standard upwards, in the System tab
+          beside the calls. The top of the screen names the site you are
+          reading.
         body:
           - >
-            One tower cannot cover a whole county, so a [[trunked]] system is
+            One tower cannot cover a whole county, so a [[trunked|trunked]] system is
             built from sites. A site is one tower, or several transmitting the
             same thing at the same moment (called simulcast), serving one area.
             Each has its own control channel and its own handful of
@@ -1506,8 +1572,9 @@ categories:
           - >
             **Go there** reads that site's control channel instead of this
             one. It is worth trying when this site reads badly - the share of
-            messages read whole, in the Control channel box, is the number to
-            watch - or to hear what is happening in another part of the area.
+            messages read whole, on the line under the frequency box, is the
+            number to watch - or to hear what is happening in another part of
+            the area.
             Many neighbours will be too far away to receive. If nothing is
             found, **Back**, beside the Listen button, returns to the site you
             came from.
@@ -1524,13 +1591,16 @@ categories:
         summary: >
           How the Trunked screen follows a call to its frequency and plays it,
           and why it sometimes cannot.
-        also: [voice decoder, dsd-neo, play calls, hold, skip, hold a talkgroup,
-          stop holding, phase ii, phase 2, tdma, encrypted, encryption]
-        where: The Trunked screen, in the Voice box beside the control channel,
-          at every level.
+        also: [voice decoder, dsd-neo]
+        keywords: [play calls, hold, skip, hold a talkgroup, stop holding,
+          phase ii, phase 2, tdma, encrypted, encryption]
+        page: Trunked
+        where: The Trunked screen, in the row with Play calls under the
+          frequency box, at every level. From Standard upwards the System tab
+          says which decoder is set up, checks for a newer one and removes it.
         body:
           - >
-            A [[trunked]] call is digital: the voice is turned into numbers
+            A [[trunked|trunked]] call is digital: the voice is turned into numbers
             before it is sent, and turned back into sound by the radio that
             receives it. BetterSDR does not do that part itself. It uses
             dsd-neo, a free program written by other people, which the Trunked
@@ -1558,17 +1628,21 @@ categories:
             Hold, on a call, plays only that [[talkgroups|talkgroup]] and
             keeps coming back to it; Skip never plays it. To wait for one that
             is not talking - looked up in a published list of the system, such
-            as RadioReference - type its number beside Hold a talkgroup in the
-            Voice box and press Hold, which turns Play calls on as well. If it
+            as RadioReference - type its number beside Hold a talkgroup and
+            press Hold, or right-click it in the Heard list, which turns Play
+            calls on as well. If it
             stays quiet, the [[trunked-sites|site]] being read may not be
             carrying it: a site only carries a talkgroup while one of its
             radios is nearby, and a neighbouring site may. Hold and Skip stay
             in force after the call's card has gone, and until the screen is
-            closed. The talkgroup being held is shown in the Voice box, its
-            number lit, with Stop holding beside it - whether it was typed in
-            or held from a card - and the skipped ones are listed beside Stop
-            skipping. The sound comes out at the volume set in the bar along
-            the bottom of the window, and its speaker button mutes it.
+            closed. The talkgroup being held is shown beside Hold a
+            talkgroup, its number lit, with Stop holding beside it - however
+            it was held - and lit in the Heard list too; the skipped ones are
+            listed beside Stop skipping, and dimmed in Heard. Play calls is
+            remembered: left on, it is on next time, and calls play as soon as
+            Listen is pressed. The sound comes out at the volume set in the bar
+            along the bottom of the window, which names the talkgroup playing,
+            and its speaker button mutes it.
         see: [trunked, talkgroups, p25-phases, encrypted-calls, digital-voice,
           monitor-mode]
 
@@ -1577,8 +1651,10 @@ categories:
         summary: >
           Two generations of P25 digital voice: Phase I gives each call a
           frequency of its own, and Phase II fits two calls on one frequency.
-        also: [phase 1, phase 2, phase i, phase ii, p25, project 25, apco 25,
-          tdma, fdma, time slot, slot, imbe, ambe, ambe+2, vocoder]
+        also: [Phase 1, Phase 2, FDMA, TDMA]
+        keywords: [phase i, phase ii, p25, project 25, apco 25, time slot,
+          slot, imbe, ambe, ambe+2, vocoder]
+        page: Trunked
         where: The badges on each call's card on the Trunked screen, from
           Standard upwards. The slot is in the line under the talkgroup.
         body:
@@ -1613,8 +1689,10 @@ categories:
         summary: >
           Calls scrambled with a secret key, so that only radios holding the
           key can turn them back into speech - and no scanner can.
-        also: [encryption, encrypted, encrypt, scrambled, secure, aes, des,
-          adp, key, clear, in the clear]
+        also: [encryption, scrambled, secure]
+        keywords: [encrypted, encrypt, aes, des, adp, key, clear,
+          in the clear]
+        page: Trunked
         where: The Trunked screen - a call's ENCRYPTED or CLEAR badge, and from
           Standard upwards the Speech column of the Heard list.
         body:
@@ -1688,6 +1766,7 @@ categories:
         summary: >
           What goes at the top of the found list. Sorting changes nothing about
           what was found.
+        page: Discover
         where: The Discover screen, from Standard upwards.
         body:
           - >
@@ -1703,8 +1782,11 @@ categories:
         summary: >
           Watching a band for as long as you like, instead of photographing it
           once.
-        also: [monitoring, scanner, activity, busiest, duty cycle, hits]
-        where: The Discover screen, next to Scan, at every level.
+        also: [monitoring, scanner]
+        keywords: [activity, busiest, duty cycle, hits]
+        page: Discover
+        where: The Discover screen, next to Scan, at every level - and on the
+          Bookmarks page, for the channels you have saved.
         body:
           - >
             [[scanning|Scan]] answers "what is transmitting right now". That is
@@ -1724,29 +1806,35 @@ categories:
             Between sweeps it stops on whatever is busy and actually listens,
             which is the only way to tell a conversation from a pager. See
             [[voice-detection]] for what it can tell apart, and
-            [[hold-and-skip]] for what to do when it stops somewhere you do or
+            [[hold-and-skip|Hold and Skip]] for what to do when it stops somewhere you do or
             do not want.
           - >
             The **Public Safety** band is what it is best at: the fire,
             ambulance and police dispatch channels that are still ordinary
             analog radio, in the VHF and UHF bands. Leave it running and the
-            busy ones rise to the top. A [[trunked]] system's
+            busy ones rise to the top. A [[trunked|trunked]] system's
             [[control-channel]] is busy in every sweep but nobody is ever
             talking on it, so once one has been recognised Monitor stops
             stopping on it.
+          - >
+            It can watch your [[bookmarks]] instead of a band: **Monitor** on
+            the Bookmarks page hands it the channels you have saved, and it
+            checks only those, each heard the way you saved it.
           - >
             The radio is on loan for the whole session, exactly as it is during
             a scan, and goes back to the station you were listening to when you
             stop or leave the screen.
         see: [voice-detection, hold-and-skip, scanning, sensitivity, sort-order,
-          trunked]
+          trunked, bookmarks]
 
       - slug: voice-detection
         title: Voice detection
         summary: >
           Listening to a busy channel for a moment to hear whether it is
           somebody talking.
-        also: [voice, speech, data, static, tone, music, what it sounds like]
+        keywords: [voice, speech, data, static, tone, music,
+          what it sounds like]
+        page: Discover
         where: The Discover screen, while Monitor is running.
         body:
           - >
@@ -1785,6 +1873,7 @@ categories:
         summary: >
           Making Monitor stay on a channel, or stop offering one.
         also: [hold, skip, lockout, playing]
+        page: Discover
         where: On each card, while Monitor is running.
         body:
           - >
@@ -1818,6 +1907,7 @@ categories:
           A digital signal many FM stations transmit alongside their ordinary
           one, often with extra programmes on it.
         also: [IBOC, NRSC-5, HD]
+        page: Listen
         where: The Additional broadcast options section of the control column, at
           every level.
         body:
@@ -1843,6 +1933,7 @@ categories:
         summary: >
           The extra programmes an HD Radio station carries - HD2, HD3 and so
           on.
+        page: Listen
         where: The Additional broadcast options section of the control column, at
           every level.
         body:
@@ -1855,7 +1946,11 @@ categories:
             Switching between them restarts the decoder, so it costs the
             three-to-five second lock again. Not every HD station carries more
             than one; the list shows what the station itself announces.
-        see: [hd-radio]
+          - >
+            A [[bookmarks|bookmark]] saved while one is playing comes back on
+            it - "94.9 MHz HD2" on its card - so HD2 can be saved as a station
+            of its own.
+        see: [hd-radio, bookmarks]
 
       - slug: adsb
         title: ADS-B
@@ -1863,6 +1958,7 @@ categories:
           Aircraft broadcasting their own position, altitude and callsign on
           1090 MHz.
         also: [Mode S, 1090, aircraft tracking, planes]
+        page: Aircraft
         where: The Aircraft screen, at every level.
         body:
           - >
@@ -1880,6 +1976,16 @@ categories:
             against 20 to 33 - which is a good illustration of why gain belongs
             to the band rather than to the session.
           - >
+            An airliner's callsign is its airline's three-letter code and a
+            flight number, so ASA379 is Alaska Airlines flight 379. The cards
+            say the airline's name where the app knows it, with the callsign
+            beside it, because the callsign is what the map writes by each
+            aircraft.
+          - >
+            The map keeps every aircraft in view by itself, and only moves
+            when one nears its edge. Scroll on it to zoom and drag it to look
+            around; Show all aircraft hands it back.
+          - >
             The aircraft screen borrows the radio while it is open, and gives
             it back exactly as it found it when you leave.
         see: [antenna, rf-gain, band]
@@ -1890,8 +1996,10 @@ categories:
           Reading the text pagers still carry for hospitals, factories and
           emergency services.
         also: [pagers, paging, capcode, pager log]
+        page: Listen
         where: The Additional broadcast options section of the control column, from
-          Standard upwards. The messages themselves appear in a panel at the
+          Standard upwards, while the radio is on a two-way radio channel. The
+          messages themselves appear in a panel at the
           foot of the column.
         body:
           - >
@@ -1923,6 +2031,7 @@ categories:
           The older of the two pager systems, and the one a hospital or a
           factory runs on its own licence.
         also: [Post Office Code Standardisation Advisory Group]
+        page: Listen
         where: Read automatically by the Read pager messages switch, from
           Standard upwards.
         body:
@@ -1944,6 +2053,7 @@ categories:
           The pager system the wide-area networks between 929 and 932 MHz
           actually run.
         also: [Motorola FLEX, flex paging]
+        page: Listen
         where: Read automatically by the Read pager messages switch, from
           Standard upwards.
         body:
@@ -1970,12 +2080,14 @@ categories:
         summary: >
           Two-way radio that sends speech as numbers, why it sounds like a
           buzz on an ordinary radio, and how BetterSDR plays it.
-        also: [dmr, digital mobile radio, mototrbo, nxdn, d-star, dstar, fusion,
-          system fusion, ysf, dpmr, digital voice, play digital voice,
-          set up voice, repeater, capacity plus, digital radio]
+        also: [DMR, digital mobile radio, MOTOTRBO]
+        keywords: [nxdn, d-star, dstar, fusion, system fusion, ysf, dpmr,
+          digital voice, play digital voice, set up voice, repeater,
+          capacity plus, digital radio]
+        page: Listen
         where: The station panel on the listening screen, when the channel is
           one. Play digital voice is in Additional broadcast options, from
-          Standard upwards.
+          Standard upwards, while the radio is on a two-way radio channel.
         body:
           - >
             Most two-way radio used to be plain [[nfm|FM]]: tune to the channel
@@ -2006,7 +2118,7 @@ categories:
             calls]] are scrambled with a key BetterSDR does not have and will
             not ask for, so they stay silent and the panel says so. A trunked
             system's [[control-channel|control channel]] is data, and nobody
-            talks on it. And many DMR channels belong to a [[trunked]] system,
+            talks on it. And many DMR channels belong to a [[trunked|trunked]] system,
             which the panel says too: its calls move between the system's
             channels, so one channel listened to on its own plays only the
             calls that land on it.
@@ -2017,11 +2129,13 @@ categories:
         summary: >
           How a DMR channel carries two calls at once, which one BetterSDR
           plays, and what the colour code is.
-        also: [slot, time slot, timeslot, ts1, ts2, slot 1, slot 2, slot to hear,
-          colour code, color code, tdma]
+        also: [time slot, timeslot, TS1, TS2]
+        keywords: [slot, slot 1, slot 2, slot to hear, colour code,
+          color code, tdma]
+        page: Listen
         where: The station panel on the listening screen names the slot and
           the colour code from Standard upwards. Slot to hear is in
-          Additional broadcast options, beside Play digital voice.
+          Additional broadcast options, under Play digital voice.
         body:
           - >
             A DMR channel takes turns. Every 30 thousandths of a second the
@@ -2052,6 +2166,7 @@ categories:
         summary: >
           Saving the sound of a station, which the app does through the
           Recording section.
+        page: Listen
         where: The Recording section of the control column, from Standard
           upwards.
         body:
@@ -2081,6 +2196,7 @@ categories:
         summary: >
           Saves the raw radio, so a whole slice of dial can be replayed and
           re-tuned later.
+        page: Listen
         where: The Additional tuning section of the control column, at Expert.
         body:
           - >
@@ -2104,6 +2220,7 @@ categories:
           beside each file, and stops when you told it to.
         also: [unattended recording, automatic recording, Repro-Radio,
           timeshift]
+        page: Listen
         where: The Recording section of the control column, from Standard
           upwards.
         body:
@@ -2146,7 +2263,7 @@ categories:
             you want if you are going to measure a recording rather than
             listen to it.
           - >
-            Two limits stop it running away. **Maximum recording time** is how
+            Two limits stop it running away. **New file every** is how
             long one file may get before the next is started; a single
             overnight file is one that nothing will let you seek inside.
             **Stop after** is how long the whole session runs before it
@@ -2157,9 +2274,10 @@ categories:
             the sound down - or muting it entirely - changes what you hear and
             not what is saved.
           - >
-            **The Trunked screen has a Record calls button of its own**, in a
-            box at the top of its right-hand column. It records each
-            [[trunked]] call as it plays, so it turns Play calls on, and it
+            **The Trunked screen has a Record calls button of its own**, from
+            Standard upwards, beside Play calls; the arrow beside it chooses
+            the format and when to stop, and opens the folder. It records each
+            [[trunked|trunked]] call as it plays, so it turns Play calls on, and it
             keeps one file per conversation: a call and the replies on the
             same [[talkgroups|talkgroup]] within a few seconds go in one file,
             and a call on another talkgroup starts the next. The notes say
@@ -2169,67 +2287,84 @@ categories:
         see: [audio-recording, squelch, rds, iq-recording, trunked-voice]
 
       - slug: recordings
-        title: Songs and silence out of a recording
+        title: Playing and editing recordings
         summary: >
-          The Recordings screen cuts the songs out of a finished recording,
-          or writes it again with the silence and static taken out.
-        also: [Recordings screen, Recordings tab, extract songs, remove
-          silence, dead air, compacted, per transmission, Songs folder,
-          Re-Cut audio, transmissions, gap between transmissions, pause
-          between transmissions]
+          The Recordings screen plays back anything the radio recorded, cuts
+          the songs out of a recording, or writes it again with the silence
+          and static taken out.
+        also: [Recordings screen, playback]
+        keywords: [Recordings tab, play a recording, listen back,
+          extract songs, remove silence, dead air, compacted,
+          per transmission, Songs folder, Re-Cut audio, saved songs, re-cuts,
+          transmissions, gap between transmissions,
+          pause between transmissions, delete a recording, Recycle Bin]
+        page: Recordings
         where: Recordings, in the list of pages down the left of the window,
-          between Trunked and Learn, at every level; also the Extract songs or
-          remove silence button in the Recording section of the control
-          column, which goes there.
+          between Trunked and Learn, at every level; also the Play or edit
+          recordings button in the Recording section of the control column,
+          which goes there.
         body:
           - >
             A [[recording|recording]] is what came out of the radio, start to
-            finish. Two things can be made from it afterwards, and this
-            screen is where you ask for either. The top half lists every
-            recording in the folder, read from the notes beside each one, so
-            a folder holding hours of audio lists in an instant - the
-            frequency, when it began, how long it ran, what the station
-            called itself, how many songs the notes name, how many
-            transmissions it holds, how much of it is dead air, and the name
-            of the file, so it can be found in the folder. Newest first;
-            click a column heading to sort by that column instead, and again
-            to turn the order round.
+            finish. This screen is where you listen back to it, and where two
+            things can be made from it afterwards. Down the left is
+            everything in the folder as a list of cards, newest first, each
+            titled by the station's name where it gave one and by its
+            frequency where it did not, with the band, when it began, how
+            long it ran and what is in it. *Sort* puts them in another order
+            - oldest, longest, by frequency or by name. On a narrow window
+            the list is above the recording instead of beside it.
           - >
-            There are two kinds of recording and the list is honest about
-            both. A broadcast station names its songs, so a recording of one
-            has a number in the Songs column. A marine channel, a
-            walkie-talkie band or the airband names nothing, so a recording
-            of one has no songs - and is not empty: it is a run of
-            transmissions with dead air between them, and that is what the
-            Transmissions and Dead air columns count. The tab under the
-            list follows what you select - Songs for a recording a station
-            named songs in, Remove silence for everything else - until you
-            click a tab yourself, and from then on it stays where you put
-            it.
+            The chips over the list choose what it shows, each with how many
+            there are: **Recordings**, the **Saved songs** cut from them on
+            the Songs tab, and the **Re-cuts** Remove silence wrote. Saved
+            songs are named by artist and title, with the station they were
+            heard on and when.
+          - >
+            **Click a card and it is ready to play**, whatever band it came
+            from, in the player along the foot of the screen. It shows the
+            whole recording as a strip, with the times along its top; click
+            or drag along it to go to any moment. The round button plays and
+            pauses, the two beside it go back ten seconds and forward thirty,
+            and the clock says where you are of how long. The magnifiers
+            zoom the strip in on the yellow line and back out - so does the
+            wheel over it - and the bar under it moves along while it is
+            zoomed in; *Showing all* puts the whole recording back. The
+            player has its own volume. In the list, **Space** plays and
+            pauses, **+** and **-** zoom, and a double-click plays from the
+            start. A recording split into several files because it ran long
+            plays straight through as one.
           - >
             The radio is muted while this screen is showing, so a recording
             played here is the only thing you hear. The speaker button in the
             bar along the bottom of the window shows it, and the sound comes
             back when you go to another screen - unless it was muted before.
+            Leaving the screen also stops whatever was playing here.
           - >
-            Select one or more recordings and the bottom half is what can be
-            done with them, on two tabs. **Songs** - the [[song-review|Songs
-            tab]] - lists every song the station named in the recordings
-            you selected, with where each one starts and stops. You tick what
-            is really a song and press one button, and the ticked ones are cut
-            into a Songs folder, one file each, named for the artist and
-            title. The app works from what the station said - over [[rds|RDS]],
-            or the artist and title an [[hd-radio|HD Radio]] station sends
-            alongside its sound, which is the surer of the two - and from what
-            the sound was like, and it ticks a song only where the two agree:
-            the station named it *and* the audio sounded like music. It knows
-            the whole recording before it names anything, which is why it can
-            tell a station's slogan from a song title and why the first song
-            of a session is no longer lost to learning the station. What it
-            has not got right you correct in that tab; a station that sends
-            no song information names none, and you can still add one by hand.
-            What you decide about a recording stays decided while you look at
-            another, or at another screen, and comes back with it.
+            There are two kinds of recording, and the cards say which. A
+            broadcast station names its songs, so its card says how many. A
+            marine channel, a walkie-talkie band or the airband names
+            nothing, so its card counts the transmissions instead - and from
+            Standard, how much of it was quiet. Above the player are the two
+            things that can be made from it, on two tabs, and the tab
+            follows what you pick - Songs for a recording a station named
+            songs in, Remove silence for everything else - until you click a
+            tab yourself.
+          - >
+            **Songs** - the [[song-review|Songs tab]] - lists every song the
+            station named in the recordings you picked, with where each one
+            starts and stops. You tick what is really a song and press one
+            button, and the ticked ones are cut into a Songs folder, one file
+            each, named for the artist and title. The app works from what the
+            station said - over [[rds|RDS]], or the artist and title an
+            [[hd-radio|HD Radio]] station sends alongside its sound, which is
+            the surer of the two - and from what the sound was like, and it
+            ticks a song only where the two agree: the station named it *and*
+            the audio sounded like music. It knows the whole recording before
+            it names anything, which is why it can tell a station's slogan
+            from a song title. What it has not got right you correct in that
+            tab, and what you decide stays decided while you look at another
+            recording, or at another screen.
           - >
             **Remove silence** writes the recordings again without their
             silence and static, into a Re-Cut audio folder. It keeps a
@@ -2245,26 +2380,30 @@ categories:
             the recording's own quiet, kept rather than cut, so it sounds
             like the channel and not like a hole; it can be no shorter than
             the little kept either side of a transmission to protect its
-            first and last syllable, and where the recording had less quiet
-            than you asked for you get what there was. *One file per
-            transmission* writes each one separately, timestamped, the way
-            a scanner log reads, and the pause makes no difference to it.
-            Selecting a whole afternoon of a channel and choosing one file
-            is how those two hundred short clips become something you can
-            listen to.
+            first and last syllable. *One file per transmission* writes each
+            one separately, timestamped, the way a scanner log reads.
           - >
-            Nothing here changes a recording. Both write new files, and the
-            originals stay where they were - a derived file that destroyed
-            its source would be the one place in the app where a second
-            opinion became impossible. Both also work without decoding the
-            audio: a compressed recording is cut on the frame, byte for byte,
-            so what comes out is exactly what went in and no quality is
-            lost.
+            Ctrl or Shift and a click picks several cards at once: their
+            songs are listed together on the Songs tab, and Remove silence
+            works on all of them. A whole afternoon of a channel, picked and
+            written as one file, is how two hundred short clips become
+            something you can listen to.
           - >
-            A recording the window cannot work on is listed anyway, greyed,
-            with the reason on its row: one made before the notes existed,
-            a raw [[iq-recording|IQ capture]], or one that is still being
-            written.
+            Nothing here changes a recording. Both tabs write new files, and
+            the originals stay where they were. Both also work without
+            decoding the audio: a compressed recording is cut on the frame,
+            byte for byte, so no quality is lost. **Delete** - or the Delete
+            key in the list - moves what is picked to the Recycle Bin, a
+            recording together with its notes, after asking once; the
+            Recycle Bin can put it back. A recording still being written
+            cannot be deleted until it stops.
+          - >
+            Some recordings can be played but not cut, and say why on the
+            card: one made before the notes existed, or one whose notes say
+            nothing about what was heard in it. A raw [[iq-recording|IQ
+            capture]] cannot be played at all - it is the radio's samples,
+            not sound - but it is listed, with *Show in folder* to find it
+            for a program that opens one.
         see: [recording, audio-recording, song-review, rds, squelch]
 
       - slug: song-review
@@ -2272,10 +2411,13 @@ categories:
         summary: >
           Where you have the last word on what is a song and where it starts
           and stops, before anything is cut.
-        also: [Songs tab, Songs window, song review, edit songs, song
-          boundaries, start and stop, tick songs, add a song, tagged as]
-        where: The Songs tab of the [[recordings|Recordings screen]], under
-          the list of recordings, at every level.
+        also: [song review]
+        keywords: [Songs tab, Songs window, edit songs, song boundaries,
+          start and stop, tick songs, add a song, tagged as,
+          zoom in on a song]
+        page: Recordings
+        where: The Songs tab of the [[recordings|Recordings screen]], above
+          the player, at every level.
         body:
           - >
             The app decides where the songs in a recording are from two weak
@@ -2288,29 +2430,36 @@ categories:
             classifier reads as data rather than music, an advertisement break
             that reads as more musical than the song before it.
           - >
-            So nothing is cut until you say so. Select a recording in the
-            list above and every song its notes name is listed here at once,
-            including the ones the app would have thrown away, with the
-            reason beside each - and the ones it is confident about arrive
-            already ticked. If you agree with all of it, press **Save ticked
-            songs** and you are done. Select several recordings and their
-            songs are listed together, with a column saying which is which.
+            So nothing is cut until you say so. Pick a recording in the list
+            and every song its notes name is listed here at once, including
+            the ones the app would have thrown away, with the reason beside
+            each - and the ones it is confident about arrive already ticked.
+            If you agree with all of it, press **Save ticked songs** and you
+            are done; the songs then appear under *Saved songs* over the
+            list. Pick several recordings and their songs are listed
+            together.
           - >
-            **The strip** under the list is the whole recording drawn as a
-            line. The colours are what the sound was like: green for music,
-            amber for somebody talking, purple for a tone, and grey for
-            static, silence and anything the app could not name. The blue
-            blocks along the bottom are the songs, solid where they are
-            ticked. Click anywhere on it to move the yellow line, which is
-            where **Play** starts from.
+            **The player's strip** is the whole recording drawn as a line.
+            The colours are what the sound was like: green for music, amber
+            for somebody talking, purple for a tone, and grey for static,
+            silence and anything the app could not name. The blue blocks
+            along its foot are the songs, solid where they are ticked. Click
+            a song in the list and the player goes to where it starts.
+            **Zoom in** with the magnifier beside the clock, or the wheel
+            over the strip, and the seconds either side of the yellow line
+            spread out across it: that is how to put it on the very start of
+            a song, to a fraction of a second. Hold the pointer over the
+            strip and the ruler along its top says the time under it.
           - >
-            **Setting where a song starts and stops.** Listen until you hear
-            the right moment, then press *Set from where I am listening* on
-            the row for that end. The two small buttons beside each time move
-            it a second either way, and you can type a time as minutes and
-            seconds - `3:45` - if you already know it. *Play the end* jumps to
-            the last few seconds, which is the quick way to check that a song
-            does not run into the next one.
+            **Setting where a song starts and stops.** Pick the song and its
+            boxes open under the list. Listen until you hear the right moment,
+            then press *Set from where I am listening* on the row for that
+            end. The two small buttons beside each time move it a second
+            either way, and you can type a time as minutes and seconds -
+            `3:45` - if you already know it. *Play from its start* plays the
+            song from its first second, and *Play its end* its last few
+            seconds, which is the quick way to check that a song does not run
+            into the next one.
           - >
             **Tagged as** is the artist and title, exactly as they will be
             written into the file and its name. Stations get these wrong,
@@ -2329,34 +2478,67 @@ categories:
         see: [recordings, recording, rds, hd-radio]
 
       - slug: bookmarks
-        title: Saved frequencies
+        title: Bookmarks
         summary: >
-          Your own list of frequencies, with the mode and bandwidth they need.
-        also: [bookmarks, my list]
-        where: The Saved frequencies section of the control column, from
-          Standard upwards.
+          Your own list of stations and channels, with the mode and bandwidth
+          each one needs.
+        also: [saved frequencies, my list, memory channels]
+        keywords: [save, star, import, export, csv, group, notes, rename,
+          delete, hd2, subchannel]
+        page: Bookmarks
+        where: The Bookmarks page, the star on the rail, at every level. Save
+          with Bookmark frequency beside the frequency on the listening
+          screen, or with Save these to Bookmarks on Discover from Standard.
         body:
           - >
             A saved frequency remembers how to listen to it, not just where it
-            is, so recalling one later simply works. Saving a signal straight
-            from a Discover card keeps the [[mode]] and [[bandwidth]] the
-            [[classification|classifier]] chose.
+            is, so recalling one later simply works. **Bookmark frequency** on
+            the listening screen asks what to call it, then saves the [[mode]]
+            and [[bandwidth]] you are hearing it through, and saving what a
+            Discover scan found keeps the ones the
+            [[classification|classifier]] chose for each signal.
           - >
-            The list can be grouped, and exported as a CSV file to share or
-            back up.
-        see: [favourites, recently-played, classification]
+            On an [[hd-radio|HD Radio]] station it also saves which programme
+            you were hearing, and recalling it turns HD Radio on at that one.
+            HD2 and HD3 are stations of their own, so each can be saved beside
+            the main one; HD1 is the main station itself.
+          - >
+            Click a card on the page to listen to it. Its pin puts it on
+            Discover, where BetterSDR opens. Its pencil opens the editor,
+            where it can be renamed, given notes or deleted - and from
+            Standard moved to a group, or heard through a different mode.
+            Everything you change is saved as you go.
+          - >
+            **Monitor** at the top of the page keeps checking your saved
+            channels, and stops to play any that somebody is talking on - the
+            memory channels every scanner has. It runs on Discover, with Hold
+            and Skip. Broadcast stations are left out, because they are on all
+            the time. From Standard it can watch just one group.
+          - >
+            From Standard the list is grouped, and Import and Export read and
+            write it as a CSV file, to share or back up.
+        see: [pinned, monitor-mode, recently-played, classification]
 
-      - slug: favourites
-        title: Favourites
+      - slug: pinned
+        title: Pinned to Discover
         summary: >
-          The handful of saved frequencies you actually come back to.
-        where: The Saved frequencies section of the control column, from
-          Standard upwards.
+          The handful of saved frequencies you want one click away when
+          BetterSDR opens.
+        also: [pin, pin to start, favourites]
+        page: Bookmarks
+        where: The pin on each card on the Bookmarks page, and Pin to Discover
+          in its editor, at every level.
         body:
           - >
-            A star on a [[bookmarks|saved frequency]]. Once a list has fifty
-            entries, the difference between "I saved this once" and "this is
-            one of my stations" is worth marking.
+            A pin on a [[bookmarks|saved frequency]]. Pinned ones are on the
+            Discover screen, under the explanation the app opens on, so the
+            station you listen to every morning is a click away without
+            scanning. Once there is a list of scan results they make way for
+            it.
+          - >
+            Pins replaced favourites. A frequency you had starred as a
+            favourite is pinned, and a saved list from before then still
+            imports its favourites as pins.
         see: [bookmarks, recently-played]
 
       - slug: recently-played
@@ -2364,6 +2546,7 @@ categories:
         summary: >
           Stations you actually listened to, as opposed to tuned past.
         also: [history, back]
+        page: Listen
         where: The Recently played section of the control column, at every
           level.
         body:
@@ -2380,4 +2563,4 @@ categories:
             Time is accrued only while the listening screen is showing. A
             station left playing behind the Discover screen accrues nothing,
             which is the honest reading of "played".
-        see: [bookmarks, favourites, rds]
+        see: [bookmarks, pinned, rds]

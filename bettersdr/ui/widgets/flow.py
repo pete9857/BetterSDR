@@ -13,6 +13,13 @@ chip added made it worse.
 narrowest it can go is its widest item, and its height follows from the width
 it is given. A hidden item takes no room, so a chip levelled out of sight
 leaves no gap behind it.
+
+The same layout carries a row of controls that would not fit across a
+small window, the Discover screen's Scan, Monitor and list options, and
+there `push_last` keeps the last item (the options) at the right-hand edge
+while it shares a row, so the row reads as actions on the left and settings
+on the right until the window is too narrow for both. Items in a row are
+centred on one line, so a tall button and a short drop-down sit level.
 """
 
 from __future__ import annotations
@@ -20,7 +27,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from PySide6.QtCore import QPoint, QRect, QSize, Qt
-from PySide6.QtWidgets import QLayout, QLayoutItem, QWidget
+from PySide6.QtWidgets import QLayout, QLayoutItem, QWidget, QWidgetItem
 
 
 def wrap_rows(widths: Sequence[int], available: int, spacing: int) -> list[list[int]]:
@@ -46,9 +53,12 @@ def wrap_rows(widths: Sequence[int], available: int, spacing: int) -> list[list[
 class FlowLayout(QLayout):
     """Items left to right at their own size, onto a new row when one is full."""
 
-    def __init__(self, parent: QWidget | None = None, spacing: int = 6) -> None:
+    def __init__(
+        self, parent: QWidget | None = None, spacing: int = 6, push_last: bool = False
+    ) -> None:
         super().__init__(parent)
         self._items: list[QLayoutItem] = []
+        self._push_last = push_last
         self.setContentsMargins(0, 0, 0, 0)
         self.setSpacing(spacing)
 
@@ -56,6 +66,13 @@ class FlowLayout(QLayout):
 
     def addItem(self, item: QLayoutItem) -> None:  # noqa: N802 - Qt's name
         self._items.append(item)
+
+    def insertWidget(self, index: int, widget: QWidget) -> None:  # noqa: N802
+        """Put `widget` at `index` in the order, as a box layout would."""
+        self.addChildWidget(widget)
+        index = len(self._items) if index < 0 else min(index, len(self._items))
+        self._items.insert(index, QWidgetItem(widget))
+        self.invalidate()
 
     def count(self) -> int:
         return len(self._items)
@@ -115,12 +132,18 @@ class FlowLayout(QLayout):
             return margins.top() + margins.bottom()
         hints = [item.sizeHint() for item in items]
         gap = max(0, self.spacing())
+        last = len(items) - 1
         y = area.y()
         for row in wrap_rows([hint.width() for hint in hints], area.width(), gap):
+            height = max(hints[index].height() for index in row)
             x = area.x()
             for index in row:
+                at = x
+                if self._push_last and index == last and len(row) > 1:
+                    at = max(x, area.x() + area.width() - hints[index].width())
                 if apply:
-                    items[index].setGeometry(QRect(QPoint(x, y), hints[index]))
+                    top = y + (height - hints[index].height()) // 2
+                    items[index].setGeometry(QRect(QPoint(at, top), hints[index]))
                 x += hints[index].width() + gap
-            y += max(hints[index].height() for index in row) + gap
+            y += height + gap
         return y - gap - rect.y() + margins.bottom()

@@ -34,22 +34,21 @@ selected row, and the boundaries are set by listening and pressing a button
 rather than by typing a number. Somebody who agrees with everything presses
 one button; somebody who disagrees with one row fixes one row.
 
-**The strip is the part that makes a boundary settable.** `ui/widgets/`
-draws what the radio measured; this draws what the recording measured, which
-is the verdict stream that is already in the notes - one colour a second for
-music, talking, static, silence - with the songs laid over it and the play
-head on top. Seeing the run of music that a title arrived in the middle of is
-what makes "it starts here" a judgement rather than a guess.
+**The strip is the part that makes a boundary settable.** It is the
+player's now (`ui/widgets/player.py`), under both tabs of the Recordings
+screen, because listening is something every recording wants and not only
+one a station named songs in: before 2026-12-19 the transport lived here,
+and a marine recording could not be heard on the screen that offered to cut
+it. This pane lays its songs along the foot of that strip and sets a
+boundary from the player's head - the yellow line, where the ear was. Seeing
+the run of music that a title arrived in the middle of is what makes "it
+starts here" a judgement rather than a guess, and zooming the strip in on
+the head is what makes it a precise one.
 
 Playback is `QtMultimedia`, which is the one place in the application that
 decodes audio. Nothing else may: `audio/cut.py` exists precisely because a
 recording is sliced without a decoder, and the songs are still written that
-way, byte for byte. This only listens, it is a Qt module already installed
-beside the rest of PySide6, and where it is missing the pane still works
-with the transport hidden - every boundary can still be typed. The radio is
-muted for as long as the Recordings screen is the one showing, by the main
-window through the listening screen's Mute box, so a recording and the air
-are never heard at once; leaving the screen stops the player.
+way, byte for byte. Where it is missing every boundary can still be typed.
 
 Everything that can be decided without Qt is in `audio/extract.py`:
 `moved`, `renamed`, `hand_made` and `judge` re-measure and re-judge a
@@ -60,14 +59,13 @@ and drawn on the screen's one status line rather than a second one here.
 
 from __future__ import annotations
 
-from bisect import bisect_right
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtCore import Signal as QtSignal
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QApplication,
     QGridLayout,
@@ -76,7 +74,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
-    QSizePolicy,
+    QStackedWidget,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -85,15 +83,11 @@ from PySide6.QtWidgets import (
 
 from ..audio import extract
 from ..audio.library import SongLibrary
-from ..scan import voice
-from .theme import C, qss
+from .theme import C, hover_text, set_role
+from .widgets.elided import ElidedLabel
 from .widgets.help import label_for
-
-try:  # pragma: no cover - present in every supported install
-    from PySide6.QtCore import QUrl
-    from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
-except ImportError:  # pragma: no cover - a build without QtMultimedia
-    QMediaPlayer = None  # type: ignore[assignment]
+from .widgets.icons import glyph
+from .widgets.player import PlayerPanel, Track, track_of_session
 
 COLUMNS = (
     "Save",
@@ -110,30 +104,7 @@ COLUMNS = (
 # and an empty column is worse than no column - so it is hidden rather than
 # blank when there is one.
 RECORDING_COLUMN = 1
-
-# What a second of the recording is painted as. These are the verdicts
-# `scan/voice.py` writes into the notes, and the colours say what matters for
-# finding a song boundary: music is the thing being looked for, talking is
-# what ends one, and everything the classifier would not stand behind is the
-# same flat grey rather than four shades nobody can tell apart.
-VERDICT_COLOURS = {
-    voice.MUSIC: "#2f7d63",
-    voice.VOICE: "#b5762f",
-    voice.TONE: "#7a5ca8",
-    voice.DATA: "#3c4654",
-    voice.NOISE: "#2a2f38",
-    voice.SILENCE: "#1a1e25",
-    voice.UNCLEAR: C.BORDER,
-}
-UNKNOWN_COLOUR = C.BORDER
-# The songs laid over the verdicts: the ticked ones solid, the rest outlined,
-# and whichever row is selected picked out. A row that is not going to be cut
-# still has to be visible, because seeing where it sits is how somebody
-# decides to tick it.
-SONG_COLOUR = C.ACCENT
-SONG_OFF_COLOUR = "#46606e"
-SONG_PICKED_COLOUR = C.ACCENT_TEXT
-HEAD_COLOUR = "#ffd166"
+WHY_COLUMN = COLUMNS.index("Why")
 
 # How far one press of a nudge button moves a boundary. A second is about the
 # resolution of the notes underneath - one verdict a second - so a finer step
@@ -143,19 +114,19 @@ NUDGE_S = 1.0
 # "does it stop in the right place" can be answered without waiting out the
 # record.
 TAIL_S = 6.0
+# The widest a column of the list grows to fit its words, and the least
+# height the list is given: about four rows.
+MAX_COLUMN_PX = 240
+NAMES_MAX_PX = 820
+MIN_LIST_PX = 126
 # What a song added by hand is given to start with, before anybody drags it:
 # about the length of a record, clipped to what is left of the recording.
 NEW_SONG_S = 210.0
-# How much of the recording each column of the strip is a summary of.
-#
-# The readings are one a second and they flicker: half an hour of 96.5 MHz
-# in the middle of a record alternates music, data and unclear from one
-# second to the next, which drawn raw is a barcode nobody can find a boundary
-# in. A column takes whichever reading the surrounding nine seconds mostly
-# gave, which is both legible and the honest summary - the question the strip
-# is there to answer is "was there music through here", and that is a
-# question about a stretch rather than about one second.
-SMOOTH_S = 9.0
+
+LEAD = (
+    "Tick what is a song - Space ticks the selected row - and set either end "
+    "from where the player is."
+)
 
 NOT_A_TIME = "That is not a time. Write it as minutes and seconds - 3:45."
 
@@ -192,46 +163,6 @@ def parse_clock(text: str) -> float | None:
 def sounded_like(segment: extract.Segment) -> str:
     """The two numbers the rule judges on, in the words the rule uses."""
     return f"{segment.music * 100:.0f}% music, {segment.speech * 100:.0f}% talk"
-
-
-def bands(
-    verdicts: extract.Verdicts,
-    seconds: float,
-    width: int,
-    smooth_s: float = SMOOTH_S,
-) -> list[tuple[int, int, str]]:
-    """The verdict stream as runs of pixels, for painting.
-
-    Pure, and the reason the strip is testable: each column takes whichever
-    reading the `smooth_s` around its centre mostly gave, and touching
-    columns of one colour are joined into a run. Two things fall out of
-    that - a strip that is legible rather than a barcode, and a few hundred
-    rectangles to draw instead of one per second of a four-hour recording.
-    """
-    if width <= 0 or seconds <= 0 or not verdicts.times:
-        return []
-    columns: list[str] = []
-    half = max(smooth_s, seconds / width) / 2.0
-    for column in range(width):
-        middle = (column + 0.5) * seconds / width
-        inside = verdicts.between(middle - half, middle + half)
-        if not inside:
-            # Nothing within reach: take the reading in force, so the strip
-            # stays continuous across a stretch the recorder wrote none for.
-            index = max(0, bisect_right(verdicts.times, middle) - 1)
-            columns.append(verdicts.kinds[index] if verdicts.kinds else "")
-            continue
-        counts: dict[str, int] = {}
-        for _, kind in inside:
-            counts[kind] = counts.get(kind, 0) + 1
-        columns.append(max(counts, key=lambda kind: counts[kind]))
-    runs: list[tuple[int, int, str]] = []
-    start = 0
-    for column in range(1, width + 1):
-        if column == width or columns[column] != columns[start]:
-            runs.append((start, column - start, columns[start]))
-            start = column
-    return runs
 
 
 def plan_line(choices: list[Choice]) -> str:
@@ -348,228 +279,51 @@ def gather(sessions: list[extract.Session]) -> list[Choice]:
     return found
 
 
-class Strip(QWidget):
-    """A recording drawn as a line: what it sounded like, and the songs on it.
-
-    Click to move the play head; the boundaries are set from there. Nothing
-    is dragged, because a drag on a strip this wide places a boundary to
-    several seconds and the buttons place it to where the ear was.
-    """
-
-    seeked = QtSignal(float)
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setMinimumHeight(52)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.seconds = 0.0
-        self.head_s = 0.0
-        self._runs: list[tuple[int, int, str]] = []
-        self._runs_for = (0, 0.0, 0)
-        self._verdicts: extract.Verdicts | None = None
-        self._songs: list[tuple[float, float, bool, bool]] = []
-
-    def show_session(
-        self, verdicts: extract.Verdicts | None, seconds: float
-    ) -> None:
-        self._verdicts = verdicts
-        self.seconds = max(0.0, float(seconds))
-        self._runs_for = (0, 0.0, 0)
-        self.update()
-
-    def show_songs(self, songs: list[tuple[float, float, bool, bool]]) -> None:
-        """`(start, end, ticked, selected)` for each song on this recording."""
-        self._songs = songs
-        self.update()
-
-    def set_head(self, seconds: float) -> None:
-        self.head_s = max(0.0, min(self.seconds, float(seconds)))
-        self.update()
-
-    def _x(self, seconds: float) -> float:
-        if self.seconds <= 0:
-            return 0.0
-        return self.width() * max(0.0, min(self.seconds, seconds)) / self.seconds
-
-    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt's name
-        if self.seconds > 0 and self.width() > 0:
-            at = event.position().x() / self.width() * self.seconds
-            self.set_head(at)
-            self.seeked.emit(self.head_s)
-
-    def paintEvent(self, event) -> None:  # noqa: N802 - Qt's name
-        painter = QPainter(self)
-        width, height = self.width(), self.height()
-        painter.fillRect(0, 0, width, height, QColor(C.SURFACE))
-        top, bottom = 0, height - 18
-        if self._verdicts is not None and self.seconds > 0:
-            want = (width, self.seconds, len(self._verdicts.times))
-            if want != self._runs_for:
-                self._runs = bands(self._verdicts, self.seconds, width)
-                self._runs_for = want
-            for start, span, kind in self._runs:
-                colour = VERDICT_COLOURS.get(kind, UNKNOWN_COLOUR)
-                painter.fillRect(start, top, span, bottom - top, QColor(colour))
-        for start_s, end_s, ticked, picked in self._songs:
-            left = self._x(start_s)
-            right = max(left + 2.0, self._x(end_s))
-            if picked:
-                colour = QColor(SONG_PICKED_COLOUR)
-            else:
-                colour = QColor(SONG_COLOUR if ticked else SONG_OFF_COLOUR)
-            painter.fillRect(
-                int(left), bottom, int(right - left), height - bottom, colour
-            )
-            if picked:
-                painter.setPen(colour)
-                painter.drawRect(int(left), top, int(right - left) - 1, bottom - top - 1)
-        painter.setPen(QColor(HEAD_COLOUR))
-        head = int(self._x(self.head_s))
-        painter.drawLine(head, 0, head, height)
-        painter.end()
-
-
-class _Player:
-    """Listening to a recording, which is the only decoding the app does.
-
-    A session may be several files, so a moment in it is played by finding
-    the clip it falls in and seeking into that one - the join is a rollover
-    at an hour and nothing worth stitching across to hear. `stop_at` is what
-    makes `Play the end` end rather than run into the next record.
-    """
-
-    def __init__(self) -> None:
-        self.available = QMediaPlayer is not None
-        self.stop_at: float | None = None
-        self._session: extract.Session | None = None
-        self._index = -1
-        self._offset = 0.0
-        # Where to seek once the file is open. A seek issued in the same
-        # breath as `setSource` is dropped - the media is not loaded yet - so
-        # pressing *Play the end* on a fresh recording played it from the
-        # beginning and ran past the stop.
-        self._pending: float | None = None
-        if not self.available:  # pragma: no cover - a build without QtMultimedia
-            self.player = None
-            return
-        self.output = QAudioOutput()
-        self.output.setVolume(0.8)
-        self.player = QMediaPlayer()
-        self.player.setAudioOutput(self.output)
-        self.player.mediaStatusChanged.connect(self._loaded)
-
-    def play(self, session: extract.Session, at_s: float, stop_at: float | None) -> None:
-        if not self.available:  # pragma: no cover - a build without QtMultimedia
-            return
-        placed = self._clip_at(session, at_s)
-        if placed is None:
-            return
-        index, offset, path = placed
-        self.stop_at = stop_at
-        if (session, index) != (self._session, self._index):
-            self._session, self._index, self._offset = session, index, offset
-            self._pending = max(0.0, at_s - offset)
-            self.player.setSource(QUrl.fromLocalFile(str(path)))
-        else:
-            self._pending = None
-            self.player.setPosition(int(max(0.0, at_s - offset) * 1000))
-        self.player.play()
-
-    def _loaded(self, status) -> None:
-        if self._pending is None or not self.available:
-            return
-        if status in (
-            QMediaPlayer.MediaStatus.LoadedMedia,
-            QMediaPlayer.MediaStatus.BufferingMedia,
-            QMediaPlayer.MediaStatus.BufferedMedia,
-        ):
-            self.player.setPosition(int(self._pending * 1000))
-            self._pending = None
-
-    def pause(self) -> None:
-        if self.available and self.player.isPlaying():
-            self.player.pause()
-
-    def stop(self) -> None:
-        if self.available:
-            self.player.stop()
-        self.stop_at = self._pending = None
-
-    def forget(self) -> None:
-        """Let go of the file, so the folder is not held open."""
-        self._pending = None
-        if self.available:
-            self.player.stop()
-            self.player.setSource(QUrl())
-        self._session, self._index = None, -1
-
-    @property
-    def playing(self) -> bool:
-        return bool(self.available and self.player.isPlaying())
-
-    @property
-    def position_s(self) -> float:
-        if not self.available:  # pragma: no cover - a build without QtMultimedia
-            return 0.0
-        if self._pending is not None:
-            # Still opening the file. Reporting zero here would walk the play
-            # head back to the start of the recording for a moment.
-            return self._offset + self._pending
-        return self._offset + self.player.position() / 1000.0
-
-    def _clip_at(self, session, at_s):
-        for index, (clip, offset) in enumerate(
-            zip(session.clips, session.offsets, strict=True)
-        ):
-            if clip.audio is None:
-                continue
-            if at_s < offset + clip.seconds or index == len(session.clips) - 1:
-                return index, offset, clip.audio
-        return None
-
-
 class SongPane(QWidget):
-    """Look at what the rule found, say what is really a song, cut it out."""
+    """Look at what the rule found, say what is really a song, cut it out.
+
+    Listening is the page's player, handed in: this pane points it at the
+    recording a picked song belongs to, lays the songs along the foot of its
+    strip, and sets a boundary from its head.
+    """
 
     helpRequested = QtSignal(str)
     # What came of something: songs written, a time that was not one. The
     # window draws it on its status line.
     reported = QtSignal(str)
+    # Songs were written, so the list of saved songs has changed.
+    saved = QtSignal()
 
-    def __init__(self, folder: Path, parent: QWidget | None = None) -> None:
+    def __init__(
+        self, folder: Path, player: PlayerPanel, parent: QWidget | None = None
+    ) -> None:
         super().__init__(parent)
         self.folder = Path(folder)
+        self.player = player
         self.sessions: list[extract.Session] = []
         self.choices: list[Choice] = []
         # What was decided about each recording, kept while the selection
         # is somewhere else. Keyed on the notes files rather than the
         # `Session` object, because a Refresh of the list builds new ones.
         self._edits: dict[tuple[Path, ...], tuple[extract.Session, list[Choice]]] = {}
-        # What the strip shows and what Play plays when no row is selected -
-        # which is the whole pane for a recording the station named nothing
-        # in. Without it, a session with no songs in its notes opens with a
-        # blank strip and a dead Play button, and the one thing left to do
-        # here - listen to it and mark a song by hand - cannot be started.
+        # The session the player is pointed at when no song is picked, which
+        # is the whole pane for a recording the station named nothing in:
+        # Add a song starts from there.
         self._first: tuple[extract.Session, extract.Verdicts] | None = None
         # How many redraws are in flight. A counter rather than a flag,
         # because they nest: filling the list selects a row, which redraws
         # the editor, which redraws the row - and a flag that the innermost
         # one clears on its way out lets the rest of the fill be read as the
-        # user ticking boxes. That untucked every song in the list.
+        # user ticking boxes. That unticked every song in the list.
         self._quiet = 0
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 8, 0, 0)
+        layout.setContentsMargins(0, 10, 0, 0)
         layout.setSpacing(8)
 
-        lead = QLabel(
-            "Tick what is a song. Press space to tick the selected row, and set "
-            "either end from where you are listening."
-        )
-        lead.setWordWrap(True)
-        lead.setStyleSheet(qss("color: @text-2;"))
-        layout.addWidget(lead)
+        self.lead = ElidedLabel(LEAD)
+        self.lead.setObjectName("songsLead")
+        layout.addWidget(self.lead)
 
         self.tree = QTreeWidget()
         self.tree.setColumnCount(len(COLUMNS))
@@ -587,65 +341,75 @@ class SongPane(QWidget):
         for column in range(len(COLUMNS) - 1):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(len(COLUMNS) - 1, QHeaderView.ResizeMode.Stretch)
+        # A long title is cut rather than pushing Why off the side: the
+        # whole of it is in the box under the list once the row is picked.
+        header.setMaximumSectionSize(MAX_COLUMN_PX)
+        self.tree.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.tree.setTextElideMode(Qt.TextElideMode.ElideRight)
+        # Enough rows to walk, however little room the page has: the page
+        # scrolls before this list shrinks to one row.
+        self.tree.setMinimumHeight(MIN_LIST_PX)
         self.tree.setColumnHidden(RECORDING_COLUMN, True)
-        layout.addWidget(self.tree, 1)
+        # What the list is when the notes name no song: said, rather than a
+        # row of headings over nothing.
+        self.none = QLabel("")
+        set_role(self.none, "empty")
+        self.none.setWordWrap(True)
+        self.none.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        self.list_stack = QStackedWidget()
+        self.list_stack.addWidget(self.tree)
+        self.list_stack.addWidget(self.none)
+        layout.addWidget(self.list_stack, 1)
 
-        self.strip = Strip()
-        self.strip.seeked.connect(self._seek)
-        layout.addWidget(self.strip)
-
-        layout.addLayout(self._build_editor())
+        # The picked song, and nothing when none is.
+        self.editor = QWidget()
+        self.editor.setLayout(self._build_editor())
+        layout.addWidget(self.editor)
 
         buttons = QHBoxLayout()
-        self.add_button = self._button(buttons, "Add a song", self._add)
-        self.add_button.setToolTip(
-            "Cut a stretch the station never named. It begins where you are "
-            "listening; give it an artist and a title."
-        )
+        buttons.setSpacing(6)
+        self.add_button = self._button(buttons, f"{glyph('add')}  Add a song", self._add)
+        self.add_button.setToolTip(hover_text(
+            "Cut a stretch the station never named. It begins where the player "
+            "is; give it an artist and a title."
+        ))
         self.remove_button = self._button(buttons, "Remove", self._remove)
         self.remove_button.setToolTip("Take a song added by hand off the list.")
         self.reset_button = self._button(buttons, "Reset", self._reset)
         self.reset_button.setToolTip("Put every row back to what the app decided.")
-        buttons.addSpacing(12)
-        # What the button will do, beside the button, so the window's status
+        buttons.addSpacing(10)
+        # What the button will do, beside the button, so the page's status
         # line is free to say what it did.
-        self.plan = QLabel("")
-        self.plan.setStyleSheet(qss("color: @text-2;"))
-        # A label's minimum width is its whole text, and this one can be a
-        # sentence - which would widen the window rather than the label.
-        self.plan.setSizePolicy(
-            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
-        )
+        self.plan = ElidedLabel("")
+        self.plan.setObjectName("songsPlan")
         buttons.addWidget(self.plan, 1)
         self.save_button = self._button(buttons, "Save ticked songs", self._save)
-        self.save_button.setToolTip(
+        set_role(self.save_button, "primary")
+        self.save_button.setToolTip(hover_text(
             "Cut every ticked song into the Songs folder, one file each, "
             "named for the artist and title. The recording is left alone."
-        )
+        ))
         layout.addLayout(buttons)
 
-        self.player = _Player()
-        self._tick = QTimer(self)
-        self._tick.setInterval(100)
-        self._tick.timeout.connect(self._follow)
         if not self.player.available:  # pragma: no cover
             for widget in self._transport:
                 widget.setVisible(False)
-
         self._fill()
 
     # -- the selection -----------------------------------------------------
 
-    def set_sessions(self, sessions: list[extract.Session]) -> None:
+    def set_sessions(
+        self,
+        sessions: list[extract.Session],
+        prefer: extract.Session | None = None,
+    ) -> None:
         """Point the pane at these recordings.
 
         A recording seen before comes back with everything decided about it;
         one not seen before is run through the rule, which is a read of its
-        notes and quick. Playback stops, because what was playing may no
-        longer be on the list.
+        notes and quick. The first song of `prefer` is the one picked, so the
+        player stays on the recording picked in the list.
         """
-        self._stop()
-        self._park()
         for session, choices in zip(self.sessions, self._split(), strict=True):
             self._edits[session_key(session)] = (session, choices)
         self.sessions = []
@@ -662,16 +426,21 @@ class SongPane(QWidget):
             self.choices.extend(choices)
         self._first = None
         if self.sessions:
-            self._first = (
-                self.sessions[0],
-                self.choices[0].verdicts
-                if self.choices
-                else extract.Verdicts(self.sessions[0].events),
-            )
+            focus = self.sessions[0]
+            if prefer is not None:
+                wanted = session_key(prefer)
+                focus = next(
+                    (s for s in self.sessions if session_key(s) == wanted), focus
+                )
+            self._first = (focus, extract.Verdicts(focus.events))
         self.tree.setColumnHidden(RECORDING_COLUMN, len(self.sessions) < 2)
-        self._fill()
-        if self.choices:
-            self.tree.setCurrentItem(self.tree.topLevelItem(0))
+        self._fill(pick=self._first_row_of(self._first[0]) if self._first else 0)
+
+    def _first_row_of(self, session: extract.Session) -> int:
+        for row, choice in enumerate(self.choices):
+            if choice.session is session:
+                return row
+        return 0
 
     def _split(self) -> list[list[Choice]]:
         """The current choices, one list per current session."""
@@ -681,14 +450,7 @@ class SongPane(QWidget):
         ]
 
     def shutdown(self) -> None:
-        """The window is closing: stop listening and let go of the file."""
-        self._stop()
-        self._park()
-
-    def _park(self) -> None:
-        self.player.forget()
-        self.strip.set_head(0.0)
-        self.here_label.setText(format_clock(0.0))
+        """Nothing of its own to let go of: the player is the page's."""
 
     # -- building ----------------------------------------------------------
 
@@ -705,15 +467,17 @@ class SongPane(QWidget):
 
     def _build_editor(self) -> QGridLayout:
         grid = QGridLayout()
+        grid.setContentsMargins(0, 2, 0, 2)
         grid.setHorizontalSpacing(8)
         grid.setVerticalSpacing(6)
 
         self.artist = QLineEdit()
         self.title = QLineEdit()
         for box, caption in ((self.artist, "Artist"), (self.title, "Title")):
-            box.setPlaceholderText(f"{caption} of the selected song")
+            box.setPlaceholderText(caption)
             box.editingFinished.connect(self._name_edited)
         names = QHBoxLayout()
+        names.setContentsMargins(0, 0, 0, 0)
         names.setSpacing(8)
         names.addWidget(self.artist, 1)
         names.addWidget(QLabel("-"))
@@ -721,6 +485,9 @@ class SongPane(QWidget):
         grid.addWidget(self._caption("Tagged as"), 0, 0)
         holder = QWidget()
         holder.setLayout(names)
+        # An artist and a title, not a paragraph: on a wide screen the two
+        # boxes ran 2,000 px for twenty letters.
+        holder.setMaximumWidth(NAMES_MAX_PX)
         grid.addWidget(holder, 0, 1)
 
         self._transport: list[QWidget] = []
@@ -730,39 +497,6 @@ class SongPane(QWidget):
         grid.addWidget(start_row, 1, 1)
         grid.addWidget(self._caption("Ends at"), 2, 0)
         grid.addWidget(end_row, 2, 1)
-
-        play = QHBoxLayout()
-        play.setSpacing(6)
-        self.play_button = QPushButton("Play")
-        self.play_button.setAutoDefault(False)
-        self.play_button.clicked.connect(self._play_pause)
-        self.here_label = QLabel("0:00.0")
-        self.here_label.setStyleSheet(qss("color: @text;"))
-        play.addWidget(self.play_button)
-        for text, slot, tip in (
-            ("Play from the start", self._play_start, "Listen from where it begins."),
-            (
-                "Play the end",
-                self._play_end,
-                f"Listen to the last {TAIL_S:.0f} seconds of it.",
-            ),
-            ("Stop", self._stop, "Stop listening."),
-        ):
-            button = QPushButton(text)
-            button.setAutoDefault(False)
-            button.setToolTip(tip)
-            button.clicked.connect(slot)
-            play.addWidget(button)
-            self._transport.append(button)
-        play.addSpacing(8)
-        play.addWidget(QLabel("Listening at"))
-        play.addWidget(self.here_label)
-        play.addStretch(1)
-        self._transport.extend([self.play_button, self.here_label])
-        holder = QWidget()
-        holder.setLayout(play)
-        grid.addWidget(self._caption("Listen"), 3, 0)
-        grid.addWidget(holder, 3, 1)
         grid.setColumnStretch(1, 1)
         return grid
 
@@ -774,9 +508,10 @@ class SongPane(QWidget):
 
     def _boundary_row(self, is_start: bool) -> tuple[QLineEdit, QWidget]:
         row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(6)
         box = QLineEdit()
-        box.setMaximumWidth(110)
+        box.setFixedWidth(96)
         box.setPlaceholderText("0:00.0")
         box.editingFinished.connect(
             self._start_typed if is_start else self._end_typed
@@ -788,26 +523,40 @@ class SongPane(QWidget):
         ):
             button = QPushButton(text)
             button.setAutoDefault(False)
-            button.setMaximumWidth(30)
-            button.setToolTip(tip)
+            button.setFixedWidth(32)
+            button.setToolTip(hover_text(tip))
             button.clicked.connect(
                 lambda _=False, d=delta, s=is_start: self._nudge(s, d)
             )
             row.addWidget(button)
         here = QPushButton("Set from where I am listening")
         here.setAutoDefault(False)
-        here.setToolTip(
-            "Put this boundary at the play head, which is the yellow line on "
-            "the strip above."
-        )
+        here.setToolTip(hover_text(
+            "Put this end at the player's yellow line - where you are listening."
+        ))
         here.clicked.connect(lambda _=False, s=is_start: self._set_from_head(s))
         row.addWidget(here)
         self._transport.append(here)
+        if is_start:
+            listen = QPushButton(f"{glyph('play')}  Play from its start")
+            listen.setToolTip("Listen from where the song begins.")
+            listen.clicked.connect(self._play_start)
+            self.play_start_button = listen
+        else:
+            listen = QPushButton(f"{glyph('play')}  Play its end")
+            listen.setToolTip(
+                hover_text(f"Listen to its last {TAIL_S:.0f} seconds, then stop.")
+            )
+            listen.clicked.connect(self._play_end)
+            self.play_end_button = listen
+        listen.setAutoDefault(False)
+        set_role(listen, "subtle")
+        row.addWidget(listen)
+        self._transport.append(listen)
         row.addStretch(1)
         holder = QWidget()
         holder.setLayout(row)
         return box, holder
-
 
     @contextmanager
     def _hush(self):
@@ -820,9 +569,9 @@ class SongPane(QWidget):
 
     # -- the list ----------------------------------------------------------
 
-    def _fill(self) -> None:
+    def _fill(self, pick: int | None = None) -> None:
         """Redraw every row. Cheap: the list is tens of rows, never thousands."""
-        picked = self.tree.currentIndex().row()
+        picked = self.tree.currentIndex().row() if pick is None else pick
         with self._hush():
             self.tree.clear()
             multi = len(self.sessions) > 1
@@ -837,15 +586,18 @@ class SongPane(QWidget):
                     0,
                     Qt.CheckState.Checked if choice.keep else Qt.CheckState.Unchecked,
                 )
+                item.setToolTip(WHY_COLUMN, hover_text(choice.why))
                 if not choice.keep:
                     for column in range(len(COLUMNS)):
                         item.setForeground(column, QColor(C.TEXT_3))
         if self.choices:
             row = min(max(picked, 0), len(self.choices) - 1)
             self.tree.setCurrentItem(self.tree.topLevelItem(row))
+        self.none.setText(plan_line([]) if self.sessions else "")
+        self.list_stack.setCurrentWidget(self.tree if self.choices else self.none)
         # Always, rather than only where the selection moved. An empty list
-        # emits no selection at all, and that is the case where the strip and
-        # the player are the only things on the screen that can do anything.
+        # emits no selection at all, and that is the case where the player is
+        # the only thing on the screen that can do anything.
         self._row_picked()
         self._say()
 
@@ -870,7 +622,7 @@ class SongPane(QWidget):
 
     def current(self) -> Choice | None:
         row = self.tree.currentIndex().row()
-        if 0 <= row < len(self.choices):
+        if 0 <= row < len(self.choices) and self.list_stack.currentWidget() is self.tree:
             return self.choices[row]
         return None
 
@@ -885,10 +637,11 @@ class SongPane(QWidget):
                 item.setForeground(
                     column, QColor(C.TEXT if choice.keep else C.TEXT_3)
                 )
+            item.setToolTip(WHY_COLUMN, hover_text(choice.why))
             item.setCheckState(
                 0, Qt.CheckState.Checked if choice.keep else Qt.CheckState.Unchecked
             )
-        self._refresh_strip()
+        self.refresh_strip()
         self._say()
 
     def _item_changed(self, item: QTreeWidgetItem, column: int) -> None:
@@ -906,58 +659,72 @@ class SongPane(QWidget):
             choice.segment = replace(choice.segment, by_hand=True)
         self._redraw_row(choice)
 
-    def _focus(self) -> tuple[extract.Session, extract.Verdicts] | None:
-        """The recording the strip and the player are pointed at."""
+    def _focus(self) -> extract.Session | None:
+        """The recording the picked song belongs to, or the one the list
+        has picked."""
         choice = self.current()
         if choice is not None:
-            return choice.session, choice.verdicts
-        return self._first
+            return choice.session
+        return self._first[0] if self._first is not None else None
+
+    def _track_session(self) -> extract.Session | None:
+        """Which of this pane's recordings the player is playing, if any."""
+        track = self.player.track
+        if track is None:
+            return None
+        for session in self.sessions:
+            mine = track_of_session(session)
+            if mine is not None and mine.key == track.key:
+                return session
+        return None
 
     def _row_picked(self) -> None:
         choice = self.current()
         with self._hush():
             if choice is None:
-                self.artist.clear()
-                self.title.clear()
-                self.start_box.clear()
-                self.end_box.clear()
-                if self._first is not None:
-                    session, verdicts = self._first
-                    self.strip.show_session(verdicts, session.seconds)
-                else:
-                    self.strip.show_session(None, 0.0)
+                for box in (self.artist, self.title, self.start_box, self.end_box):
+                    box.clear()
             else:
                 self.artist.setText(choice.segment.tag.artist)
                 self.title.setText(choice.segment.tag.title)
                 self.start_box.setText(format_clock(choice.segment.start_s))
                 self.end_box.setText(format_clock(choice.segment.end_s))
-                self.strip.show_session(choice.verdicts, choice.session.seconds)
-                self.strip.set_head(choice.segment.start_s)
+        self.editor.setVisible(choice is not None)
+        if choice is not None and self._track_session() is not choice.session:
+            # A song on another of the picked recordings: the player goes
+            # there, because "play from its start" means this one.
+            track: Track | None = track_of_session(choice.session)
+            if track is not None:
+                self.player.set_track(track)
+        if choice is not None:
+            self.player.place_head(choice.segment.start_s)
         self.remove_button.setEnabled(
             choice is not None and "added by hand" in choice.segment.reasons
         )
-        for widget in (self.artist, self.title, self.start_box, self.end_box):
-            widget.setEnabled(choice is not None)
         self.add_button.setEnabled(self._first is not None)
         for widget in self._transport:
-            widget.setEnabled(self._first is not None)
-        self._refresh_strip()
+            widget.setEnabled(choice is not None and self.player.available)
+        self.reset_button.setEnabled(bool(self.choices))
+        self.refresh_strip()
 
-    def _refresh_strip(self) -> None:
-        choice = self.current()
-        if choice is None:
-            self.strip.show_songs([])
+    def refresh_strip(self) -> None:
+        """Lay this pane's songs along the foot of the player's strip, for
+        whichever of its recordings the player is on."""
+        session = self._track_session()
+        if session is None:
+            self.player.strip.show_songs([])
             return
-        self.strip.show_songs(
+        choice = self.current()
+        self.player.strip.show_songs(
             [
                 (other.segment.start_s, other.segment.end_s, other.keep, other is choice)
                 for other in self.choices
-                if other.session is choice.session
+                if other.session is session
             ]
         )
 
     def _say(self) -> None:
-        self.plan.setText(plan_line(self.choices) if self.sessions else "")
+        self.plan.setText(plan_line(self.choices) if self.choices else "")
         self.save_button.setEnabled(any(choice.keep for choice in self.choices))
 
     # -- editing -----------------------------------------------------------
@@ -1020,7 +787,7 @@ class SongPane(QWidget):
         choice = self.current()
         if choice is None:
             return
-        at = self.strip.head_s
+        at = self.player.position_s
         segment = choice.segment
         if is_start:
             self._move(choice, at, max(at, segment.end_s))
@@ -1028,17 +795,16 @@ class SongPane(QWidget):
             self._move(choice, min(at, segment.start_s), at)
 
     def _add(self) -> None:
-        focus = self._focus()
-        if focus is None:
+        session = self._track_session() or self._focus()
+        if session is None:
             return
-        session, verdicts = focus
-        at = self.strip.head_s
+        verdicts = extract.Verdicts(session.events)
+        at = self.player.position_s if self._track_session() is session else 0.0
         segment = extract.hand_made(
             session, verdicts, at, min(session.seconds, at + NEW_SONG_S)
         )
         self.choices.append(Choice(session, verdicts, segment, True, segment, False))
-        self._fill()
-        self.tree.setCurrentItem(self.tree.topLevelItem(len(self.choices) - 1))
+        self._fill(pick=len(self.choices) - 1)
         self.artist.setFocus()
         self.reported.emit(
             "Give it an artist and a title, then set where it begins and ends."
@@ -1065,53 +831,17 @@ class SongPane(QWidget):
 
     # -- listening ---------------------------------------------------------
 
-    def _seek(self, at_s: float) -> None:
-        focus = self._focus()
-        if focus is not None and self.player.playing:
-            self.player.play(focus[0], at_s, None)
-
-    def _play(self, at_s: float, stop_at: float | None) -> None:
-        focus = self._focus()
-        if focus is None:
-            return
-        self.strip.set_head(at_s)
-        self.player.play(focus[0], at_s, stop_at)
-        self.play_button.setText("Pause")
-        self._tick.start()
-
-    def _play_pause(self) -> None:
-        if self.player.playing:
-            self.player.pause()
-            self.play_button.setText("Play")
-            self._tick.stop()
-            return
-        self._play(self.strip.head_s, None)
-
     def _play_start(self) -> None:
         choice = self.current()
         if choice is not None:
-            self._play(choice.segment.start_s, None)
+            self.player.play(choice.segment.start_s)
 
     def _play_end(self) -> None:
         choice = self.current()
         if choice is not None:
-            self._play(max(0.0, choice.segment.end_s - TAIL_S), choice.segment.end_s)
-
-    def _stop(self) -> None:
-        self.player.stop()
-        self.play_button.setText("Play")
-        self._tick.stop()
-
-    def _follow(self) -> None:
-        if not self.player.playing:
-            self.play_button.setText("Play")
-            self._tick.stop()
-            return
-        at = self.player.position_s
-        self.strip.set_head(at)
-        self.here_label.setText(format_clock(at))
-        if self.player.stop_at is not None and at >= self.player.stop_at:
-            self._stop()
+            self.player.play(
+                max(0.0, choice.segment.end_s - TAIL_S), choice.segment.end_s
+            )
 
     # -- saving ------------------------------------------------------------
 
@@ -1125,8 +855,7 @@ class SongPane(QWidget):
                 segments.append(choice.segment)
         if not wanted:
             return
-        self._stop()
-        self.player.forget()
+        self.player.release()
         folder = self.folder / extract.SONGS_FOLDER
         self.reported.emit("Cutting the songs out...")
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
@@ -1154,6 +883,7 @@ class SongPane(QWidget):
                 choice.keep = False
         if written:
             self._fill()
+            self.saved.emit()
         self.reported.emit(message)
 
     def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt's name
@@ -1180,8 +910,6 @@ __all__ = [
     "COLUMNS",
     "Choice",
     "SongPane",
-    "Strip",
-    "bands",
     "format_clock",
     "gather",
     "parse_clock",

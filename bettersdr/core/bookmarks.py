@@ -13,6 +13,18 @@ is broken" moment this project exists to avoid.
 Import and export are CSV rather than SDR#'s XML. CSV is what people actually
 exchange in forum posts and what a spreadsheet opens, and the columns are
 readable enough that someone can build a list by hand.
+
+On an HD Radio station a bookmark also remembers which programme it was:
+HD2 and HD3 are separate stations sharing one carrier, so each is a bookmark
+of its own (the user asked, 2026-12-19). HD1 is not - it is the analog
+broadcast's own programme in digital form - so a station saved without HD
+and the same station's HD1 are one entry, found by the same key.
+
+A bookmark can be *pinned*, which puts it on the Discover screen the app opens
+on. Pinning replaced the favourite star (Amendment 28): the star now means
+saved, so a second star meaning "one of my stations" was a third state nobody
+could tell from the first. Files and lists written before then say
+`favourite`, and both readers take that as `pinned`.
 """
 
 from __future__ import annotations
@@ -37,14 +49,47 @@ CSV_COLUMNS = (
     "mode",
     "bandwidth_hz",
     "group",
-    "favourite",
+    "pinned",
     "notes",
+    # Last, so a list exported before HD was kept reads column for column
+    # the same: the HD Radio programme, as a car radio writes it - "HD2".
+    "hd",
 )
 
-# What a CSV writes for a favourite, and everything a CSV may say to mean one.
+# The column a list written before pinning used for the same flag. Read, never
+# written: a list exported last year still pins what it starred.
+OLD_PIN_COLUMN = "favourite"
+
+# What a CSV writes for a pin, and everything a CSV may say to mean one.
 # Deliberately generous, for the same reason `from_csv` is generous about
 # everything else: somebody else's list is not going to spell it our way.
-TRUTHY = frozenset({"1", "true", "yes", "y", "on", "star", "favourite", "favorite"})
+TRUTHY = frozenset(
+    {"1", "true", "yes", "y", "on", "star", "favourite", "favorite", "pin", "pinned"}
+)
+
+
+# How many programmes the standard allows one station: HD1 to HD8.
+HD_PROGRAMS = 8
+
+
+def hd_label(program: int | None) -> str:
+    """HD1, HD2 - what the station calls a programme - or "" for none."""
+    return "" if program is None else f"HD{int(program) + 1}"
+
+
+def parse_hd(text: str | None) -> int | None:
+    """A CSV's `hd` column back into a programme: "HD2", "hd2" or "2".
+
+    Forgiving, as the rest of `from_csv` is. A bare number is the HD number
+    a person would type, not the programme's index, and anything unreadable
+    is no HD at all rather than a lost row.
+    """
+    value = (text or "").strip().lower().removeprefix("hd").strip()
+    try:
+        number = int(value)
+    except ValueError:
+        return None
+    return number - 1 if 1 <= number <= HD_PROGRAMS else None
 
 
 def format_hz(hz: float) -> str:
@@ -71,17 +116,43 @@ class Bookmark:
     bandwidth_hz: float = 200_000.0
     group: str = "General"
     notes: str = ""
-    # A favourite is a bookmark the user wants on the landing screen without
-    # opening a list to find it. It is a flag on the bookmark rather than a
-    # separate collection because a favourite that could go out of step with
+    # Pinned to the Discover screen, where the app opens: a bookmark the user
+    # wants without opening a list to find it. A flag on the bookmark rather
+    # than a separate collection because a pin that could go out of step with
     # the entry it names - a different mode, a stale frequency - is two
     # records of one thing, which is the fault this module exists to avoid.
-    favourite: bool = False
+    pinned: bool = False
+    # The HD Radio programme it was saved on: 0 is HD1, 1 is HD2. None is a
+    # station saved as the analog broadcast, or a bookmark from before this
+    # was kept, and recalling one leaves the HD switch as it is.
+    hd_program: int | None = None
+
+    @property
+    def program(self) -> int:
+        """Which of the station's programmes this is, the analog one being 0.
+
+        HD1 and the analog broadcast are the same programme, so they share
+        a number here: what tells two bookmarks on one frequency apart.
+        """
+        return self.hd_program or 0
+
+    @property
+    def key(self) -> tuple[int, int]:
+        """What an entry is found by: where it is, and which programme."""
+        return (self.frequency_hz, self.program)
+
+    @property
+    def frequency_text(self) -> str:
+        """`94.9 MHz`, or `94.9 MHz HD2` - the way a car radio writes it."""
+        shown = format_hz(self.frequency_hz)
+        if self.hd_program is None:
+            return shown
+        return f"{shown} {hd_label(self.hd_program)}"
 
     @property
     def label(self) -> str:
         """`KUOW 94.9 MHz`, the way it should read on a button."""
-        shown = format_hz(self.frequency_hz)
+        shown = self.frequency_text
         return f"{self.name} - {shown}" if self.name else shown
 
     def matches(
@@ -123,27 +194,32 @@ class BookmarkStore:
         return [entry for entry in self.entries if (entry.group or "General") == group]
 
     @property
-    def favourites(self) -> list[Bookmark]:
-        """The starred entries, in the order the list already holds them."""
-        return [entry for entry in self.entries if entry.favourite]
+    def pinned(self) -> list[Bookmark]:
+        """The pinned entries, in the order the list already holds them."""
+        return [entry for entry in self.entries if entry.pinned]
 
     def find(
-        self, frequency_hz: float, tolerance_hz: float = MATCH_TOLERANCE_HZ
+        self,
+        frequency_hz: float,
+        tolerance_hz: float = MATCH_TOLERANCE_HZ,
+        program: int = 0,
     ) -> Bookmark | None:
         """The saved entry on this frequency, if there is one.
 
         Used to make the save control a toggle rather than a way to
-        accumulate six copies of the same station.
+        accumulate six copies of the same station. `program` is the HD
+        Radio programme, 0 for the analog broadcast and HD1 alike: what
+        a caller asking only about a frequency wants is the main station.
         """
         for entry in self.entries:
-            if entry.matches(frequency_hz, tolerance_hz):
+            if entry.program == program and entry.matches(frequency_hz, tolerance_hz):
                 return entry
         return None
 
     # -- editing -----------------------------------------------------------
 
     def add(self, bookmark: Bookmark, replace_existing: bool = True) -> Bookmark:
-        existing = self.find(bookmark.frequency_hz)
+        existing = self.find(bookmark.frequency_hz, program=bookmark.program)
         if existing is not None:
             if not replace_existing:
                 return existing
@@ -161,23 +237,37 @@ class BookmarkStore:
         return True
 
     def rename(self, bookmark: Bookmark, name: str) -> Bookmark:
-        updated = replace(bookmark, name=name)
-        self.entries[self.entries.index(bookmark)] = updated
-        return updated
+        return self.update(bookmark, name=name)
 
-    def set_favourite(self, bookmark: Bookmark, favourite: bool = True) -> Bookmark:
-        """Star or unstar an entry, returning the entry that replaced it.
+    def update(self, bookmark: Bookmark, **changes) -> Bookmark:
+        """Change some of an entry's fields, returning the entry that replaced it.
 
         `Bookmark` is frozen, so this is a replacement rather than a mutation
         and the caller has to take the value back - which is the point. A
-        stale copy held by a widget would show a star the list disagrees with.
+        stale copy held by a widget would show a pin the list disagrees with.
+        The frequency is not one of the fields: it is what the entry is found
+        by, and a different frequency is a different bookmark. The HD Radio
+        programme is the same, except between the analog broadcast and HD1,
+        which are one programme: a station saved without HD can learn it.
         """
-        updated = replace(bookmark, favourite=bool(favourite))
+        if "frequency_hz" in changes:
+            raise ValueError("a bookmark's frequency is what it is found by")
+        if "hd_program" in changes and (changes["hd_program"] or 0) != bookmark.program:
+            raise ValueError("a bookmark's HD programme is what it is found by")
+        if "group" in changes:
+            changes["group"] = str(changes["group"] or "").strip() or "General"
+        updated = replace(bookmark, **changes)
         self.entries[self.entries.index(bookmark)] = updated
+        if updated.group != bookmark.group:
+            self._sort()
         return updated
 
-    def toggle_favourite(self, bookmark: Bookmark) -> Bookmark:
-        return self.set_favourite(bookmark, not bookmark.favourite)
+    def set_pinned(self, bookmark: Bookmark, pinned: bool = True) -> Bookmark:
+        """Pin or unpin an entry, returning the entry that replaced it."""
+        return self.update(bookmark, pinned=bool(pinned))
+
+    def toggle_pinned(self, bookmark: Bookmark) -> Bookmark:
+        return self.set_pinned(bookmark, not bookmark.pinned)
 
     def clear(self) -> None:
         self.entries.clear()
@@ -185,7 +275,9 @@ class BookmarkStore:
     def _sort(self) -> None:
         # By group then frequency: a list sorted by when things were added is
         # a list nobody can find anything in.
-        self.entries.sort(key=lambda e: ((e.group or "General").lower(), e.frequency_hz))
+        self.entries.sort(
+            key=lambda e: ((e.group or "General").lower(), e.frequency_hz, e.program)
+        )
 
     # -- persistence -------------------------------------------------------
 
@@ -197,9 +289,8 @@ class BookmarkStore:
         except (OSError, ValueError):
             return self
         if isinstance(stored, list):
-            fields = set(Bookmark.__annotations__)
             self.entries = [
-                Bookmark(**{key: item[key] for key in item.keys() & fields})
+                _from_stored(item)
                 for item in stored
                 if isinstance(item, dict) and "frequency_hz" in item
             ]
@@ -228,11 +319,12 @@ class BookmarkStore:
         writer = csv.DictWriter(buffer, fieldnames=CSV_COLUMNS, lineterminator="\n")
         writer.writeheader()
         for entry in self.entries:
-            row = {key: getattr(entry, key) for key in CSV_COLUMNS}
+            row = {key: getattr(entry, key, "") for key in CSV_COLUMNS}
             # "yes" rather than "True": the column is meant to be readable in
             # a spreadsheet and typeable by hand, which is the whole argument
             # for CSV over SDR#'s XML.
-            row["favourite"] = "yes" if entry.favourite else ""
+            row["pinned"] = "yes" if entry.pinned else ""
+            row["hd"] = hd_label(entry.hd_program)
             writer.writerow(row)
         return buffer.getvalue()
 
@@ -260,11 +352,33 @@ class BookmarkStore:
                     bandwidth_hz=_as_float(row.get("bandwidth_hz"), 200_000.0),
                     group=(row.get("group") or "General").strip() or "General",
                     notes=(row.get("notes") or "").strip(),
-                    favourite=(row.get("favourite") or "").strip().lower() in TRUTHY,
+                    pinned=(row.get("pinned") or row.get(OLD_PIN_COLUMN) or "")
+                    .strip()
+                    .lower()
+                    in TRUTHY,
+                    hd_program=parse_hd(row.get("hd")),
                 )
             )
             taken += 1
         return taken
+
+
+def _from_stored(item: dict) -> Bookmark:
+    """One entry of `bookmarks.json`, whichever version of the app wrote it.
+
+    Unknown keys are dropped, so a file from a newer version still opens; a
+    file from before pinning says `favourite`, which is what a pin was then.
+    """
+    fields = set(Bookmark.__annotations__)
+    values = {key: item[key] for key in item.keys() & fields}
+    if "pinned" not in values and OLD_PIN_COLUMN in item:
+        values["pinned"] = bool(item[OLD_PIN_COLUMN])
+    # A programme the standard does not have is no programme: an entry that
+    # asked for HD9 would turn the switch on for a station nobody can hear.
+    program = values.get("hd_program")
+    if not (isinstance(program, int) and 0 <= program < HD_PROGRAMS):
+        values["hd_program"] = None
+    return Bookmark(**values)
 
 
 def _as_float(value: str | None, default: float) -> float:
@@ -295,9 +409,13 @@ def from_signal(signal: object, group: str = "Found by scanning") -> Bookmark:
 __all__ = [
     "CSV_COLUMNS",
     "MATCH_TOLERANCE_HZ",
+    "OLD_PIN_COLUMN",
+    "HD_PROGRAMS",
     "TRUTHY",
     "Bookmark",
     "BookmarkStore",
     "format_hz",
     "from_signal",
+    "hd_label",
+    "parse_hd",
 ]

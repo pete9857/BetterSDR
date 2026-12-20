@@ -9,11 +9,13 @@ that leaves the user wondering whether the radio is simply quiet.
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Signal as QtSignal
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QPushButton,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -29,12 +31,14 @@ from ..scan import bandplan
 from ..scan.classifier import Signal
 from . import theme
 from .aircraft_view import AircraftView
+from .bookmarks_view import BookmarksView
 from .discover_view import DiscoverView
 from .learn_view import LearnView
 from .levels import Level
 from .listen_view import ListenView
 from .recordings import RecordingsView
 from .shell import NavRail, NowPlayingBar, describe, sound_state
+from .theme import set_role
 from .trunk_view import TrunkView
 from .widgets.icons import glyph
 from .widgets.stationpanel import station_info
@@ -54,8 +58,12 @@ class ProblemView(QWidget):
 
     The text comes straight from `core/doctor.py`, which has no UI imports so
     that the CLI and this screen can never drift apart in what they tell the
-    user.
+    user. Under it, the one page that needs no radio: somebody stuck on a
+    driver for their first ten minutes is not the worst reader for what an
+    antenna is, and the rail's other pages are all waiting on the dongle.
     """
+
+    learnRequested = QtSignal()
 
     def __init__(self, title: str, body: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -89,7 +97,32 @@ class ProblemView(QWidget):
         layout.addWidget(heading)
         layout.addWidget(detail)
         outer.addWidget(card, 0, Qt.AlignmentFlag.AlignHCenter)
+        self._card = card
+        self.learn_link = QPushButton(
+            "While you sort this out, Learn explains the radio - it needs no dongle"
+        )
+        set_role(self.learn_link, "link")
+        self.learn_link.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.learn_link.clicked.connect(self.learnRequested.emit)
+        outer.addSpacing(12)
+        outer.addWidget(self.learn_link, 0, Qt.AlignmentFlag.AlignHCenter)
         outer.addStretch(2)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt's name
+        """The card as tall as its words at the width they wrap at.
+
+        A box layout gives an aligned item its size hint, and a wrapped
+        label's hint is its height at a width Qt guesses - not at the card's
+        600 px - so a two-line title was cut in half and the third step
+        lost even with the width fixed. Measured inside the card's border,
+        which is what the labels get: at the outside width the words were
+        measured 2 px wider than they wrap at, and a line could still go.
+        """
+        super().resizeEvent(event)
+        card = self._card
+        inside = card.contentsRect()
+        border = card.height() - inside.height()
+        card.setMinimumHeight(card.layout().heightForWidth(inside.width()) + border)
 
 
 class MainWindow(QMainWindow):
@@ -99,10 +132,21 @@ class MainWindow(QMainWindow):
     # numbered at the call sites: adding Learn made a literal `1` meaning the
     # listening screen the sort of thing that is right until it silently is
     # not.
-    PAGES = ("Discover", "Listen", "Aircraft", "Trunked", "Recordings", "Learn")
-    DISCOVER, LISTEN, AIRCRAFT, TRUNKED, RECORDINGS, LEARN = range(len(PAGES))
-    # The rail's glyph for each page, in the same order.
-    ICONS = ("search", "headphones", "plane", "tower", "record", "book")
+    PAGES = (
+        "Discover",
+        "Listen",
+        "Bookmarks",
+        "Aircraft",
+        "Trunked",
+        "Recordings",
+        "Learn",
+    )
+    DISCOVER, LISTEN, BOOKMARKS, AIRCRAFT, TRUNKED, RECORDINGS, LEARN = range(
+        len(PAGES)
+    )
+    # The rail's glyph for each page, in the same order. Bookmarks wears the
+    # star the listening screen saves with (Amendment 28).
+    ICONS = ("search", "headphones", "star", "plane", "tower", "record", "book")
 
     def __init__(
         self,
@@ -144,6 +188,7 @@ class MainWindow(QMainWindow):
         )
         self.view: ListenView | None = None
         self.discover: DiscoverView | None = None
+        self.bookmarks_view: BookmarksView | None = None
         self.aircraft: AircraftView | None = None
         self.trunked: TrunkView | None = None
         self.recordings: RecordingsView | None = None
@@ -173,9 +218,23 @@ class MainWindow(QMainWindow):
         self.bar = NowPlayingBar()
 
         if engine is None:
+            # The problem stands where Discover would, as the landing screen,
+            # and Learn keeps its place: it is the one page with nothing on
+            # it that needs the radio. The rail's other pages wait for the
+            # dongle, and Discover's button comes back to the problem.
             headline, steps = self._explain_failure()
-            layout.addWidget(ProblemView(headline, steps), 1)
-            self.rail.set_enabled_pages(False)
+            self.problem = ProblemView(headline, steps)
+            self.problem.learnRequested.connect(
+                lambda: self._nav_clicked(self.LEARN)
+            )
+            self._stack = QStackedWidget()
+            self._stack.addWidget(self.problem)
+            for _ in range(self.LEARN - 1):
+                self._stack.addWidget(QWidget())
+            self._stack.addWidget(self.learn)
+            layout.addWidget(self._stack, 1)
+            self.rail.set_enabled_pages(False, keep=(self.DISCOVER, self.LEARN))
+            self.learn.set_pages(())
             self.bar.hide()
         else:
             # Discover is the landing screen at every level. Opening on a
@@ -187,6 +246,7 @@ class MainWindow(QMainWindow):
                 level=level,
                 bookmarks=self.bookmarks,
                 settings=settings,
+                history=self.history,
             )
             self.view = ListenView(
                 engine,
@@ -195,6 +255,7 @@ class MainWindow(QMainWindow):
                 bookmarks=self.bookmarks,
                 history=self.history,
             )
+            self.bookmarks_view = BookmarksView(self.bookmarks, level=level)
             self.aircraft = AircraftView(engine, level=level)
             self.trunked = TrunkView(
                 engine, level=level, settings=settings, talkgroups=self.talkgroups
@@ -207,10 +268,18 @@ class MainWindow(QMainWindow):
             self.view.recordingsRequested.connect(
                 lambda: self._show_page(self.RECORDINGS)
             )
-            # A saved frequency chosen from the Discover screen's copy of the
-            # list window goes the same way a card does: to the listening
+            # A pinned frequency on Discover, or a card on the Bookmarks page,
+            # goes the same way a found signal's card does: to the listening
             # screen, with what it was saved with.
             self.discover.tuneRequested.connect(self._listen_to_bookmark)
+            self.bookmarks_view.listenRequested.connect(self._listen_to_bookmark)
+            self.discover.bookmarksRequested.connect(
+                lambda: self._show_page(self.BOOKMARKS)
+            )
+            # Monitor on the Bookmarks page is Discover's monitor, held to the
+            # saved channels; neither page knows the other, and this is the
+            # crossing.
+            self.bookmarks_view.monitorRequested.connect(self._watch_bookmarks)
             # A control channel's card goes to the Trunked screen instead,
             # because what the listening screen would make of it is a buzz.
             self.discover.trunkRequested.connect(self._open_system)
@@ -231,11 +300,18 @@ class MainWindow(QMainWindow):
             self.discover.helpRequested.connect(self._explain)
             self.view.helpRequested.connect(self._explain)
             self.recordings.helpRequested.connect(self._explain)
+            self.bookmarks_view.helpRequested.connect(self._explain)
             self.trunked.helpRequested.connect(self._explain)
+            self.aircraft.helpRequested.connect(self._explain)
             self.learn.backRequested.connect(self._leave_learn)
+            # An article's Go to, for the page its control is on. Every page
+            # but Learn itself is there to go to.
+            self.learn.pageRequested.connect(self._go_to_page)
+            self.learn.set_pages(self.PAGES[: self.LEARN])
             self._stack = QStackedWidget()
             self._stack.addWidget(self.discover)
             self._stack.addWidget(self.view)
+            self._stack.addWidget(self.bookmarks_view)
             self._stack.addWidget(self.aircraft)
             self._stack.addWidget(self.trunked)
             self._stack.addWidget(self.recordings)
@@ -381,6 +457,7 @@ class MainWindow(QMainWindow):
         return (
             self.discover,
             self.view,
+            self.bookmarks_view,
             self.aircraft,
             self.trunked,
             self.recordings,
@@ -415,8 +492,14 @@ class MainWindow(QMainWindow):
         # is a mistake caught by the tests, and the right thing to do with it
         # at runtime is nothing at all - not to take the reader off the screen
         # they were using and strand them on a glossary they did not ask for.
-        if self.learn.show_topic(topic, from_app=True):
+        came_from = self.PAGES[self._before_learn]
+        if self.learn.show_topic(topic, from_app=True, came_from=came_from):
             self._show_page(self.LEARN)
+
+    def _go_to_page(self, name: str) -> None:
+        """An article's Go to: the page its control is on."""
+        if name in self.PAGES:
+            self._show_page(self.PAGES.index(name))
 
     def _leave_learn(self) -> None:
         """Back, from an article that was opened from a control."""
@@ -436,7 +519,8 @@ class MainWindow(QMainWindow):
         self.view.show_signal(signal)
 
     def _listen_to_bookmark(self, entry: Bookmark) -> None:
-        """Somebody double-clicked a saved frequency on the Discover screen."""
+        """Somebody clicked a saved frequency: pinned on Discover, or on the
+        Bookmarks page."""
         if self.view is None:
             return
         if self.engine is not None and self.engine.scanning:
@@ -445,7 +529,23 @@ class MainWindow(QMainWindow):
         # start-up would otherwise overwrite the mode the bookmark was saved
         # with.
         self._show_page(self.LISTEN)
-        self.view.tune_to(entry.frequency_hz, entry.mode, entry.bandwidth_hz)
+        self.view.tune_to(
+            entry.frequency_hz,
+            entry.mode,
+            entry.bandwidth_hz,
+            hd_program=entry.hd_program,
+        )
+
+    def _watch_bookmarks(self, entries, phrase: str) -> None:
+        """Monitor on the Bookmarks page: Discover's monitor, on those channels.
+
+        Discover is shown first, because leaving a page stops what it runs
+        and the watch lives there, with its Hold and Skip.
+        """
+        if self.discover is None:
+            return
+        self._show_page(self.DISCOVER)
+        self.discover.watch_bookmarks(entries, phrase)
 
     def _open_system(self, control_hz: float) -> None:
         """Somebody pressed Open system on a control channel's card.
@@ -489,6 +589,10 @@ class MainWindow(QMainWindow):
                 monitoring=engine.monitoring,
                 receiving_adsb=engine.receiving_adsb,
                 receiving_trunk=engine.receiving_trunk,
+                # The page knows the talkgroups' names; the bar only says them.
+                trunk_call=(
+                    self.trunked.playing_name() if self.trunked is not None else ""
+                ),
             )
         )
         self.bar.show_sound(

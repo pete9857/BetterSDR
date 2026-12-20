@@ -45,10 +45,12 @@ and drawn in the token colours they are named after.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
+from PySide6 import QtGui
 from PySide6.QtCore import QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPalette, QPixmap
-from PySide6.QtWidgets import QApplication, QStyleFactory, QWidget
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QIcon, QPainter, QPalette, QPixmap
+from PySide6.QtWidgets import QApplication, QStyleFactory, QToolTip, QWidget
 
 from .assets import ASSETS_DIR
 
@@ -59,6 +61,11 @@ ICON_FAMILIES = ("Segoe Fluent Icons", "Segoe MDL2 Assets")
 # Windows since Vista.
 MONO_FAMILIES = ("Cascadia Mono", "Consolas")
 BASE_PX = 13
+# How wide a line of hover text may run: about sixty characters, a line the
+# eye can follow back to its start. Qt draws a plain tooltip on one line
+# however long it is and wraps only one wider than the whole screen, so a
+# two-sentence explanation ran 1400 px across a 2560 monitor (2026-12-19).
+TIP_WIDTH_PX = 360
 
 
 class C:
@@ -107,8 +114,12 @@ class C:
     WARN_SOFT = "#3a2d10"
     WARN_LINE = "#5a4618"
     BAD = "#ff6464"
+    BAD_HOVER = "#ff8080"
     BAD_SOFT = "#3d1719"
     BAD_LINE = "#5a2226"
+    # Text on a solid `BAD`, as `ON_ACCENT` is on the accent: a button that
+    # is recording right now.
+    ON_BAD = "#1f0506"
     MUSIC = "#b48cff"
     MUSIC_LINE = "#4f3f73"
 
@@ -209,6 +220,50 @@ def set_state(widget: QWidget, name: str, value: object) -> None:
     style.unpolish(widget)
     style.polish(widget)
     widget.update()
+
+
+def wrap_lines(text: str, width: float, measure: Callable[[str], float]) -> list[str]:
+    """`text` as lines no wider than `width`, by `measure`'s count.
+
+    A line already narrow enough is kept exactly as written, spacing and
+    all, and so is every line break in the text. A word wider than the
+    width on its own - a file's path - gets a line to itself rather than
+    being cut. A plain function, so the arithmetic is tested without a
+    font.
+    """
+    lines: list[str] = []
+    for paragraph in text.split("\n"):
+        if measure(paragraph) <= width:
+            lines.append(paragraph)
+            continue
+        line = ""
+        for word in paragraph.split():
+            joined = f"{line} {word}" if line else word
+            if line and measure(joined) > width:
+                lines.append(line)
+                line = word
+            else:
+                line = joined
+        lines.append(line)
+    return lines
+
+
+def hover_text(text: str) -> str:
+    """Text for `setToolTip`, broken into lines of `TIP_WIDTH_PX`.
+
+    Every tooltip in `ui/` goes through this, and `tests/test_tooltips.py`
+    fails a source file that sets one any other way. Doing it here rather
+    than when the tooltip is shown is deliberate: the only place Qt offers
+    for that is an event filter on the whole application, which would be
+    a Python call, and a grab of the interpreter lock the DSP thread is
+    using, for every one of the window's thousands of events a second.
+
+    Rich text is left alone, because Qt already wraps that itself.
+    """
+    if not text or QApplication.instance() is None or QtGui.Qt.mightBeRichText(text):
+        return text
+    metrics = QFontMetricsF(QToolTip.font())
+    return "\n".join(wrap_lines(text, TIP_WIDTH_PX, metrics.horizontalAdvance))
 
 
 def palette() -> QPalette:
@@ -411,6 +466,23 @@ QPushButton[role="danger"] {
 }
 QPushButton[role="danger"]:hover { border-color: @bad; }
 
+/* Record: red, as a record button is on everything that has one, and
+   solid red while it is recording, so the state shows across the room. */
+QPushButton[role="record"] {
+    background: @bad-soft; color: @bad; border: 1px solid @bad;
+    font-weight: 600; padding: 7px 14px;
+}
+QPushButton[role="record"]:hover { background: @bad-line; color: @bad-hover; }
+QPushButton[role="record"]:checked {
+    background: @bad; color: @on-bad; border-color: @bad;
+}
+QPushButton[role="record"]:checked:hover {
+    background: @bad-hover; border-color: @bad-hover;
+}
+QPushButton[role="record"]:disabled {
+    background: @surface; border-color: @line; color: @text-off;
+}
+
 /* A choice among several, or a filter that is on or off. */
 QPushButton[role="chip"] {
     background: @surface; color: @text-2; border: 1px solid @border;
@@ -599,12 +671,15 @@ __all__ = [
     "MONO_FAMILIES",
     "SPIN_ARROWS",
     "TEXT_FAMILIES",
+    "TIP_WIDTH_PX",
     "TOKENS",
     "apply",
+    "hover_text",
     "icon",
     "mono_font",
     "palette",
     "qss",
     "set_role",
     "set_state",
+    "wrap_lines",
 ]

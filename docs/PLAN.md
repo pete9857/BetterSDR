@@ -84,7 +84,7 @@ BetterSDR/
 │       ├── listen_view.py        # tuned playback + spectrum/waterfall
 │       ├── explore_view.py       # wideband spectrum with band-plan overlay
 │       ├── setup_wizard.py       # Driver Doctor + first-run
-│       ├── freq_manager.py       # bookmarks / memory channels
+│       ├── freq_manager.py       # bookmarks / memory channels (now bookmarks_view.py, Amendment 28)
 │       └── widgets/              # signal card, spectrum, waterfall, digit tuner, meters
 └── tests/
     ├── synth.py                  # synthetic IQ generator (no hardware needed)
@@ -202,7 +202,7 @@ Implements the rest of the parity checklist and wires up the Standard/Expert lev
 - `dsp/denoise.py` — noise blanker (impulse clipping on the IF) and spectral-subtraction noise reduction for IF and audio.
 - `dsp/correct.py` — DC removal, IQ imbalance estimation, swap I&Q, offset tuning to move the DC spike out of the passband.
 - `audio/record.py` — audio WAV and baseband IQ capture with size caps and a disk-space guard.
-- `ui/freq_manager.py` — named bookmarks with groups, import/export, and one-click population from scan results.
+- `ui/freq_manager.py` — named bookmarks with groups, import/export, and one-click population from scan results. *Since Amendment 28, the Bookmarks page (`ui/bookmarks_view.py`).*
 - Full display controls: FFT size, window, smoothing, peak hold, colour maps, dB range, split ratio.
 - Bias-tee toggle, guarded behind a confirmation (it puts 4.5 V on the antenna port and can damage equipment that isn't expecting it).
 - PPM calibration assistant using a known-strong broadcast carrier.
@@ -5644,6 +5644,12 @@ The user chose, on 2026-12-18:
    the full explanation is its empty state, before the first scan or
    session, and stays one click away through Learn. Nothing is lost.
 
+4. **Every page reads at the common screen sizes, not one monitor's**
+   (2026-12-18, during step 2). Windows' display scaling is the reason it
+   matters: a 1920 x 1080 laptop at 125% gives the app 1536 x 864 logical
+   pixels, and at 150% only 1280 x 720. A layout scales with the room it
+   is given - more columns, a row that wraps - rather than assuming one.
+
 And from the brief: **every back-end function stays reachable**, and the
 technology stays Qt. A web front end would be a new unsigned program, which
 Smart App Control blocks outright (Amendment 17); QML would mean rewriting
@@ -5736,53 +5742,1004 @@ The things below took a wrong picture each to find. Don't re-derive them.
    session) and give it a one-line subtitle in its place.
 4. `pytest` and `ruff check .` clean. Then, with BetterSDR closed, because it
    holds the dongle, run:
-   `.venv/Scripts/python.exe tools/screenshots.py <folder> --pages <page>`
-   It photographs all three levels by default. Look at every picture before
-   showing any, because a clipped label or a stray rule is easy to miss.
+   `.venv/Scripts/python.exe tools/screenshots.py <folder> --pages <page> --sizes common`
+   It photographs all three levels by default, and `--sizes common` does it
+   at the window's 900 x 600 minimum and maximised on 1280 x 720, 1366 x 768,
+   1536 x 864, 1920 x 1080 and 2560 x 1440 (decision 4). Look at every
+   picture before showing any, because a clipped label or a stray rule is
+   easy to miss. `--scan 0` shows a page before its first use; `--pick`
+   marks Discover's first card as picked.
 5. Show the user the pictures and wait for their steer before starting the
-   next page. That was decision 1.
+   next page. That was decision 1. **Changed on 2026-12-19**, during step
+   6: "no need to provide before and after pics. I'll take a look at the
+   program myself and provide feedback if needed." The pictures are still
+   taken, to check our own work; what the user is given is what changed
+   and what to check by hand, and the next page waits for their word.
 
 ### Left for the page passes
 
 What step 1's pictures showed and deliberately left to each page's own
 pass:
 
-- **Discover:** the heading is a long sentence that wraps. Every card's
-  title repeats its kind ("FM Radio" fifty times). Every card carries a
-  bright Listen button. *Save these to my list* and *Open my list* sit
-  beside Scan as equals.
+- **Discover:** done in step 2, below.
 - **Listen:** the header row is crowded. At Expert the *Output* drop-down is
   cut to "System defa", because `fit_to_column` caps its width.
-- **Trunked:** the columns leave a wide empty space, the Heard table scrolls
-  sideways, and the page opens on a paragraph.
-- **Recordings:** the editor is drawn with nothing selected, and the page
-  opens on a paragraph.
-- **Aircraft** and **Learn:** each opens on a paragraph. Otherwise only the
-  shared look has been applied so far.
+- **Trunked:** done in step 5, below.
+- **Recordings:** done in step 6, below.
+- **Aircraft:** done in step 4, below.
+- **Learn:** done in step 7, below.
 - **Domain palettes stay as they are:** the map, the song strip's verdict
   colours, the meter's gradient, and the spectrum's peak, allocation and
   marker colours. They are data about the picture, not the theme.
 
-### Step 2 - Discover (proposed, not yet confirmed)
+### Step 2 - Discover (built 2026-12-18, approved and checked on hardware the same day)
 
-Put to the user on 2026-12-18. Their reply approved step 1 and said nothing
-about this plan, so confirm it before building.
+The plan was confirmed on 2026-12-18 with two choices. **Every card keeps a
+dim ▶**, lit into Listen on the card under the pointer, the one with the
+keyboard's focus, or the one last picked, so the cards still show that
+they do something. **A card's title is a name where one is known,
+otherwise the frequency.** The name comes from the saved list, then the
+listening history (what RDS or HD Radio called the station last time), then
+the band plan's channel name. Then, mid-build, decision 4 above.
 
-- A card's title is the station or the frequency. Its kind moves to the
-  line under it, so fifty cards stop all reading "FM Radio".
-- Clicking anywhere on a card listens. The Listen button shows only on the
-  card under the pointer or the selected one. *Open system* on a control
-  channel follows the same rule.
-- On a wide window the cards go in two columns.
-- *Scan* is the one bright button. *Save these to my list* and *Open my list*
-  go behind one menu button beside it.
-- A short title replaces the long heading ("What's on the air around you?
-  Pick a band, then Scan..."). Before the first scan, the empty list is where
-  the page explains itself instead: what the heading says now, and the
-  difference between Scan and Monitor. (The old subtitle under the heading
-  was already commented out before step 1.)
+- **The card** (`widgets/signalcard.py`). `PickCard` is the frame both lists
+  share. Clicking anywhere on it listens, or opens the system on a control
+  channel. Clicks on *What is this?* and on the explanation it opens do
+  not. Enter and Space do the same from the keyboard. `card_text` gives
+  the two lines: the name or frequency, then the kind, the frequency where
+  the title is a name, and the strength. *What is this?* ends the kind
+  line rather than taking a line of its own, so a card is about 66 px
+  tall. The title and the kind line are `ElidedLabel`s
+  (`widgets/elided.py`), which end in "…" rather than widening the card.
+- **The name** is `results.known_name`. A saved name that is only a
+  classification is not a name (`classifier.is_classification`: every
+  band's name and `FIXED_LABELS`), because *Save these to my list* files
+  each result under its label. Without that check, a saved scan would
+  title fifty cards "FM Radio" again.
+- **Columns** (`widgets/cardgrid.py`): as many as fit cards at least
+  520 px wide, up to four. A monitor's card needs 700 px, because of Hold,
+  Skip and a third line. Maximised, that is one column at 900 px, two at
+  1280-1536, three at 1920 and four at 2560; the monitor gets one, two and
+  three. Cards are read left to right, then down.
+- **The monitor's card** is a `PickCard` too, with Hold and Skip always
+  shown as outlined buttons. A held channel's Hold is lit.
+- **The top.** The title is *What's on the air*, with one line under it.
+  Scan is the page's one `primary`. The options (Sensitivity, Order and a
+  *My list* menu holding *Save these to my list* and *Open my list...*)
+  sit at the right of the same row. That row is a `FlowLayout` with
+  `push_last`, so on a small window the options wrap under the buttons. The
+  type chips wrap the same way, instead of being crushed. The whole-dial
+  picker at Expert takes a fifth of the page's height, between 104 and
+  190 px (`rangepicker.picker_height`), so a 720-line screen still shows
+  three rows of results.
+- **Before the first scan** the list is the page explaining itself
+  (`_intro`): what the old heading said, then *Scan takes a snapshot* and
+  *Monitor keeps watching* side by side, with a Learn link each, at most
+  960 px wide. An empty list afterwards says why it is empty. At Simple
+  it no longer suggests a Sensitivity control the level does not show.
+
+`tests/test_discover.py` covers the words, the names, the columns, the
+clicks, the eliding, the grid, the flow and the page's states.
+
+**What step 2 taught:**
+
+- **A box that centres an item by alignment measures its wrapped text at
+  the whole row's width.** The intro's paragraphs were cut through their
+  second line at 1920 px. Centre it between two stretches instead: a row
+  asks each item at the width it is actually given. This is step 1's
+  fixed-width lesson, from the other side.
+- **Size a fixed-width child from the scroll area's viewport**, never from
+  the list it sits in. A fixed-width child stops the list from ever
+  getting narrower, so a width read off the list can only grow.
+- **A card shown on its own takes the keyboard focus**, and focus lights
+  it. A test that wants a resting card has to give the focus to something
+  else first.
+- **Quiet buttons with no outline read as labels** in a dense list (Hold
+  and Skip did).
+
+**Check on hardware:** open Discover. Before scanning, the explanation
+should fill the list. Scan FM. Stations you have listened to should carry
+their names, and the others their frequencies. Pointing at a card should
+light its Listen. Clicking anywhere on it except *What is this?* should go
+to Listen on that station. Back on Discover, that card should still be
+lit. Then make the window as small as it goes: the options should drop
+under Scan, and the cards fall to one column.
+
+**The user's verdict on step 2 (2026-12-18): "looks fine"**, given on the
+pictures at every level and six sizes. **The hardware check above passed**
+the same day: the user ran it on the radio and reported it fine.
+
+**Seen in the pictures and left for the Listen pass:** the now-playing bar
+and the station panel show RadioText as it arrives, gaps and all
+("KEXP · Ma   ne Barn"), and a scrolling station name a word at a time
+("The"). Both read `station_info`.
+
+### Step 3 - Listen (built 2026-12-18, approved the same day)
+
+The plan was confirmed on 2026-12-18 with three choices. **The broadcast
+switches show only where they can work.** **The sound-card picker stays on
+Listen**, wide enough to read. **A star beside the readout** replaces *Add to
+my favourites*.
+
+- **The frequency row.** The dial buttons sit against the digits, at a fixed
+  90 px so a change of step does not move them. The Discover pair are out at
+  the two edges and say what they walk: *Previous found*, *Next found*. Side
+  by side the four were one box four times, and nothing said which pair did
+  what. As the row narrows they give up "found", then the word, keeping the
+  arrow (`walk_texts`, `_WalkButton`), and they are always the same width as
+  each other. At the 900 px minimum they read *Previous* and *Next*. The
+  star is beside "+ step", from Standard, the level of the button it
+  replaced. One press saves and stars, as before; it is re-read every
+  second, because the list can change behind the page.
+- **The row under it.** The meter is 260 px at every size; given a share of
+  the row it was a thousand pixels of bar at 2560. The band's description is
+  a `ClampedLabel` (`widgets/elided.py`): two lines at most, ending in "…",
+  with the whole text in the tooltip, and always two lines tall, so the
+  spectrum stays put. On a small window it wrapped to three. The station
+  panel is at most 760 px wide, so its badges stay near the name.
+- **The column.** It has one caption width for every row, set by its longest
+  caption, and *Maximum recording time* was what cut *Output* to "System
+  defa". It is *New file every* now. *Whichever talks first* is *First to
+  talk*, the de-emphasis entries say µs, and a drop-down is at least 14
+  characters (`panel.MIN_FIELD_CHARS`). *Additional broadcast options*
+  follows the mode (`_refresh_broadcast_rows`): HD Radio, Stereo, Fade to
+  mono and RDS on wide FM; pager messages, digital voice and *Slot to hear*
+  on narrow FM; nothing elsewhere, and its heading goes. A setting is kept
+  while its row is out of sight. `panel.set_row_visible` now takes a
+  labelled row's caption with its field (`CAPTION_PROPERTY`); it used to
+  leave "Slot to hear" over nothing. Learn's `where:` lines say all of it.
+- **What the station says.** RadioText on screen is `RdsState.whole_text`:
+  the last message that arrived whole, kept until the next one has. The
+  panel and the bar no longer show one filling in. A name is believed after
+  four whole frames saying the same thing with nothing else in the last eight
+  (`NAME_REPEATS`, `NAME_WINDOW` in `decode/rds.py`). Before that, and on a
+  station that scrolls, the name is the callsign, or nothing. KEXP's "The"
+  was two identical frames under the old rule. The numbers are reasoned
+  from that one station, not measured across many. The recorder's notes
+  read `text` and `text_steady` as before; their station name follows the
+  new rule.
+- **Two faults found on the way.** At launch on AM, the *Window* drop-down
+  said 2.40 MS/s over a radio running at 240 kS/s: the band defaults changed
+  the window behind it. It is synced at start and once a second. And a
+  column heading that had been first at Simple kept its first-heading size
+  after a level change, so *Recently played*'s text sat on its own rule at
+  Standard. Step 1's pictures show it too. `ControlPanel._mark_first` now
+  makes a heading measure itself again.
+- `tools/screenshots.py --freq MHz` tunes Listen first and waits `--settle`
+  seconds for the station to name itself. `tests/conftest.py` gives every
+  test offscreen Qt with the system's fonts, as the screenshot tool has.
+  `tests/test_listen.py` covers the row, the star, the column, the
+  description and the heading.
+
+**What step 3 taught:**
+
+- **A repolish keeps a `QLabel`'s measured size.** Unpolish and polish
+  restyle it for a changed dynamic property, but a size the new rule changes
+  (padding, margin) is not measured again until the label gets a
+  `QEvent.StyleChange`. Setting the word wrap, the text, or sending a font
+  or contents-rect change did not do it.
+- **Offscreen Qt without its fonts measures boxes.** The new row fits 900 px
+  under Segoe UI and measured 74 px too wide without `QT_QPA_FONTDIR`. A
+  test that measures text needs the fonts; `tests/conftest.py` sets them.
+- **A button can be measured for words it is not showing**, through
+  `style().sizeFromContents(CT_PushButton, ...)`, which is how
+  `QPushButton.sizeHint` does it (`button_width`). Fusion sets no 80 px
+  floor here: the arrow alone measures 39.
+- **The settings file decides what Listen's pictures show.** Taken on the
+  AM band, there is no station panel at all. Use `--freq`.
+
+**Check on hardware:**
+
+1. Open Listen on an FM station with RDS, such as 90.3 or 94.9. Within a few
+   seconds the panel should name it, by its callsign first if its name
+   scrolls. The second line should only ever be a whole message, never one
+   filling in, and the bar should say the same.
+2. Press the star. It should fill, and the station should be among the
+   favourites on Discover. Press it again and it should empty.
+3. Make the window as small as it goes. The outer buttons should read
+   *Previous* and *Next*, and the description two lines ending in "…", with
+   the whole of it on hover.
+4. At Expert, tune to 710 kHz. *Window* should read 240 kS/s and
+   *Additional broadcast options* should be gone. Tune to 162.55: pager
+   messages, digital voice and *Slot to hear* should appear, and stereo and
+   RDS should not.
+5. *Output* should read *System default* in full.
+
+**Found on air the same evening, and fixed:** after AM 1150 kHz and a scan
+of 2 m, a repeater's card (146.959581 MHz) opened Listen on a picture that
+was very zoomed in and would not zoom out. The zoom was not the fault. The
+window was 240 kHz, the AM band's, so the whole window was already on
+screen. The card had been pressed before the sweep let go of the radio. Its
+request for 2.4 MS/s was compared with the sweep's own 2.4 MS/s and did
+nothing. The sweep's end then put back the window from before it, and the
+frequency too. Reproduced against the engine with the test reader, it put
+the radio back on 1150 kHz under a readout saying 146.96. *Next found*
+cleared it, because it asks for the band's window again once the sweep has
+gone. Monitor and the aircraft screen had the same hole for the window.
+
+Now a window asked for while a sweep, a monitor session or the aircraft
+screen holds the radio is what it hands back, as it already was for HD Radio
+and a trunked session. A lock (`_loan_lock`) keeps that request and the hand-back
+in order. A sweep returns to `center_hz` rather than the frequency it
+started from. The listening screen's guard is `Engine.guard_window`, which
+does nothing while the window is out, because re-asserting the borrowed rate
+would read as asking for it. The window handed back is checked against the
+frequency instead (`_hand_back_window`). Tests in `test_engine.py` and
+`test_listen.py`; never run on air. Check: listen to an AM station, scan
+2 m, and press a card *while the scan is still running*. The axis should
+span 2.4 MHz around the card's frequency, and the wheel should zoom out to
+it. Then the same from Monitor.
+
+**The user's verdict on step 3 (2026-12-18): "the listen view looks
+good"**, after using it on the radio. Of the fix above they said "I think
+that fixed it, but I'll keep an eye out", so it is believed fixed and not
+yet proven: watch for a picture that will not zoom out after a card. The
+five-point check above has not been reported as run on its own.
+
+**Four usability notes on the page (2026-12-19), built and tested by the
+user the same day** ("Good stuff. It's all been tested"). After the
+redesign was done the user asked for:
+
+1. *"Make the record button more noticeable and red."* Both record buttons
+   (*Record everything on this frequency*, and *Record raw IQ* at Expert)
+   are `_RecordButton`: a new `record` role in the theme, soft red with a
+   red outline and a record mark at rest, solid red reading *Stop
+   recording* (with a solid stop mark) while it runs. The words follow the
+   check state however it was set, including the view taking the button
+   back up with its signals blocked (`checkStateSet`).
+2. *"Mouse-hover text is often way too long, and goes across the entire
+   screen."* Qt draws a plain tooltip on one line and wraps only one wider
+   than the whole screen, so the column's explanations ran 1,000 to 1,400
+   px. Every tooltip in `ui/` now goes through `theme.hover_text`, which
+   breaks it into lines of 360 px (`TIP_WIDTH_PX`); `tests/test_tooltips.py`
+   reads every source file and fails one that sets a tooltip any other way,
+   short literals excepted. Not an application-wide event filter, which
+   would be a Python call and a grab of the interpreter lock for every one
+   of the window's ~3,000 events a second (measured). The Listen page's
+   wordiest tooltips were also cut to a sentence; the full explanation is
+   still the Learn article behind each control's name.
+3. *"The button to bookmark stations should have the star and 'Bookmark
+   Frequency' on it."* It reads *☆ Bookmark frequency*, and *★ Bookmarked*
+   once saved. Sentence case, as every other button. It gives up
+   "frequency", then its words, before *Previous found* / *Next found*
+   give up theirs (`_FitButton`, the walk buttons' class made general,
+   with a `floor`), so at the 900 px minimum it is the star alone, as
+   before, and from about 1000 px it has all its words. It is measured on
+   both wordings, so saving does not move the digits.
+4. *"Saving a frequency should give the chance to name it while saving
+   it."* The button opens a pop-up under itself (`widgets/bookmarkpopup.py`)
+   with the name the star used to save already typed and selected, and the
+   group from Standard. Nothing is saved until Save or Enter; Cancel,
+   Escape or a click elsewhere leaves the list alone. On a saved frequency
+   it opens as *Edit bookmark* with Remove, which is how a bookmark leaves
+   from this page now: two clicks rather than one stray one. Pins and notes
+   stay on the Bookmarks page, and the pop-up says so.
+
+Driven offscreen and photographed at every level and common size, then
+used by the user in the app, who found one more thing:
+
+5. *"When bookmarking a station on FM, it should also bookmark if it is HD
+   (HD1, HD2, etc.)."* A bookmark carries `hd_program` - None for one
+   saved as the analog broadcast or from before, 0 for HD1, 1 for HD2 -
+   and is found by `Bookmark.key`, the frequency and the programme. **HD2
+   and HD3 are bookmarks of their own** beside the station, because they
+   are separate stations on one carrier; **HD1 is one entry with the
+   analog broadcast** (`Bookmark.program` is 0 for both), because it is
+   the same programme, and saving HD1 over a station saved without HD
+   teaches it HD rather than adding a second card. What is saved is
+   `ListenView._hd_heard`: HD on, and the station having listed its
+   programmes - so a station still being looked for, which may have no HD
+   at all, saves as analog. The pop-up's line says *94.9 MHz HD2*, and an
+   HD2's suggested name carries the number ("KUOW HD2"). Recalling one
+   (`tune_to(..., hd_program=)`, from the Bookmarks page or a pin) asks
+   the engine for the programme straight after the tune and before the
+   switch, so the session starts on HD2 rather than starting on HD1 and
+   restarting; then it turns the switch on, which stays on as the standing
+   wish it always was. A bookmark with no programme leaves the switch
+   alone. The cards and the editor say *94.9 MHz HD2* at every level, and
+   the CSV has an `hd` column reading as a car radio does ("HD2", or a
+   bare 2). Not editable on the Bookmarks page: which programme it is is
+   what the entry is found by, as its frequency is.
+
+   Driven offscreen only. Check: on 94.9 (or any station with an HD2),
+   turn HD Radio on, wait for the subchannel list and pick HD2; press
+   *Bookmark frequency* - the pop-up should say *94.9 MHz HD2* and suggest
+   a name ending HD2. Save. Pick HD1: the button should read *Bookmark
+   frequency* again, and saving it should make a second card. Turn HD
+   Radio off, tune away, and click the HD2 card on the Bookmarks page: the
+   switch should come on and HD2 play after the usual few seconds, without
+   HD1 playing first.
+
+### Step 4 - Aircraft (built 2026-12-18, approved and checked on hardware the same day)
+
+**The user approved it and tried it on the radio the same day** ("Looks
+good. I've tested it with real radio"), after the map's hover text was cut
+down. They did not report the check item by item.
+
+Taken ahead of Trunked at the user's suggestion; nothing depended on the
+order. The plan was confirmed on 2026-12-18 with two choices. **The list
+goes beside the map** on a wide window. **The cards get airline names and
+town names**. While it was being planned, the user reported two faults with
+the map from using it: land was hard to tell from water anywhere but along
+the coast, and the map zoomed in and out on every refresh, which was
+jarring. Both are fixed here.
+
+- **The frame** (`planemap.AutoFrame`, `Frame`). The map used to be fitted
+  to the aircraft afresh five times a second. Now the frame stays put until
+  an aircraft comes within 6% of its edge (`EDGE_SHARE`). It then moves to
+  take them all in, with a quarter of their spread to spare
+  (`HEADROOM`). It draws in only after the aircraft have stayed within half
+  of it for 30 s (`SHRINK_AFTER_S`), because aircraft at the edge of range
+  come and go in seconds. Every move glides, over 0.6 s (`GLIDE_S`). On its
+  own it shows at least 16 nm across (`MIN_FRAME_NM`), which takes in
+  Seattle with Bellevue and Bainbridge. A frame is latitude and longitude,
+  so it survives a resize. Pure logic against a clock it is handed, like
+  `scan/monitor.py`.
+- **The map can be taken over.** The wheel zooms about the pointer, between
+  2 and 900 nm (`MIN_ZOOM_NM`, `MAX_ZOOM_NM`). A drag moves the land with
+  the pointer. A press becomes a click again only if the pointer stays
+  within 4 px, so a drag never picks an aircraft. Either way the map is the
+  user's until they press *Show all aircraft*, which appears under the
+  scale bar and glides back.
+- **The land.** The water is darker and the land lighter, still quieter
+  than the aircraft. The basemap has a fourth layer, `more_lakes`: Natural
+  Earth's North American lakes supplement, with Lake Washington. It is a
+  layer of its own because the same lake twice in one odd-even fill would
+  cancel to land. `us.bsm` is 409 KB, up from 361 KB.
+- **What the map says.** A height key sits top left, drawn under the
+  aircraft. A latitude label no longer sits on the longitude row, and a
+  town's name gives way to the key, the scale bar, the longitude row and
+  every aircraft's label. A name the edge would cut is not drawn.
+- **What the pointer says.** The map's tooltip was one paragraph for the
+  whole map, shown wherever the pointer rested and so over every aircraft.
+  The user found it far too long (2026-12-18, on seeing the pictures). Now
+  an aircraft under the pointer is described in three short lines
+  (`aircraftcard.map_tip`): the airline in bold with the callsign, height,
+  speed and heading, and the nearest town. The page hands the map that
+  describer (`PlaneMap.set_describer`), because the card's module already
+  draws on the map's. Open map says only `MAP_HINT`, "Scroll to zoom, drag
+  to move the map", and an empty map says nothing. Each tip goes once the
+  pointer leaves the aircraft (`PlaneMap.tip_at`).
+- **The page.** A title and one line. The paragraph is the empty state
+  (`_intro`): what the aircraft send, that the station goes quiet while the
+  page listens, where the aerial wants to be, and a link to Learn. It shows
+  until something has been heard. The button is the page's `primary`, with
+  the status beside it. From 1100 px wide (`SIDE_BY_SIDE_PX`) the list is a
+  column beside the map, 380-480 px (`list_column_px`). Below that it is
+  under the map as before. A refused start now says that another page has
+  the radio.
+- **The cards.** Titled by the airline, from `decode/airlines.py`: about a
+  hundred ICAO designators, data and no Qt. The callsign sits beside the
+  name at every level, because it is what the map writes. A registration
+  or a military callsign keeps its own name. Where the aircraft is reads
+  "3 miles north-east of Seattle" or "Over Kirkland", from the map's own
+  towns (`Basemap.nearest_city`), with coordinates added from Standard. The
+  icon is in the aircraft's map colour. Each line is a `PhraseLabel`, so it
+  wraps between facts. *Lookup* is *Look up*, and "1 messages" is
+  "1 message".
+- `tools/screenshots.py --adsb SECONDS` listens before the pictures, so they
+  show real aircraft. `tests/test_aircraft.py` covers the names, the towns,
+  the wrapping, the frame through minutes of simulated flight, the wheel,
+  the drag, the click, the glide and the page's layouts and states.
+
+**What step 4 taught:**
+
+- **`QFontMetrics.horizontalAdvance` rounds to the nearest pixel, and
+  `elidedText` measures the fraction.** "United Airlines 360" is 129.4 px.
+  `ElidedLabel` asked for 129 and cut it to "United Airlines 3…" with room
+  beside it. Every width is now measured with `QFontMetricsF` and rounded
+  up, which fixes Discover's cards too.
+- **Word wrap breaks after a separator.** "4,425 ft, descending · 186 kt ·"
+  left a dot hanging at the end of the line. `PhraseLabel` packs whole facts.
+- **The Census's 1:500k shoreline is no sharper than Natural Earth's here**:
+  524 points in a box round Seattle against 995. The lakes supplement was
+  what was missing.
+- **A Census place's point is its middle, not its downtown.** An aircraft
+  over downtown Bellevue is "2 miles west of Bellevue".
+
+**Check on hardware:**
+
+1. Open Aircraft. Before Listen, the explanation should fill the page, and
+   its link should open Learn's ADS-B article.
+2. Press *Listen for aircraft*. On a wide window the list should be beside
+   the map, the land plainly lighter than the water, and Lake Washington
+   water.
+3. Watch for two minutes. The map should not move while the aircraft stay
+   inside it. When one nears an edge it should glide out to take it in, and
+   draw back in about 30 s after the far one has gone.
+4. Scroll on the map: it should zoom about the pointer, and *Show all
+   aircraft* should appear. Drag: the land should follow the pointer and
+   nothing be picked. Press *Show all aircraft*: it should glide back and
+   go on following.
+5. Rest the pointer on an aircraft: a short tip should name its airline,
+   height, speed and nearest town, and go once the pointer moves off it.
+   On open map it should say only how to zoom and move the map. Click the
+   aircraft: its card should light and scroll into view.
+6. A card should read the airline's name with its callsign beside it, and
+   say where it is against a town. Coordinates should join at Standard.
+7. Make the window narrow: the list should drop under the map.
+
+### Step 5 - Trunked (built 2026-12-19)
+
+The user asked for this page to be reviewed critically and made easy to
+use, every feature kept: "although it is the newest page, it is currently
+fairly clunky to use". A critical review was put to them first, with the
+pictures of the page as it was, live on 854.4875 with calls playing. It
+found:
+
+- The page's calls got the least of it. The title, a paragraph and three
+  boxes took 330 of 630 px at 1366 x 768; at 900 x 600 one card and one row
+  of Heard showed, and the Recording box was cut off.
+- The status line said "Lost the control channel... Trying the standby
+  channels" while a call played. With the radio away on a call nothing is
+  read, so two seconds in the receiver stops calling itself locked. Nothing
+  had been lost: the hunt waits for the call too.
+- Stop, Play calls and Record calls were all accent buttons, meaning "press
+  this", "this is on" and "this is on" at once.
+- Cards ran the full width: at 2560 their buttons were 2,200 px from the
+  name. Each carried three buttons, and the same long "Waiting..." sentence.
+- Heard scrolled sideways at Standard even at 1920, and could name a
+  talkgroup but not hold or skip one, though it is the one list of
+  talkgroups that are not talking.
+- The third column, 40% of the width, was a long scroll of things read
+  once; the decoder's upkeep (update, remove) sat beside the call controls.
+- Play calls was forgotten every sitting, so a returning user pressed it
+  every time. Nothing remembered which systems had been read.
+- The empty page was two paragraphs over empty furniture, and Simple's
+  placeholder sent people to a Discover chip Simple does not have. The muted
+  advice said "untick Mute on the Listen screen", which is no longer there.
+  The now-playing bar said "Following a trunked system" while a named
+  talkgroup played.
+
+**The plan was confirmed on 2026-12-19 with three choices:** the side panel
+as tabs (Heard, System, Messages); Play calls remembered where the decoder
+is installed and the user left it on ("if the user has it installed already
+and left it on, keep it on"); and the systems read before offered back
+("Sure, let's try it").
+
+- **The top** is a title, one line (`SUBTITLE`), and the system bar: the
+  frequency with its question mark, *Recent*, Listen as the page's one
+  `primary`, Back after Go there, and the system's name, elided. The status
+  is a line of its own under it. A page shorter than 560 px
+  (`SHORT_PAGE_PX`), which is a 900 x 600 window, drops the subtitle; there
+  it was a row of Heard.
+- **The calls bar** (a `panel`) is everything about what plays, in one
+  wrapping row: *Set up voice...* or *Play calls*, *Record calls* and its
+  menu, a question mark, and the hold at the right; then one line saying
+  what the voice is doing; then, only while there is something to undo,
+  *Stop skipping* and the recorder's line. Play calls and Record calls are
+  checkable buttons in the default style, lit when on, Play calls' speaker
+  crossed out when off. The format, when to stop and the folder are a menu
+  (`_build_record_options`), each list headed with its choice ("Save as:
+  Compressed (.mp3)"). Hold and Record calls wait for the first session:
+  before it there is nothing to hold or record.
+- **The body** is the explanation until the first Listen of the sitting
+  (`intro_paragraphs`, by level: what trunking is, where a control channel
+  is found - the Trunked Radio chip only from Standard, where it is - and
+  that the station goes quiet), with *Read again* buttons for remembered
+  systems and a Learn link. It scrolls on a short window. After the first
+  Listen it is the calls beside a tab panel, from 1100 px
+  (`SIDE_BY_SIDE_PX`), and over it below that. Stopped, the lists stay.
+- **The side panel** is 36% of the page, held between 520 and 720 px
+  (`side_panel_px`). It follows the window's width until its handle is
+  dragged. *Heard* is at every level, *System* from Standard (the sites with
+  Go there, the standby channels, the patches, the channel plans at Expert,
+  and the voice decoder's version, Check for update and Remove), *Messages*
+  at Expert. The Names menu (Import, Export) is in the tab bar's corner,
+  shown only beside Heard, and how many names are kept is a line under the
+  list.
+- **Heard** no longer scrolls sideways. Its headings are shorter (*When*,
+  *Radio*; a tooltip each says what they mean in full), the name column
+  takes what the numbers leave, an unnamed talkgroup is its number under
+  the column headed Talkgroup, and "Clear and encrypted" is "Both". Its
+  right-click menu holds and skips as well as naming, a held row is in the
+  accent and a skipped one dimmed.
+- **The cards** are a `CardGrid`, at least 460 px (`CALL_CARD_MIN_PX`) and
+  never narrower than the widest card can be drawn (`_fit_cards`, rounded
+  up to 40 px so a ticking duration does not flip the columns). The title
+  elides; the facts under it are a `PhraseLabel` (`call_facts`). Naming is a
+  pencil beside the title, so a card has two buttons, Hold and Skip.
+  "Waiting: the radio plays one call at a time."
+- **What it says.** While a call plays the status line reads *Away on a
+  call. Calls that start meanwhile are listed when it ends.* (`AWAY`) and the
+  calls bar says which talkgroup. The moment after, before the frame sync is
+  found again, reads *Back from the call. Finding the control channel on
+  ... again...*: `ControlHunt.regaining`, published as
+  `TrunkUpdate.regaining`, so the page never calls that a loss. The
+  now-playing bar names the talkgroup playing
+  (`shell.describe(trunk_call=)`, from `TrunkView.playing_name`). The muted
+  advice points at the bar's speaker.
+- **Remembered.** `trunk_play_calls` is kept whenever the user changes Play
+  calls, and taken up at the next sitting only if the decoder is installed.
+  It is handed to the engine at Listen, not at launch, because that is what
+  lifts the launch silence. The engine giving up on the decoder unticks the
+  button without remembering that as the user's choice. `trunk_recent`
+  keeps eight control channels, newest first, once each has said which
+  system it is (`recent_entry`): by frequency, maker, system and site,
+  read forgivingly (`recent_from_setting`).
+- `tools/screenshots.py --trunk MHZ [--trunk-seconds N] [--play-calls]`
+  reads a system before the pictures. `tests/test_trunked.py` builds the
+  page against a stub engine and a stub installer.
+
+**What step 5 taught:**
+
+- **A side panel's width has to follow the window, not just its
+  orientation.** Sized only when it turned from under to beside, it kept
+  the 1280 width all the way to 2560.
+- **A card grid's minimum is a guess until the cards are measured.** 460 px
+  was right for a Standard card, and Expert's channel and priority ran the
+  second card under the side panel with Hold and Skip out of sight. The
+  test that catches it checks every card's right edge against the
+  viewport's.
+- **`FlowLayout` keeps its last shown item at the right**, so hiding the
+  hold left the question mark at the far edge. The hold sits in a slot that
+  is always shown.
+- **A widget behind the explanation is not visible**, so a test of what a
+  stopped page offers asks `isHidden`, not `isVisible`.
+
+**Check on hardware:**
+
+1. Open Trunked with the decoder installed. Before Listen the explanation
+   should fill the page, with Play calls above it and no Hold.
+2. Type 854.4875 and press Listen. The system should be named beside the
+   box within a few seconds, and *Talking now* fill with cards side by side
+   on a wide window.
+3. Press Play calls. While a call plays the status line should say *Away on
+   a call*, never *Lost*, and the bar at the bottom should name the
+   talkgroup. Between calls it may say *Back from the call* for a moment.
+4. Right-click a talkgroup in Heard and hold it. Its row should turn the
+   accent colour, its number appear lit beside *Hold a talkgroup*, and only
+   its calls play. *Stop holding* should put every talkgroup back.
+5. At Standard open the System tab: the neighbours with Go there, the
+   standby channels, and the voice decoder's version with *Check for
+   update*. At Expert, Messages should scroll.
+6. Press the arrow beside Record calls: the format and the time limit
+   should each say what is chosen.
+7. Close BetterSDR and open it again. Play calls should still be on, and
+   the speakers should stay silent until Listen. The explanation should
+   offer the Motorola system under *Read again*, and *Recent* list it.
+8. Make the window narrow: the tabs should drop under the calls, and Heard
+   should still not scroll sideways.
+
+### Step 6 - Recordings (built 2026-12-19)
+
+The user asked: "The functionality is good, but the overall experience
+could certainly use some refinement. One thing which really needs to be
+added is simple playback controls available to all recordings, regardless
+of which band they came from." A critical review was put to them first,
+with the page as it was on their own folder of recordings. It found:
+
+- **The only player was in the Songs tab**, four buttons under the song
+  list. A recording the page sent to Remove silence - marine, airband,
+  public safety - could not be heard on the page at all.
+- **Eight of them could not be played.** Four airband sessions on
+  133.650 MHz had notes that stopped at their first line, so their length
+  read 0 and they were listed as "This recording is empty" over one to
+  three minutes of audio each. Four August recordings from the first
+  recorder had no notes, and were greyed with no frequency and no date,
+  though the file name carries both.
+- **The list was a nine-column table** a row and a half tall at 1366 x 768
+  and one row at 900 x 600, under a song editor drawn with nothing
+  selected, crushed at 900 x 600.
+- **What the page made could not be found from it**: the saved songs and
+  the re-cuts were only in Explorer, and nothing could be deleted.
+- The page opened on a paragraph.
+
+**The plan was confirmed on 2026-12-19 with three choices:** the list
+beside the recording as cards, over it on a narrow window, with a Sort
+drop-down as Discover has; the player on the page, with its own volume,
+the now-playing bar staying the radio's, muted; and both extras - the
+saved songs and re-cuts listed so they can be played, and Delete to the
+Recycle Bin.
+
+- **What is listed** (`audio/catalog.py`, no Qt). An `Item` is a
+  recording, a saved song or a re-cut: its files, their lengths, its
+  frequency, when, who, the `extract.Row` behind a recording, and whether
+  it can be played (`unplayable` says why not), worked on and deleted.
+  A recording's length comes from its notes where they can say and is
+  measured from the audio where they cannot (`cut.seconds_of`, remembered
+  by size and time: 10 ms for a 5 MB song, 95 ms for a 48-minute MP3, so
+  the user's folder reads in 214 ms cold and 95 ms warm). Notes with no
+  verdict and no squelch edge are `extract.NO_READINGS` - played, not cut,
+  and counted as nothing rather than as all dead air. A file with no notes
+  is named by its name (`extract.name_facts`): the first recorder wrote
+  UTC and hertz into it, the unattended one local time with no year, which
+  is the file's own year, or the one before where that would put the
+  recording after the file. A saved song is named by its ID3 tags, then
+  the song library's index, then "Artist - Title" in its name with a
+  copy's " (2)" taken off, and its station's frequency is read from the
+  comment the extractor wrote.
+- **The list** is a `QListWidget` painted by `recordingcard.CardDelegate`
+  - a list widget for its multi-select, keyboard and scrolling, painted
+  because sixty card widgets were not wanted. Chips over it choose
+  Recordings, Saved songs or Re-cuts, each with its count; Sort offers
+  Newest, Oldest, Longest, By frequency and By name, on the measurement and
+  never the words. A card is an icon by band, its title (the song, the
+  station's name, else the frequency), its length, and one line of facts:
+  frequency, band, when, and what is in it - songs, or transmissions with
+  the quiet share from Standard, or why it cannot be cut. A broadcast that
+  named no song counts no transmissions, on the card or the status line.
+  Space plays and pauses, Delete deletes, a double-click plays from the
+  start. What was picked is kept per chip, by key, across a Refresh.
+- **The player** (`widgets/player.py`) is the foot of the page, under the
+  tabs - it was built above them and moved at the user's word (below): the
+  strip moved out of the Songs tab (`Strip`, coloured by the readings, the
+  songs along its foot, clicked or dragged to seek, and zoomed), back 10 s,
+  a round play, forward 30 s, the clock, the zoom, a mute and a volume. A
+  session the cap split into several files is one `Track` and plays
+  straight through. It says the radio is muted, or why the card picked
+  cannot play. Arriving picks the newest card, so there is always
+  something to play.
+- **Over it** are the two tabs where the recording can be worked on, or a
+  note where it cannot: a saved song, a re-cut, a recording with no
+  readings or no notes, a raw IQ capture. The heading above them carries
+  the title, the facts, the file name from Standard, *Show in folder* and
+  *Delete*.
+- **The Songs tab** lost its transport and strip to the player. Its editor
+  is shown only once a song is picked, and picking one puts the player at
+  its start. Its two play buttons are *Play from its start* and *Play its
+  end*. Its columns stop at 240 px and the table never scrolls sideways;
+  the artist and title boxes stop at 820 px.
+- **Delete** asks once, naming what and when, and moves the audio and its
+  notes to the Recycle Bin (`QFile.moveToTrash`, which tests replace). It
+  lets go of the player's file first, because Windows will not move a file
+  that is open, leaves alone a recording still being written, and drops
+  deleted songs from the library's index (`SongLibrary.forget_missing`).
+- **The shape.** From 1100 px the list is beside, 32% of the page held
+  between 360 and 470 px, following the window until its handle is
+  dragged; below that it is over the recording at 42 to 58, both halves
+  giving way to a shorter window. The detail scrolls. The subtitle goes
+  below 560 px, the status line is at the page's foot, and an empty folder
+  is the explanation with a Learn link (`intro_paragraphs`, by level).
+- The Listen page's button is *Play or edit recordings...*. The Learn
+  articles *recordings* and *song-review* are rewritten for the page.
+  `tests/test_recordings.py` covers the catalog, the card words, the
+  order, the track, and the page built offscreen on a folder written by
+  the test.
+
+**What step 6 taught:**
+
+- **A length read from the notes is only as good as the notes.** Four
+  recordings with three minutes of audio each read as empty because the
+  notes stopped early. Measure the audio where the notes cannot say.
+- **A pane that cannot scroll sets the page's minimum.** The player, the
+  songs and the editor asked for 779 px, more than a 900 x 600 window
+  gives the page, so the detail scrolls.
+- **Stretch factors of 0 and 1 give one pane all the loss.** At 900 x 600
+  the stacked list kept its share and the player went out of sight. Both
+  stretch now.
+- **`QListWidget` has no selection flags of its own**; they are
+  `QItemSelectionModel`'s.
+- **Python 3.14 warns on a day and month parsed without a year**, because
+  29 February only parses in a leap year. The year goes in before the
+  parse.
+
+**Check on hardware** - files only, the radio is only muted:
+
+1. Press *Recordings* on the rail. The newest recording should be picked,
+   ready to play, and the bar's speaker muted.
+2. Press play. The head should move along the strip; back 10 and forward
+   30 should jump, a click on the strip go there, and the page's volume
+   change it without touching the radio's.
+3. Pick a 133.65 MHz airband recording. It should play its full length
+   (3:19 for the longest) and say it cannot be cut. Pick an August
+   recording with no notes: 98.1 MHz, the date, and it plays.
+4. Pick the 47-minute KEXP recording. The Songs tab should list fourteen,
+   six ticked. Click one: the player goes to its start and its boxes open.
+   *Play its end* should play its last seconds.
+5. Press *Saved songs*: fourteen, by artist and title, each playing.
+6. Pick a public-safety recording and press Space in the list: it should
+   play. The tab should be Remove silence.
+7. Delete a recording you do not want. It should ask once, vanish from the
+   list, and be in the Recycle Bin with its `.rrlog`. Restore both and
+   press Refresh: it should come back.
+8. *Show in folder* should open Explorer with the file picked.
+9. Go back to Listen: the playback stops and the radio's sound returns.
+10. Make the window small: the list should go above the recording, and the
+    recording scroll - all but the player, which stays at the foot.
+11. On KEXP, pick a song and press the zoom-in magnifier a few times. The
+    strip should close in on the yellow line with the song's start in the
+    middle, the ruler counting down to single seconds, and *Showing ...*
+    saying how much is in view. Click just before the music starts, play,
+    and *Set from where I am listening*. Then play on: when the line runs
+    off the right-hand end, the strip should turn the page after it.
+12. Zoomed in, drag the bar under the strip away from the line while it
+    plays: the strip should stay where it was put. *Showing* puts it all
+    back. The wheel over the strip should zoom about the pointer, and
+    Shift with the wheel move along.
+
+**The user's first word on it, the same day:** "Looking much better", and
+two asks - "some sort of zoom in/out feature on the currently playing track
+to more precisely catch the start/end of songs", and the player box "on the
+bottom of the page, right below the 'save ticked songs' button". Both were
+done that day:
+
+- **The strip zooms** (`player.fit_view`, `zoom_view`, `follow_view`, pure).
+  Magnifiers beside the clock halve and double what is shown, centred on
+  the head, down to ten seconds across; the label beside them says how much
+  is in view and puts it all back when pressed; + and - in the list do the
+  same. The wheel zooms about the pointer, as over the spectrum - safe
+  here, since the player is inside nothing that scrolls - and Shift with
+  it, or a sideways swipe, moves along, as does a scrollbar under the strip
+  whose room is kept while it is hidden, so zooming in moves nothing. A
+  ruler along the top marks round times at least 72 px apart, and the time
+  under the pointer, to a tenth below two minutes across. The readings are
+  smoothed in proportion to what is shown, so zooming in brings out the
+  seconds a whole view summarises. Playing pages the view when the head
+  runs off its end, unless the view had been moved off the head; a skip, a
+  seek or a song picked brings it back, and a head out of sight is an
+  arrow at the edge it is off.
+- **The player is the foot of the page**, under *Save ticked songs*, outside
+  the scrolled part: at 900 x 600 the tabs scroll and the player stays.
+  Where there are no tabs - a saved song, a re-cut - it is still at the
+  foot, so it never moves from one card to the next.
+
+### Step 7 - Learn (built 2026-12-19)
+
+The user asked for Learn next without a word on step 6's zoom and player,
+as they had gone on from Trunked. A critical look first, with the page
+photographed at the common sizes and three articles opened:
+
+- **The home page was one column of 89 full-width cards.** Six showed at
+  1366 x 768; at 2560 each was 2,400 px wide around one short line. The
+  eight headings were reached only by scrolling past the ones before.
+- **Articles printed their markup.** Eleven - talkgroups, recording,
+  recordings, song-review and the trunked ones - showed `**Naming a
+  talkgroup.**` and `*Hold a talkgroup*` with the stars.
+- **A link read as its article's title**, a heading set into a sentence:
+  "the The spectrum", "has a Channels", "A Trunked radio systems system".
+  About eighty links to twenty-eight articles, in most of the file.
+- **See-also chips were cut at both ends** ("unked radio systen") when six
+  shared one row of the 720 px column.
+- **"Also called" was the search's list.** Talkgroups showed sixteen
+  names, ending "import names, radioreference".
+- **The article sat at the left** of the page, three quarters of a large
+  screen empty beside it. Back did not say where it went, an article did
+  not say what heading it was under, and nothing led on to the next one.
+- **With no radio, Learn was disabled with the rest of the rail**
+  (Amendment 16's open item), though it needs no hardware.
+
+**The plan was confirmed on 2026-12-19 with three choices:** cards in
+columns under chips for the headings, with the heading's other articles
+beside a wide article; a *Go to* button to the page an article's control is
+on, rather than one that finds the control on it or none; and Learn usable
+on the no-radio screen.
+
+- **The home page** has the shape of the others: "Learn" as its title, a
+  one-line subtitle that goes below 560 px, and the search box beside the
+  title. Under them a chip per heading with its count, *All topics* first,
+  wrapping on a narrow window. A chip shows that heading; a search reads
+  every heading, its cards each naming theirs, and pressing a chip leaves
+  the search. Enter opens the best answer and Escape empties the box,
+  whose clear button is the app's own (Qt's sat low and over the rounded
+  border). Pressing Learn on the rail clears the search and keeps the
+  heading. The cards are `Entry` in a `CardGrid` of at least 340 px - two
+  columns at 900 x 600, three on a laptop, four from 1536 - opened by a
+  click, Enter or Space, and each row as tall as its tallest card
+  (`CardGrid(fill_rows=True)`; Discover keeps its cards top-aligned,
+  because one opens its explanation).
+- **An article** is a reading column of 720 px centred on the page, with
+  Back over its left edge. Above the title, its heading; under the summary
+  and body, *Where to find it* with **Go to Listen** (or the page it names),
+  *See also* as chips in a `FlowLayout`, and **Previous** and **Next** in
+  reading order, which runs on from one heading to the next
+  (`learn.neighbours`). Beside it, from 1050 px of page, the other articles
+  under its heading with this one lit. Back reads **Back to Listen** -
+  the page the control was on - or *All topics*; Alt+Left and a mouse's
+  back button press it.
+- **Go to** comes from a new `page:` in the content file, on 65 articles:
+  50 on Listen, 6 on Discover, 6 on Trunked, Aircraft's ADS-B and
+  Recordings' two. Read off each `where`, because eleven of those articles
+  have no control carrying their topic to find the page by - badges,
+  Monitor's cards, the pager switch, the star. *Volume* has none, being on
+  every page. The window says which pages there are (`set_pages`), so with
+  no radio no article offers one, and an article opened from a control
+  offers no Go to where Back already goes.
+- **The content's rules** (`ui/learn/__init__.py`): `**bold**` and
+  `*italic*` are drawn; a bare `[[slug]]` reads as `link_words` - the title
+  without its leading article, lowered unless its first word is an acronym
+  ("RF gain"), capitalised to start a sentence - and the eleven links where
+  that still read wrongly carry their own words (`[[channel|channel]]`,
+  `[[trunked|trunked]] system`). `plain` is the same for labels that are not
+  rich text. A new `keywords:` beside `also:` is searched alike and never
+  shown, so fifteen articles' "Also called" is back to a few names.
+  `check()` refuses an unknown page, a page with no `where`, and a word in
+  both lists.
+- **With no radio** the problem stands in Discover's place in the page
+  stack, and the rail keeps Discover - which comes back to it - and Learn.
+  Under the problem a link reads *While you sort this out, Learn explains
+  the radio*. Its card was cut - the title's second line half gone and the
+  third step lost - and is now measured at the width inside its border.
+- `tools/screenshots.py` takes `--topic` (articles after the home page, a
+  picture each, opened as from Listen) and `--search`.
+  `tests/test_learn_view.py` builds the page and the no-radio window.
+
+**What step 7 taught:**
+
+- **A link's words are the sentence's, not the heading's.** Every link in
+  the file had been written as if the slug were the word, and rendered as
+  the title. A test now renders every paragraph and fails on a star or a
+  bracket left in what is shown.
+- **A label in a framed card wraps at the width inside the frame.** A
+  layout's `heightForWidth` asked at the card's outside width measures the
+  words 2 px wider than they wrap at.
+- **A page measured while hidden is measured wrong.** The side list was
+  judged against the article page before it had been laid out, and never
+  appeared when an article was opened from the home page; it is judged
+  against the Learn page's own width.
+
+**Check on hardware** - no radio needed for most of it:
+
+1. Press *Learn*. Chips across the top with counts; the cards in columns,
+   each row even. *Decoding* should show its eight alone.
+2. Type *hiss*: twelve cards, each naming its heading. Enter opens
+   *Squelch*. Back on Learn, Escape empties the box.
+3. On Listen, click the caption *Squelch*. The article should say
+   *Back to Listen* and offer no Go to. Follow *Narrow FM* under See also
+   and press Back: Listen again.
+4. Open *Talkgroups* from the cards: **Naming a talkgroup.** in bold, no
+   stars, "a channel" and "A trunked system" in the first paragraph, six
+   see-also chips whole on two rows, *Go to Trunked* under Where to find
+   it, and Next *Sites and neighbouring sites* at the foot.
+5. On a wide window the other *Finding things* articles stand beside it;
+   narrow the window and they go.
+6. Unplug the dongle and start BetterSDR. The problem card should read
+   whole, with the link under it to Learn; Learn and Discover on the rail
+   work, the others are greyed, and no article offers Go to.
 
 ### Still to do
 
-After Discover: Listen (the header row and the control column), then
-Trunked, Recordings, Aircraft and Learn, a page at a time.
+**Step 7, Learn, is built** and waits for the user's word, which they give
+from the app itself. Step 6's zoom and player at the foot of the page, and
+step 5, Trunked, had none before the user went on. That is the last of the
+six pages.
+
+## Amendment 28 — Bookmarks: a page on the rail, pins on Discover, and Monitor for saved channels (2026-12-19)
+
+*Why, what is decided, what is built, and what to check.*
+
+### Why
+
+With the six pages redesigned, the saved list was the one thing still in a
+pop-up: *My list* on Discover, a menu of *Save these to my list* and *Open
+my list...*, and *Open my list...* again in Listen's column, both opening a
+grey table with four buttons under it. The user asked for it as a page,
+with a star on the rail, and for a *pin to start* that puts a saved
+frequency on the Discover screen the app opens on, under the *Find out
+what's on the air around you* box - and invited anything else that belonged
+there.
+
+One fault came out of reading the code first. **The favourite star had
+been promising something the app stopped doing in August.** Its tooltip on
+Listen said favourites "appear on the Discover screen without scanning",
+and step 3's check above repeats it; the strip that did that was removed on
+2026-08-29 (Phase 4's notes), and nothing replaced it. Pinning is that
+promise kept.
+
+### What is decided
+
+The plan was put to the user on 2026-12-19, and they chose:
+
+1. **The star means saved, and pins replace favourites.** The star beside
+   Listen's readout saves a frequency to Bookmarks or takes it out, as the
+   rail's star says; *pin to Discover* is the one mark a saved frequency
+   can carry. Two ideas, not three. `Bookmark.favourite` is
+   `Bookmark.pinned` now, and a `bookmarks.json` or a CSV written before
+   reads its favourites as pins (`bookmarks.OLD_PIN_COLUMN`): the user's
+   two favourites are their first two pins.
+2. **Everything at every level.** Saving was Standard and up; the star,
+   the page and the pins are at Simple too, because saving a station you
+   like is the most beginner thing there is. Simple hides how a frequency
+   is heard (mode, bandwidth), the groups, and Import and Export.
+3. **Two extras**: an **edit panel** in place of the rename pop-up, and
+   **Monitor my bookmarks** - the saved channels handed to the monitor as
+   its list, the memory bank every scanner has. Recently played on the
+   page, and group chips with a search, were offered and left for later.
+
+And, unasked, decided in the build: pins show **only while Discover's
+explanation does** - before the first scan or Monitor - as the request
+described; once there is a list, the list takes the room, the same
+argument that took the August strip away. And the watch **runs on
+Discover**, with its Hold, Skip and voice chip, rather than on a second
+copy of that machinery on the Bookmarks page.
+
+### What is built (2026-12-19)
+
+- **`ui/bookmarks_view.py`, the seventh page**, third on the rail after
+  Listen, wearing the star. A title with a Learn link, *Monitor*, and from
+  Standard *Import...* and *Export...*; the subtitle; then the cards
+  (`widgets/bookmarkcard.py`) in a `CardGrid` of at least 460 px, under a
+  heading per group from Standard (`GENERAL · 5`), one list by frequency at
+  Simple. A card is clicked anywhere to listen, the way it was saved; its
+  pin pins it, its pencil opens the editor. Nothing saved is an explanation
+  of how to save, worded for the level. One status line at the foot.
+- **The editor** (`BookmarkEditor`): the name, the group (an editable
+  drop-down, from Standard), mode and bandwidth (from Standard), notes,
+  *Pin to Discover*, Listen and Delete. Saved field by field as each is
+  left - notes 600 ms after the last key, and on leaving the page - so
+  there is no Save to forget. Delete asks once. Beside the cards from
+  1100 px, 380 px wide; under that it takes their place, at most 640 px,
+  until its cross. The frequency is not a field: it is what a bookmark is
+  found by (`BookmarkStore.update` refuses it).
+- **Pinned on Discover**: a *PINNED* heading with *Edit in Bookmarks*, and
+  the pinned cards two across under the explanation, as wide as it, saying
+  where and what band and nothing about modes. Drawn again on every
+  arrival at the page, since the pins are made elsewhere.
+- **Monitor my bookmarks.** At Simple a button; from Standard a menu of
+  *All saved channels (n)* and each group, a group with nothing to watch
+  greyed. Broadcast stations - AM, FM and Weather Radio, the bands
+  `Band.continuous` marks - are left out, because Monitor would stop on one
+  and never leave, and the button's tooltip says which before it is pressed
+  and the status line while it runs. `ui/watch.py` decides that and plans
+  the sweep, with no Qt, so the page offering a watch and the page running
+  it cannot disagree. The window shows Discover and hands it the entries
+  (`DiscoverView.watch_bookmarks`), which ends a sweep or monitor of its
+  own and waits up to 3 s for the engine to let go of the radio.
+- **The monitor held to channels** (`scan/monitor.py`): `Watched` is a
+  saved channel, its mode and bandwidth; `on_channels` keeps what a pass
+  found on one of them, moved onto it and given its saved mode and width,
+  so it is auditioned and played the way its card would play it, and one
+  sighting per channel per pass. `watch_ranges` plans one look per cluster
+  of channels that fits a tile of the window it will get, and never mixes
+  windows. `Engine.start_monitor(channels=...)` is the only engine change.
+  The status reads *2 of 7 heard*; stopped, it says Monitor on the
+  Bookmarks page starts it again, since Discover's own Monitor watches a
+  band.
+- **Listen**: the star saves and removes at every level; the *Saved
+  frequencies* section left the column, its *Save this frequency* now the
+  star and *Open my list...* the rail. **Discover**: *My list* is a
+  *Save these to Bookmarks* button, Standard as before. `freq_manager.py`
+  is gone; everything it did is on the page.
+- **Learn**: *Saved frequencies* is *Bookmarks* (`page: Bookmarks`),
+  *Favourites* is *Pinned to Discover* (`pinned`, still found by
+  "favourites"), and Monitor's article says it can watch bookmarks.
+- `CardGrid` puts a zero-height stand-in in each empty column, because a
+  column with nothing in it took its share of the width without the
+  spacing, and a card alone in its group came out 6 px wider than one in a
+  full row. `tools/screenshots.py --edit` photographs the page with the
+  editor open. `tests/test_bookmarks.py` covers the page, the cards, the
+  watch and the rail; `test_monitor.py` the channel list.
+
+**Seen in the pictures and fixed before showing:** three pinned cards
+across Discover's 960 px cut "155.6853 MHz" to "155.6853 M..." (two now);
+the cards on the page gave their words 140 px of 465, because the ▶ kept
+room for "▶ Listen" beside the pin and pencil (it stays a glyph there now),
+and named the band's own mode beside the band ("Public Safety · Two-way
+radio" - the mode is named only where it differs).
+
+**Seen and left:** at 900 x 600 and 1280 x 720 the pins are below the fold
+under Discover's explanation, a scroll away; from 1366 x 768 they are in
+view. Moving them above the explanation would put them where the user did
+not ask.
+
+**Run on air, headless and silent (2026-12-19)**, on a copy of the user's
+eight bookmarks: KEXP left out; the other seven watched in five looks,
+about 0.7 passes a second. Both pager channels were found and read as
+data, an airband transmission on 133.65 MHz was held, and stopping gave the
+radio back on 94.9. The page and the pins have been driven offscreen only.
+
+### Check on hardware
+
+1. Open the app. Your two old favourites should be on Discover under the
+   explanation, as *PINNED*. Click one: Listen, on that channel.
+2. On Listen, tune to 94.9 and press *Bookmark frequency* (the star
+   until 2026-12-19; see step 3 of Amendment 27), and Save in the pop-up.
+   It reads *Bookmarked*, at Simple too. Press *Bookmarks* on the rail: it
+   is there, in *FM Radio* at Standard.
+3. Press its pin; go to Discover; it is pinned there. Press the pencil on
+   another card, rename it, type a note, and go to Discover and back: both
+   kept. Narrow the window under 1100 px: the editor takes the cards'
+   place, and its cross brings them back.
+4. Press *Monitor* (from Standard, *All saved channels*). Discover should
+   open, the status line saying *Watching your 7 saved channels* and that
+   KEXP is left out. Leave it ten minutes: the cards should carry your
+   names, and when a saved channel talks it should play, with Hold and
+   Skip working as they do on a band.
+5. Export, delete a bookmark, Import the file: it comes back, pins and all.
+
+### Left for later
+
+Recently played on the page, and group chips with a search - offered,
+not chosen this pass. Watching a trunked talkgroup from a bookmark is not
+here; a control channel saved and watched is recognised by the sweep and
+never auditioned, as on a band.

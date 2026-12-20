@@ -1624,6 +1624,8 @@ class ControlHunt:
         # When the radio arrived on `current_hz`, on the receiver's clock.
         self.arrived = 0.0
         self.hops = 0
+        # When it last came back from a voice channel, until it moves on.
+        self.back: float | None = None
 
     def returned(self, now: float) -> None:
         """The radio is back from a voice channel: count from here, as an arrival.
@@ -1634,6 +1636,20 @@ class ControlHunt:
         sync again before it can hear anything at all.
         """
         self.arrived = float(now)
+        self.back = float(now)
+
+    def regaining(self, now: float, last_frame: float | None) -> bool:
+        """Whether the radio is back from a call and not hearing the channel yet.
+
+        Within the patience `step` gives the return, so a screen can say so
+        rather than call the channel lost: until the receiver finds the frame
+        sync again the receiver is not locked, and in the moment after every
+        call a page reading only that said the control channel had gone.
+        """
+        if self.back is None:
+            return False
+        heard = last_frame is not None and last_frame >= self.back
+        return not heard and now - self.back <= ACQUIRE_S
 
     def learn(self, state: P25State) -> None:
         """Add whatever control channels the system has named since last time."""
@@ -1659,6 +1675,7 @@ class ControlHunt:
         )
         self.current_hz = self.candidates[(position + 1) % len(self.candidates)]
         self.arrived = now
+        self.back = None
         self.hops += 1
         return self.current_hz
 

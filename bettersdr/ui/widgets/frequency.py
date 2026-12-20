@@ -26,7 +26,7 @@ from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
-from ..theme import C
+from ..theme import C, hover_text
 
 # 1.766 GHz needs ten digits, and a fixed width stops the readout jumping
 # about as the frequency changes.
@@ -118,11 +118,10 @@ class FrequencyDisplay(QWidget):
         )
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setCursor(Qt.CursorShape.SizeVerCursor)
-        self.setToolTip(
-            "Click the top half of a digit to wind it up and the bottom half "
-            "to wind it down - or scroll the wheel over it. The buttons "
-            "either side move a whole channel at a time."
-        )
+        self.setToolTip(hover_text(
+            "Click the top of a digit to raise it and the bottom to lower it, "
+            "or scroll over it."
+        ))
 
     # -- value -------------------------------------------------------------
 

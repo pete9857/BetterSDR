@@ -109,6 +109,7 @@ from ..scan.monitor import (
     HOLDING,
     Monitor,
     MonitorState,
+    Watched,
 )
 from ..scan.sweeper import (
     DEFAULT_PASSES,
@@ -296,6 +297,8 @@ class TrunkUpdate:
     `voice` the decoder's own account of itself, and `prefs` the choices the
     session is acting on, echoed so the page can tell whether its newest
     ones have arrived. `voice_error` is why following stopped by itself.
+    `regaining` is the moment after a call, when the radio is back on the
+    control channel and has not heard it yet - not a channel lost.
     `why` is, for each call on the list, the follower's reason for it not
     being the one playing - a `p25follow.WHY_*` word - worked out here,
     because the follower belongs to the DSP thread and the page may not ask
@@ -313,6 +316,7 @@ class TrunkUpdate:
     prefs: FollowPrefs = FollowPrefs()
     voice_error: str = ""
     why: tuple[tuple[tuple[str, int], str], ...] = ()
+    regaining: bool = False
 
     def why_not(self, call: Call) -> str | None:
         """The follower's word for `call`, or None if it was not on the list."""
@@ -615,8 +619,20 @@ class Engine:
         # two things draining the same buffer would each get half the samples.
         self._sweeper: Sweeper | None = None
         self._scan_source: _ReaderSource | None = None
-        self._resume_hz: int | None = None
+        # The window to hand back. There is no frequency to hand back: a
+        # sweep never moves `center_hz`, so it returns to whatever that says
+        # when it ends - which is not where it started if somebody tuned
+        # while it ran. See `_end_scan`.
         self._resume_rate: int | None = None
+        # Held around the three windows a sweep, a monitor session and the
+        # aircraft screen take and give back (`_resume_rate`,
+        # `_monitor_resume_rate`, `_adsb_resume_rate`). The DSP thread lends
+        # and returns them; `set_sample_rate`, on the GUI thread, rewrites
+        # one while it is out. A card pressed before the sweep lets go of
+        # the radio does exactly that, and without the lock the request can
+        # land just after the hand-back and be lost, or leave a window
+        # looking lent that nothing will ever return.
+        self._loan_lock = threading.Lock()
         # A sweep may cover several stretches of dial at once, and each has
         # its own window width and its own gain - which are the two things
         # this app has measured to be per-band rather than per-session. Which
@@ -1018,9 +1034,28 @@ class Engine:
             )
             return
         rate = safe_sample_rate(self.center_hz, preferred_hz=int(sample_rate_hz))
-        if rate == self.sample_rate:
-            return
-        self.sample_rate = rate
+        with self._loan_lock:
+            # A sweep, a monitor session or the aircraft screen has the
+            # window, at whatever rate its stretch of dial wants. So the same
+            # as for HD Radio, a request now is what to come back to. A card
+            # pressed while the sweep is still running asks for its band's
+            # window a moment before the sweep lets go. Answered as a change
+            # instead, that request was a no-op against the sweep's own
+            # 2.4 MS/s. The sweep then handed back the window from before it:
+            # 240 kHz from an AM station, around a 2 m repeater that could not
+            # be zoomed out to see its neighbours (2026-12-18).
+            if self._resume_rate is not None:
+                self._resume_rate = rate
+                return
+            if self._monitor_resume_rate is not None:
+                self._monitor_resume_rate = rate
+                return
+            if self._adsb_resume_rate is not None:
+                self._adsb_resume_rate = rate
+                return
+            if rate == self.sample_rate:
+                return
+            self.sample_rate = rate
         if self.reader is not None:
             self.reader.set_sample_rate(rate)
             # After the rate command, so the probe measures through the new
@@ -1029,6 +1064,51 @@ class Engine:
             # frees up - which is only collected by measuring again.
             self.auto_gain()
         self._commands.put(lambda: self._apply_sample_rate(rate))
+
+    def guard_window(self) -> None:
+        """Narrow the window if the frequency just tuned to needs it.
+
+        The listening screen's re-check after every retune, which only ever
+        narrows (`frontend.safe_sample_rate`). It used to re-assert
+        `sample_rate` directly. While a sweep, a monitor session or the
+        aircraft screen has the window, that is the *borrowed* rate, and
+        `set_sample_rate` now reads a request then as what to come back to.
+        So a card pressed mid-sweep would have its band's window replaced by
+        whichever range the sweep was crossing. There is nothing to check
+        while the window is out anyway: the one handed back is checked
+        against the frequency as it is returned (`_hand_back_window`). HD
+        Radio and a trunked session still take the re-assertion, which their
+        own branches of `set_sample_rate` read correctly.
+        """
+        with self._loan_lock:
+            if (
+                self._resume_rate is not None
+                or self._monitor_resume_rate is not None
+                or self._adsb_resume_rate is not None
+            ):
+                return
+            current = self.sample_rate
+        self.set_sample_rate(current)
+
+    def _hand_back_window(self, rate: int | None) -> None:
+        """Put back the window an excursion borrowed. `_loan_lock` held.
+
+        Checked against the frequency being returned to rather than trusted,
+        because that may not be where the excursion found the radio:
+        somebody can tune while a sweep runs, and the guard is skipped while
+        the window is out. Called before the caller clears its loan, so a
+        `set_sample_rate` waiting on the lock sees the window it is changing
+        and not the borrowed one.
+        """
+        if rate is None:
+            return
+        rate = safe_sample_rate(self.center_hz, preferred_hz=rate)
+        if rate == self.sample_rate:
+            return
+        self.sample_rate = rate
+        if self.reader is not None:
+            self.reader.set_sample_rate(rate)
+        self._apply_sample_rate(rate)
 
     def set_bandwidth(self, bandwidth_hz: float) -> None:
         self._commands.put(lambda: self._rebuild(self.mode, bandwidth_hz))
@@ -1454,8 +1534,14 @@ class Engine:
         listen: bool = True,
         audition_s: float = DEFAULT_AUDITION_S,
         ranges: Sequence[tuple[float, float, int | None]] | None = None,
+        channels: Sequence[Watched] = (),
     ) -> None:
         """Watch a range indefinitely, stopping on anything that talks.
+
+        With `channels`, the session is held to those channels - the saved
+        ones a Bookmarks page hands over, swept through `ranges` planned from
+        them by `monitor.watch_ranges` - and each is heard the way it was
+        saved. Nothing else about the session differs.
 
         The radio is on loan for the whole session, exactly as it is for a
         sweep - the frequency being listened to is remembered and restored,
@@ -1489,6 +1575,7 @@ class Engine:
             band_name=band_name,
             audition_s=audition_s,
             listen=listen,
+            channels=channels,
         )
         if listen:
             # A monitor session plays what it stops on, so starting one is a
@@ -1649,8 +1736,8 @@ class Engine:
         self._end_hd()
         self._end_dmr_voice()
         self._end_pager_stream()
-        self._resume_hz = self.center_hz
-        self._resume_rate = self.sample_rate
+        with self._loan_lock:
+            self._resume_rate = self.sample_rate
         self._sweeper = sweeper
         self._sweep_range_index = None
         self._sweep_gains = {}
@@ -1782,19 +1869,18 @@ class Engine:
                     result=sweeper.result(),
                 )
             )
-        if self._resume_rate is not None:
+        with self._loan_lock:
             # Before the retune, so the reader's queue puts the window back
             # the way it was and only then moves the tuner.
-            if self._resume_rate != self.sample_rate:
-                self.sample_rate = self._resume_rate
-                if self.reader is not None:
-                    self.reader.set_sample_rate(self.sample_rate)
-                self._apply_sample_rate(self.sample_rate)
+            self._hand_back_window(self._resume_rate)
             self._resume_rate = None
-        if self._resume_hz is not None:
-            self.tune(self._resume_hz)
-            self._resume_hz = None
         if swept:
+            # To wherever `center_hz` says now, not to where the sweep found
+            # the radio. A sweep never moves it, so the two differ only when
+            # somebody tuned while it ran: a card pressed before the sweep
+            # let go. Going back to the old frequency then put the radio on
+            # the AM station it had left, under a readout saying 146.96 MHz.
+            self.tune(self.center_hz)
             # After the retune, so the probe measures at the frequency being
             # returned to. `_probe_scan_gain` set the front end up for the
             # band that was swept, which is not the band being listened to
@@ -1881,7 +1967,8 @@ class Engine:
         self._end_hd()
         self._end_dmr_voice()
         self._end_pager_stream()
-        self._monitor_resume_rate = self.sample_rate
+        with self._loan_lock:
+            self._monitor_resume_rate = self.sample_rate
         self._monitor = monitor
         self._monitor_source = _ReaderSource(self.reader)
         self._monitor_sweeper = self._new_monitor_sweeper()
@@ -1962,12 +2049,8 @@ class Engine:
         self._end_audition()
         if monitor is not None:
             self._monitor_mailbox.put(monitor.snapshot())
-        if self._monitor_resume_rate is not None:
-            if self._monitor_resume_rate != self.sample_rate:
-                self.sample_rate = self._monitor_resume_rate
-                if self.reader is not None:
-                    self.reader.set_sample_rate(self.sample_rate)
-                self._apply_sample_rate(self.sample_rate)
+        with self._loan_lock:
+            self._hand_back_window(self._monitor_resume_rate)
             self._monitor_resume_rate = None
         if watched and self.reader is not None:
             # `center_hz` never moved, so this is a retune only in the
@@ -2240,7 +2323,6 @@ class Engine:
         self._end_hd()
         self._end_dmr_voice()
         self._end_pager_stream()
-        self._adsb_resume_rate = self.sample_rate
         # ADS-B is 1 Mbit/s and the pulses are half a microsecond, so this is
         # the one feature in the app with a hard floor under the window width
         # rather than a preference about it. `safe_sample_rate` cannot narrow
@@ -2256,6 +2338,11 @@ class Engine:
                 "give at 1090 MHz."
             )
             return
+        # Recorded only now, once the window is really taken. A refusal
+        # takes nothing, and a window recorded as lent that nothing hands
+        # back would turn every later `set_sample_rate` into a wish.
+        with self._loan_lock:
+            self._adsb_resume_rate = self.sample_rate
         if rate != self.sample_rate:
             self.sample_rate = rate
             self.reader.set_sample_rate(rate)
@@ -2323,14 +2410,10 @@ class Engine:
         was_receiving = receiver is not None
         self._adsb_wanted.clear()
         self._adsb_center_hz = None
-        if self._adsb_resume_rate is not None:
+        with self._loan_lock:
             # Before the retune, so the window is back the way it was and only
             # then does the tuner move. Same order as `_end_scan`.
-            if self._adsb_resume_rate != self.sample_rate:
-                self.sample_rate = self._adsb_resume_rate
-                if self.reader is not None:
-                    self.reader.set_sample_rate(self.sample_rate)
-                self._apply_sample_rate(self.sample_rate)
+            self._hand_back_window(self._adsb_resume_rate)
             self._adsb_resume_rate = None
         if was_receiving and self.reader is not None:
             # `center_hz` never moved, so this is a retune only in the
@@ -2669,6 +2752,8 @@ class Engine:
                 prefs=self._trunk_prefs,
                 voice_error=self._trunk_voice_error,
                 why=why,
+                regaining=receiver is not None
+                and hunt.regaining(clock, receiver.last_frame),
             )
         )
 

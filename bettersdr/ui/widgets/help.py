@@ -44,7 +44,7 @@ from PySide6.QtCore import Signal as QtSignal
 from PySide6.QtWidgets import QLabel, QPushButton, QWidget
 
 from ..learn import get, has
-from ..theme import C, qss
+from ..theme import C, hover_text, qss
 
 # The caption colour of every other row in the panel. A help label at rest is
 # indistinguishable from a caption that is not one, deliberately: discovering
@@ -94,7 +94,7 @@ class HelpLabel(QLabel):
         # caption start a selection instead of arming the click.
         self.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip(tooltip_for(topic))
+        self.setToolTip(hover_text(tooltip_for(topic)))
         self.setAlignment(
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         )
@@ -141,7 +141,7 @@ class HelpButton(QPushButton):
         self.setStyleSheet(HELP_BUTTON_STYLE)
         self.setFlat(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip(tooltip_for(topic))
+        self.setToolTip(hover_text(tooltip_for(topic)))
         # Fixed and narrow. It shares a row with a check box that has to keep
         # every pixel it had, and a button that claimed its natural width
         # would push captions off the end of a 272 px column.

@@ -376,6 +376,35 @@ def load(path: str | Path) -> Recording:
     raise ValueError(f"{path.name} is not a recording this app can cut.")
 
 
+# What a file was measured at, by its path, size and modification time: a
+# change of any of them is a different file. The Recordings screen re-reads
+# its folder every time it is arrived at, and a folder of saved songs is a
+# frame walk per file otherwise - about 10 ms each, which a list of a few
+# hundred would turn into a pause.
+_MEASURED: dict[tuple[str, int, int], float] = {}
+
+
+def seconds_of(path: str | Path) -> float:
+    """How long a recording is, read from the audio itself, or 0.
+
+    For the files whose notes cannot say: a saved song or a re-cut, which
+    have none, a recording made before the notes existed, and one whose
+    notes stop at their first line (the airband sessions of 2026-09-18 did,
+    and were listed as empty over three minutes of audio). Never raises: a
+    file that cannot be read is zero seconds long, and the screen says so.
+    """
+    path = Path(path)
+    try:
+        stat = path.stat()
+        key = (str(path), stat.st_size, stat.st_mtime_ns)
+        found = _MEASURED.get(key)
+        if found is None:
+            found = _MEASURED[key] = max(0.0, float(load(path).seconds))
+        return found
+    except (OSError, ValueError, EOFError, wave.Error):
+        return 0.0
+
+
 # -- writing ------------------------------------------------------------------
 
 Piece = tuple[Recording, float, float]

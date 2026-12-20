@@ -65,9 +65,16 @@ BASE_URL = "https://naciscdn.org/naturalearth"
 # Areas, drawn as fills - this is what gives the map land and water rather
 # than a line drawing. Lakes are painted back over the land in the water
 # colour, which is what makes the Great Lakes look like the Great Lakes.
+#
+# `more_lakes` is Natural Earth's supplement for North America: the lakes the
+# world layer leaves out, Lake Washington among them. Without it Seattle and
+# Bellevue were one piece of land on a map framed round the aircraft over
+# them (2026-12-18). It is a layer of its own rather than more of `lakes`
+# because a lake in both, filled in one odd-even path, would cancel to land.
 POLYGON_LAYERS = (
     ("land", "10m/physical/ne_10m_land"),
     ("lakes", "10m/physical/ne_10m_lakes"),
+    ("more_lakes", "10m/physical/ne_10m_lakes_north_america"),
 )
 # Drawn as lines. State boundaries are what tell an American where they are.
 # Rivers and roads were tried and are clutter at these zooms - a map behind
